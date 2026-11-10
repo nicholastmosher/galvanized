@@ -55,21 +55,25 @@ Galvanized is **moving off Zed**. As of the latest dev-log entry:
 
 ## Pending decision: Subduction + Keyhive + Onomancy adoption
 
-Arc [`002-subduction-keyhive-exploration`](../tickets/002-subduction-keyhive-exploration/)
-is a DRAFT research arc, blocked on Nick. Two tickets:
+**Adoption is DECIDED** (Nick, 2026-11-10 — see `DECISIONS.md`): Galvanized
+will use Automerge / Autosurgeon / Subduction / Keyhive / Onomancy. This
+supersedes arc `001`'s from-scratch `galvanized-sync` ruling. Arc
+[`002-subduction-keyhive-exploration`](../tickets/002-subduction-keyhive-exploration/)
+now holds the implementation investigation:
 
-- **001** surveys the Ink & Switch Rust stack (`keyhive_core`/`keyhive_crypto`
-  on crates.io; `subduction` with `subduction_iroh` + `subduction_keyhive`)
-  and frames a build-vs-adopt decision that would supersede or reshape arc
-  `001`'s RATIFIED from-scratch `galvanized-sync` direction.
-- **002** surveys `inkandswitch/onomancy` — the naming layer on Keyhive
-  (petnames `~/…`, doc anchors `automerge:…`, DNSSEC-rooted `@host/…`), a
-  candidate answer to the Discovery and Contacts-as-locked-app open
-  questions.
+- **001** (Subduction + Keyhive exploration) — DECIDED.
+- **002** (Onomancy name system) — still DRAFT; the naming-layer adoption
+  shape is not yet ruled in detail (petnames first? `@dns` in scope?).
+- **003** (Iroh `ProtocolHandler` for Subduction) — DRAFT; the first build
+  step. 8 decisions for Nick (crate layout, ALPN, gating-now-vs-later, signer
+  seam, storage, runtime, scope) + 7 agent-runnable investigations, led by
+  two hard compat probes: (A) does `subduction_iroh` compile against Nick's
+  iroh fork (1.0.2) via a `[patch]`, and (B) what breaks when `automerge`
+  bumps 0.8 → 0.11.
 
-**No code changed; nothing is a ruling until Nick decides.** Read both
-  tickets' "Open questions for Nick" before touching `galvanized-sync`, the
-  Willow data model, `plugin-contacts`, or the Discovery open question.
+**No code changed yet.** Read ticket 003's "Decisions for Nick" and run its
+probes before writing the handler. The Willow data-model migration is an open
+follow-on (ticket 001), not blocked on the handler.
 
 ## Don't (without checking with Nick)
 

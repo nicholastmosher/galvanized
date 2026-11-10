@@ -24,6 +24,8 @@ to adopt, then asks Nick.
 ## Status legend
 
 - `DRAFT` — written, awaiting Nick's feedback.
+- `DECIDED` — Nick has ruled on the core question; follow-on implementation
+  tickets may still be DRAFT.
 - `REFINED` — Nick signed off the shape; ready to pick up.
 - `IN_PROGRESS` — being implemented.
 - `BLOCKED` — waiting on a decision or another ticket.
@@ -33,8 +35,9 @@ to adopt, then asks Nick.
 
 | ID  | Title | Status | Depends on |
 |-----|-------|--------|------------|
-| 001 | Subduction + Keyhive exploration & adoption decision | DRAFT (blocked: Nick) | — |
+| 001 | Subduction + Keyhive exploration & adoption decision | DECIDED (Nick ruled "use the stack") | — |
 | 002 | Onomancy name system investigation | DRAFT (blocked: Nick) | 001 (soft — naming sits on Keyhive) |
+| 003 | Iroh `ProtocolHandler` for Subduction: implementation investigation | DRAFT (decisions blocked: Nick; probes runnable) | 001 |
 
 ## Relationship to other arcs
 

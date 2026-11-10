@@ -102,6 +102,24 @@ open question.
 <!-- Append new rulings below this line, at the true tail. Mark RATIFIED with
      a quote, or PROPOSED/INFERRED until confirmed. -->
 
+## 2026-11-10 — RATIFIED
+**Adopt the Automerge / Autosurgeon / Subduction / Keyhive / Onomancy stack
+as Galvanized's sync + auth + naming substrate.** Nick's ruling (chat,
+2026-11-10): "starting with this jj revision, consider it decided that we'll
+be using Automerge/Autosurgeon/Subduction/Keyhive/Onomancy to power
+Galvanized." This **supersedes** the 2026-11-01 arc `001` ruling that
+`galvanized-sync` would be built from scratch with samod as reference-only.
+`galvanized-sync` is repurposed (or replaced) as the Subduction/Keyhive
+integration layer; the from-scratch sans-IO engine body never landed, so there
+is no sunk code to remove. First implementation step (Nick, same thread):
+implement an Iroh `ProtocolHandler` that drives Subduction over the existing
+`plugin-p2p` `Endpoint`, using `subduction_iroh` as inspiration — build on
+top of it cleanly if possible, otherwise build on the same building blocks as a
+new implementation. Investigation + decision list: ticket
+`002-subduction-keyhive-exploration/003`. Willow's role as the data substrate
+is now in question (ticket 001 §"Willow vs Sedimentree"); the `plugin-willow`
+`MemoryStore` stays until a migration plan is decided.
+
 ## 2026-07-30 — RATIFIED
 **Don't run clippy unless Nick specifically asks.** Nick's ruling (chat,
 2026-07-30): "Add a directive to AI memory not to worry about clippy unless I
