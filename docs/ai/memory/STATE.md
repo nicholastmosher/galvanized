@@ -64,12 +64,14 @@ now holds the implementation investigation:
 - **001** (Subduction + Keyhive exploration) — DECIDED.
 - **002** (Onomancy name system) — still DRAFT; the naming-layer adoption
   shape is not yet ruled in detail (petnames first? `@dns` in scope?).
-- **003** (Iroh `ProtocolHandler` for Subduction) — DRAFT; the first build
-  step. 8 decisions for Nick (crate layout, ALPN, gating-now-vs-later, signer
-  seam, storage, runtime, scope) + 7 agent-runnable investigations, led by
-  two hard compat probes: (A) does `subduction_iroh` compile against Nick's
-  iroh fork (1.0.2) via a `[patch]`, and (B) what breaks when `automerge`
-  bumps 0.8 → 0.11.
+- **003** (Iroh `ProtocolHandler` for Subduction) — REFINED (all 8
+  decisions ruled by Nick, 2026-11-10); ready to pick up. Next step is the
+  two compat probes (A: iroh fork build, B: automerge 0.11 blast radius),
+  both agent-runnable. Key ruling: follow Subduction/Keyhive's patterns as
+  the experts — prior arc `001` rulings are now "less-than-absolute";
+  privacy is exercised at the document level (`StoragePolicy`), not the
+  connection level. Runtime: bypass `subduction_tokio`, custom `Spawner`
+  over the `P2p` actor's tokio handle.
 
 **No code changed yet.** Read ticket 003's "Decisions for Nick" and run its
 probes before writing the handler. The Willow data-model migration is an open

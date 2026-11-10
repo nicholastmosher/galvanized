@@ -102,6 +102,61 @@ open question.
 <!-- Append new rulings below this line, at the true tail. Mark RATIFIED with
      a quote, or PROPOSED/INFERRED until confirmed. -->
 
+## 2026-11-10 — RATIFIED (Q1–Q3, Q5–Q8 of ticket 003)
+Nick's rulings (chat, 2026-11-10) on the Iroh `ProtocolHandler`
+implementation investigation (ticket `002-subduction-keyhive-exploration/003`):
+
+1. **Crate layout — repurpose `galvanized-sync`.** Nick: "Repurpose
+galvanized-sync, yes." It becomes the Subduction/Keyhive integration crate.
+2. **Dependency source — crates.io + `[patch]`.** Nick: "Use a crates.io
+patch, yes." Depend on `subduction_*`/`keyhive_*` from crates.io; add a
+`[patch.crates-io]` redirecting `iroh` to Nick's fork (subject to Probe A
+passing).
+3. **ALPN — reuse `subduction/0`.** Nick: "Sure, reuse the ALPN." Interop
+with the upstream Subduction ecosystem is in.
+5. **Signer — `MemorySigner` placeholder, easy to replace.** Nick:
+"MemorySigner is fine as long as it's easy to replace later." Must be
+behind a trait seam so a vault-backed signer drops in later.
+6. **Storage — `MemoryStorage`, easy to replace.** Nick: "MemoryStorage
+for now is fine as long as it's easy to replace later." Same trait-seam
+discipline.
+7. **Runtime — option (b).** Nick: "Let's go with B." Bypass
+`subduction_tokio`; `galvanized-sync` uses `SubductionBuilder` directly with a
+~3-line custom `Spawner` capturing the `P2p` actor's existing tokio handle, and
+a `CancellationToken` tied to the actor's `ShutdownManager`. Keeps
+`galvanized-sync` deps minimal (`subduction_core` + `subduction_iroh`, not
+`subduction_tokio`). Verified in ticket 003 §"Q7 in detail":
+`subduction_tokio::Tasks` captures `Handle::current()` and spawns via the
+stored handle, so the custom spawner mirrors that exactly.
+8. **Scope — transport-only.** Nick: "Transport-only for now is fine."
+Keyhive policy (ticket 001) and Onomancy (ticket 002) are follow-ons.
+
+4. **Gating — permissive connect, document-level privacy.** Nick
+(chat, 2026-11-10): "Consider all decisions/rulings before we started on
+the Subduction path to be less-than-absolute. We can follow the basic
+patterns set by Subduction/Keyhive, they're the experts. In that spirit, the
+permissive connect is now fine, it's at the document level that we'll now be
+exercising privacy."
+
+This is a **meta-ruling**: prior arc `001` rulings (deny-by-default, no
+ungated path, public-as-granted-exception) are softened from "absolute" to
+"guidance we may revise to match Subduction/Keyhive's expert design."
+Subduction's model — permissive `ConnectionPolicy::authorize_connect` (any
+valid ed25519 key, for onboarding) + document-level `StoragePolicy`
+(`authorize_fetch`/`authorize_put` requiring Relay/Edit) — is adopted as
+Galvanized's own, not as a compromise. Privacy is exercised at the document
+gate, not the connection gate.
+
+For the first deliverable (ticket 003): permissive connect + a deny-all
+`StoragePolicy` (refuse all fetch/put until a real `SubductionKeyhive` policy
+is installed). Rationale is now "following Subduction's patterns" rather than
+"holding arc 001's line." The deny-all storage policy is still the right
+first step — transport works, nothing syncs — but the *stance* is
+Subduction-native, not a deviation.
+
+Q7 (runtime) was also asked-for-detail; detail written in ticket 003 §"Q7 in
+detail" and verified against `subduction_tokio/src/tasks.rs`.
+
 ## 2026-11-10 — RATIFIED
 **Adopt the Automerge / Autosurgeon / Subduction / Keyhive / Onomancy stack
 as Galvanized's sync + auth + naming substrate.** Nick's ruling (chat,

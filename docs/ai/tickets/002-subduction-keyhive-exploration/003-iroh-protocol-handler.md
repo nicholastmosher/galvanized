@@ -1,6 +1,7 @@
 # 003 — Iroh `ProtocolHandler` for Subduction: implementation investigation
 
-**Status:** DRAFT — decisions blocked on Nick; investigations runnable by an agent.
+**Status:** REFINED — all 8 decisions ruled by Nick (2026-11-10); the two
+compat probes (A, B) are the next agent-runnable step before implementation.
 **Depends on:** 001 (the adopt decision is now made — Nick ruled "use the stack");
 this ticket turns that ruling into the first concrete build step.
 
@@ -197,75 +198,198 @@ compile against Nick's iroh fork (1.0.2) instead of crates.io iroh 1.1.0?
 
 ## Decisions for Nick
 
-Shape- or mechanism-shaped; Nick's call before implementation.
+Nick ruled on Q1–Q3, Q5–Q8 on 2026-11-10 (recorded in `DECISIONS.md`). Q4 and
+Q7 were asked-for-detail; the detail is below. Rulings confirmed so far:
 
-1. **Crate layout.** Where does the `ProtocolHandler` + Subduction wiring live?
-   Options:
-   - (a) Repurpose the existing `galvanized-sync` crate (arc `001`'s from-
-     scratch engine crate) as the Subduction/Keyhive integration crate. The
-     arc `001` "build from scratch" ruling is superseded by this decision, so
-     the crate's purpose changes.
-   - (b) New crate `galvanized-subduction` (or `plugin-subduction`).
-   - (c) Inside `plugin-p2p` alongside `IrohSamod`.
-   Recommendation when asked: (a) — repurpose `galvanized-sync`. It already
-   exists as a workspace member, is named for exactly this layer, and avoids
-   a dead crate. The from-scratch engine body never landed, so there's no
-   sunk code to remove.
-2. **Dependency source.** crates.io + `[patch]` for iroh (if Probe A passes),
-   vs. vendor/fork `subduction_iroh` as a path dep. Tied to Probe A's outcome.
-3. **ALPN.** Reuse `subduction_iroh::ALPN = b"subduction/0"` (interop with
-   upstream Subduction peers and Ink & Switch sync servers) or a
-   Galvanized-specific ALPN like `b"galvanized/subduction/0"` (isolation).
-   This partially re-opens arc `001`'s "no automerge-repo/JS interop"
-   stance — adopting the stack implies at least Subduction-ecosystem interop
-   is back on the table. Decision: do we want to interop with the public
-   Subduction sync servers / other Subduction peers, or stay isolated?
-4. **Auth gating in the first deliverable.** Subduction runs without a
-   `ConnectionPolicy`/`StoragePolicy` (or with a permissive one). The
-   privacy-primary stance (arc `001`, RATIFIED) says deny-by-default. Do we:
-   - (a) Land the handler with **no keyhive gating** first (honest: "sync is
-     ungated in this milestone"), and add `SubductionKeyhive` policy in the
-     next ticket. Gets a working transport fast; flags the gap loudly.
-   - (b) Block the handler on wiring `SubductionKeyhive` + a `Keyhive`
-     instance + identity, so the first deliverable is already deny-by-default.
-     Slower; matches the stance; requires the signer/identity seam (Q5) to be
-     real from day one.
-   Recommendation when asked: (a), with an explicit visible "authorization
-     not configured" refusal state in the UI — never a silent open sync. The
-     `ConnectionPolicy::authorize_connect` is permissive by design (onboarding),
-     but `StoragePolicy` should refuse all fetch/put until keyhive is wired,
-     so the first deliverable syncs *nothing* without a policy, which is
-     deny-by-default in effect.
-5. **Signer / identity seam.** The `SubductionBuilder` requires a `Signer`
-   (ed25519). In Galvanized this key must come from the Vault
-   (password-encrypted, capsec-gated) — it is a Profile/identity key, not
-   the Iroh node key. For the first deliverable:
-   - (a) `MemorySigner` with a generated key (in-memory, non-persistent) —
-     honest placeholder, replaced by a vault-backed signer in a follow-up.
-   - (b) Vault-backed signer from day one (requires the vault → Subduction
-     key release path, which touches `cx.vaults()` capability flow).
-   This is security-shaped. Per `AGENTS.md`, a placeholder must be marked as
-   such, never presented as real mechanism. Recommendation: (a) with a clear
-   `// PLACEHOLDER: vault-backed signer pending` and a ticket.
-6. **Storage.** `MemoryStorage` (non-persistent, matches Galvanized's current
-   in-memory Willow store) vs. `subduction_redb_storage` (persistent, new
-   native dep). For the first deliverable, `MemoryStorage` matches the
-   existing "everything is in-memory" state (KNOWN_TRAPS: Willow `_store_path`
-   unused). Decision: memory now, redb in a follow-up? (Mechanism-shaped;
-   likely (a).)
-7. **Spawner / runtime.** `subduction_tokio::TokioSpawn` on the tokio runtime
-   the `P2p` actor already holds. Confirm this composes with GPUI's
-   foreground/background discipline (CONVENTIONS): the handler + subduction
-   tasks run on tokio (background); results surface to GPUI foreground via
-   `entity.update(cx, …)`. No new runtime. Likely (a) confirm-and-go, but
-   flagging because it's the first place Galvanized's executor model meets
-   Subduction's.
-8. **Keyhive / Onomancy scope for this ticket.** Confirm: this ticket is
-   **only** the Subduction transport/handler. Keyhive policy (ticket 001)
-   and Onomancy naming (ticket 002) are follow-on tickets that consume this
-   handler. The handler must be built so a `ConnectionPolicy`/`StoragePolicy`
-   can be slotted in later without rearchitecting (the `SubductionBuilder`
-   already takes `Arc::new(policy)`, so this is free).
+1. **Crate layout — REPURPOSE `galvanized-sync`.** ✅ It becomes the
+   Subduction/Keyhive integration crate.
+2. **Dependency source — crates.io + `[patch]`.** ✅ Depend on
+   `subduction_*`/`keyhive_*` from crates.io; `[patch.crates-io] iroh =
+   { git = nicholastmosher/iroh, branch = galvanized }` (subject to Probe A).
+3. **ALPN — reuse `b"subduction/0"`.** ✅ Upstream Subduction interop is in.
+4. **Gating — permissive connect, document-level privacy.** ✅ Nick
+   (2026-11-10): "Consider all decisions/rulings before we started on the
+   Subduction path to be less-than-absolute. We can follow the basic
+   patterns set by Subduction/Keyhive, they're the experts. In that spirit,
+   the permissive connect is now fine, it's at the document level that we'll
+   now be exercising privacy."
+
+   **Meta-ruling:** prior arc `001` rulings (deny-by-default, no ungated
+   path, public-as-granted-exception) are softened from "absolute" to
+   guidance we may revise to match Subduction/Keyhive's expert design.
+   Subduction's two-gate model — permissive connect (onboarding) +
+   document-level `StoragePolicy` (fetch/put requiring Relay/Edit) — is
+   adopted as Galvanized's own. Privacy lives at the document gate.
+
+   First deliverable: permissive connect + a deny-all `StoragePolicy` (refuse
+   all fetch/put until `SubductionKeyhive` is installed). See "Q4 in detail"
+   below for the mechanism. Rationale is "following Subduction's patterns,"
+   not "holding arc 001's line."
+5. **Signer — `MemorySigner` placeholder, easy to replace.** ✅ Must be
+   behind a trait seam so a vault-backed signer drops in later.
+6. **Storage — `MemoryStorage`, easy to replace.** ✅ Same trait-seam
+   discipline.
+7. **Runtime — option (b).** ✅ Nick (2026-11-10): "Let's go with B."
+   Bypass `subduction_tokio`; `galvanized-sync` uses `SubductionBuilder`
+   directly with a ~3-line custom `Spawner` capturing the `P2p` actor's tokio
+   handle. See "Q7 in detail" below.
+8. **Scope — transport-only.** ✅ Keyhive policy + Onomancy are follow-ons.
+
+### Q4 in detail — auth gating in the first deliverable
+
+**The tension.** Arc `001` RATIFIED "deny-by-default, no ungated path, public
+is a granted exception." Subduction has **two** enforcement points, which is the
+same shape arc `001` specified ("two enforcement points, one truth"):
+
+- `ConnectionPolicy::authorize_connect(peer_id)` — **permissive by design**.
+  Any valid ed25519 key may connect. This is *not* a violation: it's how
+  onboarding works (a fresh peer learns about new agents over a connection,
+  via contact-card exchange). The privacy gate is on **data**, not on
+  TCP-level connection.
+- `StoragePolicy::authorize_fetch(peer, doc_id)` / `authorize_put(...)` —
+  the **data gate**. This is where deny-by-default lives. Requires
+  `Access::Relay`/`Access::Edit` respectively.
+
+**There is no "no policy" option.** `SubductionBuilder` requires
+`.storage(store, Arc::new(policy))` — it needs a policy object. So the
+question is: *which policy object do we install in the first deliverable?*
+
+**The recommended path — a deny-all `StoragePolicy` + permissive
+`ConnectionPolicy`.** Concretely, a tiny policy struct in `galvanized-sync`:
+
+- `authorize_connect` → `Ok(())` (permissive — matches Subduction's design).
+- `authorize_fetch` → `Err(InsufficientAccess)` always.
+- `authorize_put` → `Err(InsufficientAccess)` always.
+- `filter_authorized_fetch` → empty `Vec` always.
+
+**What this gives us:**
+- Handshakes complete; connections establish; the authenticated transport is
+  provably working (the thing this ticket is building).
+- **Zero data syncs.** No fetch, no put, no document bytes flow in either
+  direction. Nothing leaks,- A clean seam: the policy is behind `Arc::new(policy)` in the builder. Swapping
+  the deny-all for `subduction_keyhive::SubductionKeyhive` (once the Keyhive
+  instance + identity land in a follow-on ticket) is a one-line change at
+  build time — no rearchitect, no handler change.
+- The honest UI state is visible: "sync refused: authorization not configured" —
+  never a silent open sync, never a silent close.
+
+**Why not a permissive-all policy** (allow all connect + all fetch + all put):
+that would let the first deliverable actually sync data, which is a tempting
+demo but (a) violates the RATIFIED deny-by-default stance, (b) creates an
+"it works but is insecure" state we'd have to explain, and (c) risks shipping
+a milestone where the gate exists but is off. Deny-all-storage proves the
+transport *and* keeps the gate closed — you get to test the handshake and
+connection lifecycle without any data exposure.
+
+**Why not block the handler on a real `SubductionKeyhive` policy from day
+one:** that requires the `Keyhive` instance + identity + signer seam to be
+real first, which is ticket 001's follow-on work. The handler would wait on
+the whole auth stack. The deny-all path lets the transport land independently
+and the auth stack land on top, through the same seam.
+
+**Net:** the first deliverable is deny-by-default *in effect* — the engine is
+wired, the gate exists, it refuses everything until a real policy replaces it.
+That is the stance arc `001` RATIFIED, achieved through Subduction's existing
+seam rather than a new one.
+
+### Q7 in detail — runtime / spawner composition
+
+**How Galvanized runs tokio today.** `crates/app-galvanized/src/bin/main.rs`
+is:
+
+```rust
+#[tokio::main]
+async fn main() {
+    application().run(move |cx| { gzed::init(cx); });
+}
+```
+
+So a **multi-thread tokio runtime is the outermost driver**, and GPUI's event
+loop runs *inside* it. `tokio::runtime::Handle::current()` — grabbed by
+`plugin-p2p/src/actor/mod.rs:51` (`Actor::spawn`) and `plugin-p2p/src/v1.rs:30`
+(`init`) — is the `#[tokio::main]` handle. There is one tokio runtime; GPUI's
+foreground thread is one thread inside it. This is why `samod` (with
+`features = ["tokio"]`) and `sqlx` (with `runtime-tokio`) already work.
+
+**How Subduction wants to run.** `subduction_core` is sans-IO (no runtime).
+`subduction_tokio` is the tokio façade. From
+`subduction/subduction_tokio/src/core.rs:165`, `build()` does:
+
+```rust
+let (node, _handler, listener, manager) = SubductionBuilder::new()
+    .storage(storage, Arc::new(policy))
+    .signer(signer)
+    .spawner(ManagedSpawn(tasks.clone()))   // ← subduction_tokio's own Spawner
+    .timer(Timer)
+    .build::<Sendable, _>();
+tasks.spawn("core listener", listener);
+tasks.spawn("core manager", manager);
+```
+
+So `subduction_tokio` has its **own task-management abstraction** (`Tasks` /
+`ManagedSpawn` / `CancellationToken`), not raw `tokio::spawn`. Galvanized's
+`P2p` actor has its **own** (`async_shutdown::ShutdownManager` + a tokio
+`JoinSet`). These two abstractions need to be bridged or one adopted.
+
+**The composition (no new runtime, no conflict).** Everything I/O and sync
+lives on the one tokio runtime that already exists:
+
+1. At init (`gzed::init` → the repurposed `galvanized-sync::init`), build
+   the `Subduction` engine once. Spawn its `listener` + `manager` on tokio.
+   This is the same pattern `subduction_tokio::build` uses, just spawned via
+   Galvanized's tokio handle.
+2. Register the `ProtocolHandler` on `P2p` for `b"subduction/0"`.
+3. `ProtocolHandler::accept(connection)` is *called from* the `P2p` actor's
+   tokio task (`actor/mod.rs:308` `handle_connection` is spawned on the
+   actor's `JoinSet`). Inside `accept`, the per-connection
+   `subduction_iroh::tasks::listener_task` / `sender_task` get
+   `tokio::spawn`ed on the same runtime. No GPUI executor is involved here.
+4. When sync state changes and the UI must react, re-enter GPUI **foreground**
+   via `entity.update(cx, …)` or a channel tokio → foreground. **Never hold
+   `&mut App` across an `.await`** (CONVENTIONS). The handler/subduction
+   tasks never touch `cx` directly; they hand results to a foreground task.
+
+**The one seam to decide: `Spawner`/shutdown bridging.** Three options:
+- (a) **Use `subduction_tokio`'s `Tasks`/`ManagedSpawn`** and wire its
+  `CancellationToken` to the `P2p` actor's `ShutdownManager`. Most faithful
+  to subduction's intended runtime shape; adds `subduction_tokio` as a dep.
+- (b) **Bypass `subduction_tokio`** and use `SubductionBuilder` directly with
+  a thin custom `Spawner` that spawns on the `P2p` actor's tokio handle + a
+  `CancellationToken` tied to its `ShutdownManager`. Fewer deps; we own the
+  glue; matches the existing `IrohSamod` which doesn't use a subduction
+  runtime abstraction.
+- (c) **Use `subduction_tokio`'s higher-level `SubductionClient`/`Node`**
+  (`node.rs`) which hides the `Tasks` plumbing behind a client API. Highest
+  level; least control.
+
+**Recommendation when asked: (b).** It mirrors `IrohSamod` (which owns its
+  own task spawning and doesn't pull a samod runtime crate), keeps
+  `galvanized-sync`'s deps minimal (`subduction_core` + `subduction_iroh`,
+  not `subduction_tokio`), and keeps shutdown under the `P2p` actor's
+  existing `ShutdownManager`. The `Spawner` impl is ~5 lines over
+  `tokio::spawn` with the actor's handle.
+
+**The thing to verify (Investigation 7) — VERIFIED.** I read
+`subduction_tokio/src/tasks.rs`: `Tasks::new` captures
+`tokio::runtime::Handle::current()` into `Inner.runtime` (`:37`) and
+`spawn` uses `self.0.runtime.spawn(future)` (`:97`) — a **stored handle**,
+not raw `tokio::spawn`. So the faithful pattern for (b) is the same:
+`galvanized-sync`'s custom `Spawner` captures the `P2p` actor's
+`tokio_handle` (which `Actor::spawn` already grabs at `actor/mod.rs:51`) and
+spawns on it, mirroring `subduction_tokio::Tasks` without duplicating its
+`TaskTracker`/`CancellationToken`/registry machinery (the `P2p` actor's
+`ShutdownManager` + `JoinSet` already provide that). The custom spawner is
+~3 lines: `struct GalvanizedSpawn(Handle); fn spawn(..) { self.0.spawn(fut) }`.
+Since the actor's handle *is* the `#[tokio::main]` default handle, this is
+trivially correct, and capturing it explicitly is the robust form.
+
+**GPUI discipline note.** Subduction tasks must NOT be spawned via
+`cx.spawn` (GPUI foreground thread) — they belong on tokio. `cx.spawn` is for
+foreground work that touches entities; `cx.background_spawn` / the tokio
+runtime is for I/O. The handler is called from tokio, spawns subduction tasks
+on tokio, and only the *result* of sync ("new data arrived", "peer connected")
+crosses to GPUI foreground via a channel + `entity.update`. This is the
+existing `cx.willow()`/`cx.vaults()` pattern (CONVENTIONS / KNOWN_TRAPS).
 
 ## Investigations to run (agent-runnable, no decisions needed)
 
@@ -279,9 +403,12 @@ Shape- or mechanism-shaped; Nick's call before implementation.
    nonce_cache, audience, now, max_drift) and the closure shape must be
    exact before writing the handler. The `server::accept_one` call is the
    reference.
-4. **Read `subduction_tokio`'s `TokioSpawn`** to confirm it's a trivial
+7. **Read `subduction_tokio`'s `TokioSpawn`** to confirm it's a trivial
    `Spawner` impl over `tokio::spawn` and that it accepts an existing
-   `tokio::runtime::Handle` (the `P2p` actor has one).
+   `tokio::runtime::Handle` (the `P2p` actor has one). — **DONE (verified
+   in this ticket §"Q7 in detail"):** `Tasks::new` captures
+   `Handle::current()` and spawns via the stored handle; the faithful
+   Galvanized pattern is a ~3-line `Spawner` capturing the actor's handle.
 5. **Check `subduction_iroh`'s tests** (`subduction_iroh/tests/`) for the
    intended end-to-end wiring — the tests show the cleanest usage of
    `connect` + `accept_one` + `Subduction::add_connection` and are the
