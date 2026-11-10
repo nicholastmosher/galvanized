@@ -53,16 +53,23 @@ Galvanized is **moving off Zed**. As of the latest dev-log entry:
    after the Pane/porting arc is stable — and only with Nick's go-ahead on the
    design.
 
-## Pending decision: Subduction + Keyhive adoption
+## Pending decision: Subduction + Keyhive + Onomancy adoption
 
 Arc [`002-subduction-keyhive-exploration`](../tickets/002-subduction-keyhive-exploration/)
-is a DRAFT research ticket, blocked on Nick. It surveys the Ink & Switch
-Rust stack (`keyhive_core`/`keyhive_crypto` on crates.io; `subduction` with
-`subduction_iroh` + `subduction_keyhive`) and frames a build-vs-adopt
-decision that would supersede or reshape arc `001`'s RATIFIED from-scratch
-`galvanized-sync` direction. **No code changed; nothing is a ruling until
-Nick decides.** Read the ticket's "Open questions for Nick" before touching
-`galvanized-sync` or the Willow data model.
+is a DRAFT research arc, blocked on Nick. Two tickets:
+
+- **001** surveys the Ink & Switch Rust stack (`keyhive_core`/`keyhive_crypto`
+  on crates.io; `subduction` with `subduction_iroh` + `subduction_keyhive`)
+  and frames a build-vs-adopt decision that would supersede or reshape arc
+  `001`'s RATIFIED from-scratch `galvanized-sync` direction.
+- **002** surveys `inkandswitch/onomancy` — the naming layer on Keyhive
+  (petnames `~/…`, doc anchors `automerge:…`, DNSSEC-rooted `@host/…`), a
+  candidate answer to the Discovery and Contacts-as-locked-app open
+  questions.
+
+**No code changed; nothing is a ruling until Nick decides.** Read both
+  tickets' "Open questions for Nick" before touching `galvanized-sync`, the
+  Willow data model, `plugin-contacts`, or the Discovery open question.
 
 ## Don't (without checking with Nick)
 

@@ -34,6 +34,7 @@ to adopt, then asks Nick.
 | ID  | Title | Status | Depends on |
 |-----|-------|--------|------------|
 | 001 | Subduction + Keyhive exploration & adoption decision | DRAFT (blocked: Nick) | — |
+| 002 | Onomancy name system investigation | DRAFT (blocked: Nick) | 001 (soft — naming sits on Keyhive) |
 
 ## Relationship to other arcs
 
@@ -50,3 +51,11 @@ to adopt, then asks Nick.
   (`Vault`/`Profile`/`Space` ↔ Willow `Subspace`/`Namespace`). Keyhive's
   identity + document model is a different shape; the mapping is an open
   question (see ticket 001 §"Identity & data-model mapping").
+- **Ticket 002 (Onomancy) touches `OPEN_QUESTIONS.md`'s Discovery item and
+  the Contacts-as-locked-app item.** Onomancy is the Ink & Switch name
+  system layered on Keyhive: petnames (`~/…`, local/private), doc anchors
+  (`automerge:…`, self-certifying/shareable), and DNSSEC-rooted names
+  (`@host/…`, public/optional). It is a candidate answer to "how do users
+  find each other without a central controller" and a natural shape for
+  Contacts (a petname = a local name for a remote identity doc). Read
+  ticket 002 before revisiting the Discovery or Contacts open questions.

@@ -288,7 +288,7 @@ public-as-grant. That is arc `001`'s RATIFIED stance, already implemented.
 | Profile ≈ Willow Subspace (a persona/keypair) | Keyhive `Individual` (Ed25519 identity) + `Identifier` | Close — but Keyhive has one identity per ARK instance, not many personas per vault. Multi-persona = multiple keyhive identities under one Vault. |
 | Space ≈ Willow Namespace | Keyhive `Document` (per-doc ACL) **or** keyhive `Group` (group-level grant inherited by members). Neither is a "filesystem root." | Loose — needs a design call. |
 | Endpoint (Iroh peer, rotatable) | Iroh node key, deliberately distinct from the Subduction signing key | Already aligned (`subduction_iroh` handshake proves this separation) |
-| Contact (remote Profile proxy) | Keyhive contact card | Close |
+| Contact (remote Profile proxy) | Keyhive contact card **and** Onomancy petname (`~/…`) | Close; see ticket 002 |
 | Meadowcap capability (signed Area grant) | Keyline delegation/revocation certs + Keyhive membership/access levels | Different mechanism, same role |
 | Automerge doc | Keyhive `Document` (the ACL'd, E2EE unit) | Direct |
 | `AutomergeSyncCapability` (arc `001`) | Keyhive `Access` (relay/read/edit/admin) + membership | Subsumes it |
