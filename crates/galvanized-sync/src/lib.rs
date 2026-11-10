@@ -1,47 +1,42 @@
 //! # `galvanized-sync`
 //!
-//! A from-scratch automerge sync engine that only syncs documents between
-//! peers who hold and prove valid signed Willow capabilities. Privacy is the
-//! primary case: every sync requires positive proof of a valid signed
-//! capability; there is no ungated path. "Public" sharing is a granted
-//! capability, not a mode of the engine.
+//! Subduction-based sync for Galvanized, built on the Ink & Switch stack
+//! (Subduction + Keyhive + Onomancy). This crate provides:
 //!
-//! `samod`/`samod-core` are a reference implementation we are inspired by
-//! (sans-IO actor shape, CBOR codec ideas), not a dependency and not a
-//! compatibility target. No `automerge-repo`/JS interop is preserved.
+//! - [`SubductionHandler`] — an Iroh [`ProtocolHandler`](iroh::protocol::ProtocolHandler)
+//!   that accepts Subduction connections on `subduction_iroh::ALPN` over
+//!   Galvanized's shared `plugin-p2p` `Endpoint`, runs the Subduction
+//!   challenge-response handshake, and feeds the authenticated connection
+//!   to the engine.
+//! - [`SubductionSync`] / [`SyncExt`] (`cx.sync()`) — the
+//!   GPUI-entity API seed. The entity owns the shared Subduction engine
+//!   and the Iroh `Endpoint`, and exposes [`SyncCx::dial`] to establish
+//!   an authenticated connection to a remote peer.
 //!
-//! ## Layout
+//! ## First-milestone state
 //!
-//! - [`DocumentId`] — a fresh newtype identifying an automerge document
-//!   (wire form: deterministic CBOR bytes; human-facing string form: base58,
-//!   landed with the full 002 work).
-//! - [`PeerIdentity`] — the post-handshake per-connection handle: a
-//!   verified Willow `SubspaceId` plus the granted capability set. Concrete
-//!   (no opaque payload) — we build for our own evolution, not arbitrary
-//!   plug-ins.
-//! - [`PeerAuthenticator`] / [`CapabilityValidator`] / [`SyncMode`] /
-//!   [`CapabilityStore`] — the authorization seams the engine consults at
-//!   handshake and per-message time. Built-in defaults are deny-by-default
-//!   (no no-op open path); the real Willow implementations (challenge
-//!   response, cap verification, revocation view) land in tickets 004/005/006.
-//! - [`Hub`] / [`DocumentActor`] — the sans-IO actor core (`handle_event` →
-//!   effects), with the authorization gate and `SyncMode` plumbing wired through
-//!   the outgoing and incoming paths.
+//! Decisions Q1–Q8 (RATIFIED 2026-11-10, see
+//! `docs/ai/tickets/002-subduction-keyhive-exploration/003`):
 //!
-//! See `docs/ai/tickets/001-willow-automerge-sync/` (INDEX, SPEC, BRAINSTORM,
-//! tickets 001–008) for the design and ratified rulings.
+//! - **Auth gating** is permissive-connect + deny-all-fetch/put
+//!   ([`GalvanizedPolicy`]). The transport works (handshakes complete,
+//!   connections establish) but nothing syncs until a Keyhive-backed
+//!   policy replaces this one through the same `Arc::new(policy)` seam.
+//!   Privacy is exercised at the document level, not the connection
+//!   level — following Subduction/Keyhive's two-gate model.
+//! - **Signer** is [`MemorySigner`] (placeholder; vault-backed later).
+//! - **Storage** is in-memory [`MemoryStorage`].
+//! - **Runtime** is Galvanized's own [`GalvanizedSpawn`] / [`GalvanizedTimeout`]
+//!   over the `#[tokio::main]` runtime (bypasses `subduction_tokio`).
+//!
+//! The signer is marked `// PLACEHOLDER` in [`sync::init`]: it is a real,
+//! functioning mechanism for the transport-only milestone, not a mock,//! but it is non-persistent and must be replaced before any
+//! identity-sensitive work lands.
 
-mod actors;
-mod authorization;
-mod document_id;
-mod identity;
-mod io;
+mod handler;
+mod policy;
+mod runtime;
+mod sync;
 
-pub use actors::{DocumentActor, DocumentActorId, Hub, HubEvent, HubResults, RunState};
-pub use authorization::{
-    AuthenticationError, AuthorizationError, CapabilityStore, CapabilityValidator,
-    PeerAuthenticator, RevocationView, SyncMode,
-};
-pub use document_id::{BadDocumentId, DocumentId};
-pub use identity::PeerIdentity;
-pub use io::{ConnectionId, IoResult, IoTask, IoTaskId, Storage, StorageTask, Transport};
+pub use handler::{GalvanizedSubduction, SubductionHandler};
+pub use sync::{SubductionSync, SyncCx, SyncExt, init};

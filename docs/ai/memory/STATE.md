@@ -64,17 +64,17 @@ now holds the implementation investigation:
 - **001** (Subduction + Keyhive exploration) — DECIDED.
 - **002** (Onomancy name system) — still DRAFT; the naming-layer adoption
   shape is not yet ruled in detail (petnames first? `@dns` in scope?).
-- **003** (Iroh `ProtocolHandler` for Subduction) — REFINED; probes
-  DONE (2026-11-10). Both PASS. Dependency graph unified on iroh fork
-  1.5.0 (via `[patch]` + `cargo update -p iroh@1.3.0`) and automerge
-  0.11 (via samod 0.9→0.13, automerge 0.8→0.11, autosurgeon 0.11→0.13;
-  samod 0.13 is the last samod on automerge 0.11 — 0.14+ went to 0.12).
-  subduction_iroh compiles against the fork; samod 0.13 coexists on 0.11.
-  samod stays as a dep (removed plugin-by-plugin later). One small fix:
-  tokio gained `rt-multi-thread` (needed for `block_in_place` in
-  plugin-contacts and for the subduction handler runtime). Full
-  `cargo build --workspace` succeeds. No dependency blockers remain
-  for the handler implementation.
+- **003** (Iroh `ProtocolHandler` for Subduction) — IN_PROGRESS;
+  probes DONE, implementation LANDED (2026-11-10). `galvanized-sync`
+  now ships `SubductionHandler` (the iroh `ProtocolHandler`) +
+  `SubductionSync`/`cx.sync()` GPUI entity seed + `dial`, with
+  `GalvanizedPolicy` (permissive connect, deny-all fetch/put),
+  `MemorySigner` placeholder, `GalvanizedSpawn`/`GalvanizedTimeout`
+  over the tokio runtime. Full `cargo build --workspace` green.
+  PENDING: wire `sync::init` into `gzed::init` (needs the
+  `plugin-p2p` endpoint, which is per-Profile today), and a
+  two-endpoint smoke test. The handler is not yet registered
+  on a live `P2p`.
 
 **No code changed yet.** Read ticket 003's "Decisions for Nick" and run its
 probes before writing the handler. The Willow data-model migration is an open
