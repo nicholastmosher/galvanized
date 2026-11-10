@@ -11,6 +11,15 @@ thiserror.workspace = true
 rand_core.workspace = true
 bs58.workspace = true
 
+# Subduction stack (probe A).
+subduction_core.workspace = true
+subduction_iroh.workspace = true
+subduction_crypto.workspace = true
+sedimentree_core.workspace = true
+future_form.workspace = true
+iroh.workspace = true
+tokio.workspace = true
+
 [dev-dependencies]
 rand.workspace = true
 rand_core_0_6_4 = { workspace = true, features = ["getrandom"] }

@@ -26,8 +26,8 @@ exclude = [
 aes-gcm-siv = { version = "0.11", features = ["std"] }
 anyhow = "1.0.100"
 argon2 = { version = "0.5.3", features = ["std", "zeroize"] }
-automerge = "0.8"
-autosurgeon = { version = "0.11.0", features = ["uuid"] }
+automerge = "0.11"
+autosurgeon = { version = "0.13.0", features = ["uuid"] }
 base64 = "0.22.1"
 bs58 = { version = "0.5.1", features = ["check"] }
 bytes = "1.11.0"
@@ -68,7 +68,7 @@ rand_core = "0.9.2"
 rand_core_0_6_4 = { package = "rand_core", version = "0.6.4" }
 rust-embed = "8.11.0"
 schemars = "1.2.1"
-samod = { version = "0.9.0", features = ["tokio"] }
+samod = { version = "0.13.0", features = ["tokio"] }
 # samod = { path = "../samod/samod", features = ["tokio"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_bytes = "0.11.19"
@@ -79,7 +79,7 @@ sqlx = { version = "0.8.6", features = ["sqlite", "runtime-tokio", "uuid"] }
 syn = "2.0.116"
 tempfile = "3.27.0"
 thiserror = "2.0.18"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
 tokio-util = "0.7.17"
 tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
 tracing = "0.1.43"
@@ -114,6 +114,22 @@ plugin-timeline = { path = "crates/plugin-timeline" }
 plugin-vault = { path = "crates/plugin-vault" }
 plugin-willow = { path = "crates/plugin-willow" }
 strict-cap = { path = "crates/strict-cap" }
+
+# Subduction / Keyhive stack (probe A: crates.io + [patch] for iroh fork).
+subduction_core = "0.21"
+subduction_crypto = "0.12"
+subduction_iroh = "0.13"
+sedimentree_core = "0.17"
+future_form = "0.3"
+keyhive_core = "0.7"
+keyhive_crypto = "0.2"
+
+# iroh fork patch: force transitive crates.io `iroh` deps (e.g. via
+# subduction_iroh) onto Nick's galvanized fork. Probe A tests whether
+# subduction_iroh (built against crates.io iroh 1.1.0) compiles against
+# the fork (1.0.2).
+[patch.crates-io]
+iroh = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" }
 
 # iroh-automerge = { path = "crates/iroh-automerge" }
 # iroh-automerge = { path = "../../../../n0-computer/iroh-examples/iroh-automerge" }

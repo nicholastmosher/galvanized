@@ -470,6 +470,97 @@ None yet. This is a planning ticket. The two probes (A, B) are the first
 things to run; their results get recorded back here, and the chosen path
 feeds the implementation ticket that follows.
 
+## Probe results (EXECUTED 2026-11-10)
+
+### Probe A — iroh fork compatibility: PASS
+
+Ran `cargo build -p galvanized-sync` with `subduction_iroh` +
+`subduction_core` added as deps and a `[patch.crates-io] iroh = { git =
+"https://github.com/nicholastmosher/iroh", branch = "galvanized" }`
+section in `galvanized/Cargo.toml`.
+
+- **First build left two iroh versions** in the lock: registry `iroh
+  1.3.0` (pulled by `iroh-ping` + `subduction_iroh`) and fork `iroh
+  1.5.0` (used by `plugin-p2p` and the galvanized plugins). The
+  `[patch]` did not unify them on its own because a stale lock pin
+  (from `iroh-ping`) held `1.3.0` in place.
+- **Fix:** `cargo update -p iroh@1.3.0` forced the registry entry to
+  re-resolve through the patch. After that, only one iroh version
+  remains: **fork `1.5.0`**. `subduction_iroh 0.13.0` and `plugin-p2p`
+  now share the same `iroh::endpoint::Connection` type, so the handler
+  CAN pass a `Connection` from `plugin-p2p`'s dispatch into
+  `subduction_iroh::IrohTransport::new`.
+- **Note:** the fork has advanced from `1.0.2` (the version the lock
+  showed at the start of the session) to `1.5.0`. No API drift blocked
+  the build. The `[patch]` approach (decision Q2) works.
+- Build succeeded with only warnings (dead arc-`001` stubs in
+  `galvanized-sync` — `NotConfiguredAuthenticator`, `DenyAllValidator`,
+  `Hub`, etc.). Those stubs are expected to be replaced by the
+  Subduction integration.
+
+### Probe B — automerge 0.11 blast radius: PASS (with bumps)
+
+The simplest fix was **bump samod, not rip it out**. samod stays as a
+dependency; it will be removed plugin-by-plugin as subduction replaces
+each plugin's sync.
+
+Findings:
+- `subduction_core` / `subduction_iroh` do **not** depend on `automerge`
+  at all (verified in the lock). They are automerge-agnostic at the
+  transport layer. So galvanized is free to follow samod to whatever
+  automerge version samod needs, with no subduction conflict.
+- **samod 0.14+ jumped to `automerge ^0.12`** (verified via crates.io
+  deps API: 0.14, 0.15, 0.16 all require `automerge ^0.12.0`). **samod
+  0.13 is the last samod on `automerge ^0.11.0`** — and automerge 0.11
+  is what the whole Ink & Switch stack uses (subduction, keyhive, onomancy).
+  So `samod 0.13` + `automerge 0.11` is the alignment point.
+- **Applied bumps:** `automerge 0.8 → 0.11`, `samod 0.9 → 0.13`,
+  `autosurgeon 0.11 → 0.13`. With these, the automerge graph unifies
+  on **0.11** (one version, no split). `plugin-automerge`,
+  `plugin-chat`, `plugin-contacts`, `plugin-form`, `plugin-p2p` all
+  compile.
+- **One small fix:** `plugin-contacts/src/protocol.rs` uses
+  `tokio::task::block_in_place`, which needs the `rt-multi-thread`
+  tokio feature. Added `rt-multi-thread` to the `tokio` workspace dep
+  (it was `features = ["rt"]`). This is also needed for the
+  subduction handler runtime (Q7 — the `P2p` actor's
+  `Handle::current()` is the `#[tokio::main]` multi-thread runtime).
+  This may have been a pre-existing latents; flagging it since it's not
+  strictly caused by the version bumps.
+- `samod 0.13` keeps the **old `Dialer` trait** shape (`connect →
+  Result<Transport, Box<dyn Error>>`, no `type Error` / `DialError`).
+  The `IrohDialer` impl in `plugin-p2p/src/iroh_repo.rs` needed no
+  change for 0.13 (a fix I tried for 0.16 was reverted). If samod is
+  later bumped past 0.13, that impl will need `type Error` + `DialError`.
+- **Full `cargo build --workspace` succeeds** (only warnings). `cargo
+  fmt -p plugin-p2p` ran clean.
+
+### Net dependency state after the probes
+
+`galvanized/Cargo.toml` now has:
+- `automerge = "0.11"`, `autosurgeon = "0.13.0"`, `samod = "0.13.0"`.
+- `iroh` git fork unchanged (already there); new `[patch.crates-io] iroh`
+  redirect so transitive crates.io `iroh` deps (subduction_iroh) land on
+  the fork.
+- New workspace deps: `subduction_core`, `subduction_iroh`,
+  `subduction_crypto`, `sedimentree_core`, `future_form`,
+  `keyhive_core`, `keyhive_crypto` (all crates.io).
+- `tokio` gained `rt-multi-thread`.
+- `galvanized-sync/Cargo.toml` gained the subduction stack + `iroh` +
+  `tokio` deps (Probe A wiring; still has `willow25` and `automerge`
+  from the arc-`001` stubs — those get cleaned up when the stubs are
+  replaced by the Subduction integration).
+
+### What this unblocks
+
+Both probes pass. The dependency graph is unified on `iroh` fork
+`1.5.0` and `automerge 0.11`, with `subduction_iroh` compiling
+against the fork and `samod 0.13` coexisting on `automerge 0.11`.
+Ticket 003's implementation (the `ProtocolHandler` + `Subduction`
+wiring in `galvanized-sync`) can now proceed with no dependency
+blockers. The `cargo update -p iroh@1.3.0` step and the version
+bumps are already landed in the tree.
+
 ## Records
 
 - On Nick's rulings on Q1–Q8: record in `DECISIONS.md` at the true tail,

@@ -64,14 +64,17 @@ now holds the implementation investigation:
 - **001** (Subduction + Keyhive exploration) — DECIDED.
 - **002** (Onomancy name system) — still DRAFT; the naming-layer adoption
   shape is not yet ruled in detail (petnames first? `@dns` in scope?).
-- **003** (Iroh `ProtocolHandler` for Subduction) — REFINED (all 8
-  decisions ruled by Nick, 2026-11-10); ready to pick up. Next step is the
-  two compat probes (A: iroh fork build, B: automerge 0.11 blast radius),
-  both agent-runnable. Key ruling: follow Subduction/Keyhive's patterns as
-  the experts — prior arc `001` rulings are now "less-than-absolute";
-  privacy is exercised at the document level (`StoragePolicy`), not the
-  connection level. Runtime: bypass `subduction_tokio`, custom `Spawner`
-  over the `P2p` actor's tokio handle.
+- **003** (Iroh `ProtocolHandler` for Subduction) — REFINED; probes
+  DONE (2026-11-10). Both PASS. Dependency graph unified on iroh fork
+  1.5.0 (via `[patch]` + `cargo update -p iroh@1.3.0`) and automerge
+  0.11 (via samod 0.9→0.13, automerge 0.8→0.11, autosurgeon 0.11→0.13;
+  samod 0.13 is the last samod on automerge 0.11 — 0.14+ went to 0.12).
+  subduction_iroh compiles against the fork; samod 0.13 coexists on 0.11.
+  samod stays as a dep (removed plugin-by-plugin later). One small fix:
+  tokio gained `rt-multi-thread` (needed for `block_in_place` in
+  plugin-contacts and for the subduction handler runtime). Full
+  `cargo build --workspace` succeeds. No dependency blockers remain
+  for the handler implementation.
 
 **No code changed yet.** Read ticket 003's "Decisions for Nick" and run its
 probes before writing the handler. The Willow data-model migration is an open
