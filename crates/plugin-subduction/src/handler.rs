@@ -114,7 +114,7 @@ pub fn build_engine(signer: MemorySigner) -> GalvanizedSubduction {
 /// `p2p.register_protocol(subduction_iroh::ALPN.to_vec(), handler)`.
 /// The same `Arc<Subduction>` is held by the [`crate::SubductionSync`]
 /// entity for dialing out.
-pub struct SubductionHandler {
+pub struct SubductionProtocol {
     subduction: GalvanizedSubduction,
     signer: MemorySigner,
     nonce_cache: Arc<NonceCache>,
@@ -122,7 +122,7 @@ pub struct SubductionHandler {
     discovery_audience: Option<Audience>,
 }
 
-impl std::fmt::Debug for SubductionHandler {
+impl std::fmt::Debug for SubductionProtocol {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubductionHandler")
             .field("peer_id", &self.peer_id)
@@ -131,7 +131,7 @@ impl std::fmt::Debug for SubductionHandler {
     }
 }
 
-impl SubductionHandler {
+impl SubductionProtocol {
     /// Construct a handler for the given shared engine.
     ///
     /// `signer` is the Subduction signing key (placeholder: vault-backed
@@ -162,7 +162,7 @@ impl SubductionHandler {
     }
 }
 
-impl ProtocolHandler for SubductionHandler {
+impl ProtocolHandler for SubductionProtocol {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let (send_stream, recv_stream) = connection.accept_bi().await?;
         let now = TimestampSeconds::now();

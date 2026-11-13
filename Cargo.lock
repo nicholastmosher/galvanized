@@ -3125,25 +3125,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "galvanized-sync"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "future_form",
- "futures",
- "gpui-pre",
- "iroh",
- "rand 0.9.2",
- "sedimentree_core",
- "subduction_core",
- "subduction_crypto",
- "subduction_iroh",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "generator"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7485,6 +7466,25 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "plugin-subduction"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "future_form",
+ "futures",
+ "gpui-pre",
+ "iroh",
+ "rand 0.9.2",
+ "sedimentree_core",
+ "subduction_core",
+ "subduction_crypto",
+ "subduction_iroh",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

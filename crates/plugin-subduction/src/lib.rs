@@ -38,5 +38,5 @@ mod policy;
 mod runtime;
 mod sync;
 
-pub use handler::{GalvanizedSubduction, SubductionHandler};
+pub use handler::{GalvanizedSubduction, SubductionProtocol};
 pub use sync::{SubductionSync, SyncCx, SyncExt, init};

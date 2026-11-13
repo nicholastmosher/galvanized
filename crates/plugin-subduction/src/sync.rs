@@ -27,7 +27,7 @@ use subduction_crypto::signer::memory::MemorySigner;
 use subduction_iroh::{self, client};
 
 use crate::{
-    SubductionHandler,
+    SubductionProtocol,
     handler::{GalvanizedSubduction, build_engine},
 };
 
@@ -51,7 +51,10 @@ use crate::{
 /// Panics outside a tokio runtime context (the engine's listener/manager
 /// are spawned via `tokio::spawn`). Galvanized's `#[tokio::main]` entry
 /// satisfies this.
-pub fn init(endpoint: iroh::Endpoint, cx: &mut App) -> (Entity<SubductionSync>, SubductionHandler) {
+pub fn init(
+    endpoint: iroh::Endpoint,
+    cx: &mut App,
+) -> (Entity<SubductionSync>, SubductionProtocol) {
     // PLACEHOLDER: vault-backed signer pending. A random in-memory key
     // is a real, functioning mechanism for the transport-only milestone,
     // not a mock — but it is non-persistent and must be replaced before
@@ -59,7 +62,7 @@ pub fn init(endpoint: iroh::Endpoint, cx: &mut App) -> (Entity<SubductionSync>, 
     let signer = MemorySigner::generate();
     let subduction = build_engine(signer.clone());
 
-    let handler = SubductionHandler::new(
+    let handler = SubductionProtocol::new(
         subduction.clone(),
         signer.clone(),
         subduction_core::nonce_cache::NonceCache::default(),
