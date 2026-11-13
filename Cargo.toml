@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "crates/app-galvanized",
     "crates/galvanized-cap",
-    "crates/galvanized-core",
+    "crates/galvanized-core", "crates/galvanized-nsh",
     "crates/plugin-automerge",
     "crates/plugin-calendar",
     "crates/plugin-chat",

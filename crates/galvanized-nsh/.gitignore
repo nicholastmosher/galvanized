@@ -1,0 +1,4 @@
+.nsh/
+out/
+target/
+.env
