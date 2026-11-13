@@ -18,6 +18,8 @@
 //! `P2p` for `subduction_iroh::ALPN` itself. `galvanized-sync` does
 //! not depend on `plugin-p2p`.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use gpui::{App, AppContext, Entity, Global, Task};
 use subduction_core::{
@@ -28,7 +30,7 @@ use subduction_iroh::{self, client};
 
 use crate::{
     SubductionProtocol,
-    handler::{GalvanizedSubduction, build_engine},
+    protocol::{GalvanizedSubduction, build_engine},
 };
 
 /// Initialize the Galvanized Subduction sync layer.
@@ -102,7 +104,7 @@ impl<C: AppContext> SyncExt for C {
 /// endpoint. Does not render — it is a state hub, like
 /// `plugin-vault`'s `VaultsCxState`.
 pub struct SubductionSync {
-    subduction: GalvanizedSubduction,
+    subduction: Arc<GalvanizedSubduction>,
     signer: MemorySigner,
     endpoint: iroh::Endpoint,
 }
@@ -117,7 +119,7 @@ impl SubductionSync {
     /// The shared Subduction engine handle (e.g. for a future
     /// `publish`/`sync_with` API).
     #[must_use]
-    pub fn engine(&self) -> &GalvanizedSubduction {
+    pub fn engine(&self) -> &Arc<GalvanizedSubduction> {
         &self.subduction
     }
 }

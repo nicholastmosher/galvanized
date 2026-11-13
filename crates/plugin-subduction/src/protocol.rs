@@ -51,26 +51,24 @@ const HANDSHAKE_MAX_DRIFT: Duration = Duration::from_secs(60);
 /// Held as `Arc` and shared between the [`SubductionHandler`] (server
 /// side, registered on `P2p`) and the [`crate::SubductionSync`] entity
 /// (client side, `dial`). Both call `add_connection` on the same engine.
-pub type GalvanizedSubduction = Arc<
-    Subduction<
-        'static,
+pub type GalvanizedSubduction = Subduction<
+    'static,
+    Sendable,
+    MemoryStorage,
+    MessageTransport<IrohTransport>,
+    SyncHandler<
         Sendable,
         MemoryStorage,
         MessageTransport<IrohTransport>,
-        SyncHandler<
-            Sendable,
-            MemoryStorage,
-            MessageTransport<IrohTransport>,
-            GalvanizedPolicy,
-            CountLeadingZeroBytes,
-            GalvanizedSpawn,
-        >,
         GalvanizedPolicy,
-        MemorySigner,
-        GalvanizedTimeout,
-        GalvanizedSpawn,
         CountLeadingZeroBytes,
+        GalvanizedSpawn,
     >,
+    GalvanizedPolicy,
+    MemorySigner,
+    GalvanizedTimeout,
+    GalvanizedSpawn,
+    CountLeadingZeroBytes,
 >;
 
 /// Build the Galvanized `Subduction` engine.
@@ -88,7 +86,7 @@ pub type GalvanizedSubduction = Arc<
 ///
 /// Panics if `tokio::spawn` is called outside a tokio runtime. Galvanized's
 /// `#[tokio::main]` entry satisfies this.
-pub fn build_engine(signer: MemorySigner) -> GalvanizedSubduction {
+pub fn build_engine(signer: MemorySigner) -> Arc<GalvanizedSubduction> {
     let (subduction, _handler, listener, manager) = SubductionBuilder::new()
         .signer(signer.clone())
         .storage(MemoryStorage::default(), Arc::new(GalvanizedPolicy))
@@ -115,7 +113,7 @@ pub fn build_engine(signer: MemorySigner) -> GalvanizedSubduction {
 /// The same `Arc<Subduction>` is held by the [`crate::SubductionSync`]
 /// entity for dialing out.
 pub struct SubductionProtocol {
-    subduction: GalvanizedSubduction,
+    subduction: Arc<GalvanizedSubduction>,
     signer: MemorySigner,
     nonce_cache: Arc<NonceCache>,
     peer_id: PeerId,
@@ -140,7 +138,7 @@ impl SubductionProtocol {
     /// pinning a peer is desired.
     #[must_use]
     pub fn new(
-        subduction: GalvanizedSubduction,
+        subduction: Arc<GalvanizedSubduction>,
         signer: MemorySigner,
         nonce_cache: NonceCache,
         discovery_audience: Option<Audience>,
@@ -216,6 +214,6 @@ impl ProtocolHandler for SubductionProtocol {
     }
 }
 
-/// Re-export the authenticated-connection type the engine consumes, for the
-/// dial side.
-pub type AuthenticatedIroh = Authenticated<IrohTransport, Sendable>;
+// /// Re-export the authenticated-connection type the engine consumes, for the
+// /// dial side.
+// pub type AuthenticatedIroh = Authenticated<IrohTransport, Sendable>;

@@ -33,10 +33,10 @@
 //! functioning mechanism for the transport-only milestone, not a mock,//! but it is non-persistent and must be replaced before any
 //! identity-sensitive work lands.
 
-mod handler;
 mod policy;
+mod protocol;
 mod runtime;
 mod sync;
 
-pub use handler::{GalvanizedSubduction, SubductionProtocol};
+pub use protocol::{GalvanizedSubduction, SubductionProtocol};
 pub use sync::{SubductionSync, SyncCx, SyncExt, init};
