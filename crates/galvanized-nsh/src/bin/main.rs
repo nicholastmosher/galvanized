@@ -12,14 +12,17 @@ use nsh_platform_windows as platform;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
     env_logger::init();
+
+    let app_registry = galvanized_nsh::registry();
+    platform::set_ui_sets(vec![nsh_base::registry(), app_registry]);
+
+    let app_id = "com.example.galvanizednsh";
     platform::run_app(
-        platform::AppSource::Rust(platform::Root::of::<nsh_app_galvanized_nsh::App>()),
+        platform::AppSource::Rust(platform::Root::of::<galvanized_nsh::App>().app_id(app_id)),
         platform::AppOptions {
-            title: "galvanized-nsh".to_owned(),
-            #[cfg(any(target_os = "linux", target_os = "windows"))]
-            app_id: "com.example.galvanizednsh".to_owned(),
+            title: "GalvaniZed — Doc Binding Demo".to_owned(),
+            app_id: app_id.to_owned(),
             size: (480, 640),
-            script: std::env::var("NSH_SCRIPT").ok(),
             ..Default::default()
         },
     )
