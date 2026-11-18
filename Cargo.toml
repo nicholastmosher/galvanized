@@ -116,14 +116,20 @@ plugin-vault = { path = "crates/plugin-vault" }
 plugin-willow = { path = "crates/plugin-willow" }
 strict-cap = { path = "crates/strict-cap" }
 
-# Subduction / Keyhive stack (probe A: crates.io + [patch] for iroh fork).
+# Subduction / Keyhive stack — path deps to local checkouts for the latest API.
 subduction_core = "0.21"
 subduction_crypto = "0.12"
 subduction_iroh = "0.13"
 sedimentree_core = "0.17"
 future_form = "0.3"
-keyhive_core = "0.7"
-keyhive_crypto = "0.2"
+keyhive_core = { path = "../../inkandswitch/keyhive/keyhive_core" }
+keyhive_crypto = { path = "../../inkandswitch/keyhive/keyhive_crypto" }
+keyhive_content = { path = "../../inkandswitch/keyhive/keyhive_content" }
+keyhive_codec = { path = "../../inkandswitch/keyhive/keyhive_codec" }
+keyline = { path = "../../inkandswitch/keyhive/keyline" }
+keyline_memory = { path = "../../inkandswitch/keyhive/keyline_memory" }
+beekem = { path = "../../inkandswitch/keyhive/beekem" }
+nonempty = "0.12"
 
 # iroh fork patch: force transitive crates.io `iroh` deps (e.g. via
 # subduction_iroh) onto Nick's galvanized fork. Probe A tests whether

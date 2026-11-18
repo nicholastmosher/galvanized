@@ -1,18 +1,22 @@
 //! The application's Rust UI, shared by the native and TSX entry points.
 //!
-//! The demo creates an [`AutomergeBinding`] backed by a local Automerge
-//! document and shows two-way sync between the doc and the UI: editing the
-//! title/body through button presses reconciles into the doc, and a
-//! "Simulate Remote Change" button modifies the doc directly and rehydrates
-//! the signal — the same path a real Subduction/Keyhive sync would take.
+//! The app has two screens:
+//! - **Onboarding**: no keyhive exists yet. A "Create Keyhive" button
+//!   generates a fresh Ed25519 identity.
+//! - **Dashboard**: the keyhive is created. Shows the identity, lets the
+//!   user generate a contact card, paste a remote contact card to register
+//!   a contact, and create documents.
 
 mod doc_binding;
+mod keyhive;
 
-use doc_binding::AutomergeBinding;
+use std::time::Duration;
+
+use keyhive::KeyhiveHandle;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-/// Demo document data: a title and a body, stored in an Automerge doc.
+/// Demo document data (from the doc_binding phase, kept for reference).
 #[derive(Clone, Default, PartialEq, autosurgeon::Hydrate, autosurgeon::Reconcile)]
 pub struct DocData {
     title: String,
@@ -25,21 +29,18 @@ fn native(registry: &mut Registry) {
     registry.register::<App>();
 }
 
-/// The application root: a demonstration of [`AutomergeBinding`].
-///
-/// Creates a local Automerge document, binds it to a signal, and shows:
-/// - The hydrated title and body (updated when the signal changes).
-/// - Buttons that edit the doc through `update` (local edits).
-/// - A button that modifies the doc directly then rehydrates (simulated
-///   remote change).
+/// The application root: onboarding until a Keyhive is created, then the
+/// dashboard.
 #[component]
 pub fn App() -> impl IntoElement {
-    let binding = AutomergeBinding::<DocData>::new();
-    let data = binding.data();
-
-    // Tracks how many local edits and simulated remote changes have been made.
-    let local_edits = signal(0_u32);
-    let remote_count = signal(0_u32);
+    let keyhive = stored(None::<KeyhiveHandle>);
+    let identity = signal(String::new());
+    let creating = signal(false);
+    let error_msg = signal(None::<String>);
+    let contact_card = signal(String::new());
+    let card_input = signal(String::new());
+    let contacts = signal(Vec::<String>::new());
+    let documents = signal(Vec::<String>::new());
 
     view()
         .flex_1()
@@ -47,202 +48,288 @@ pub fn App() -> impl IntoElement {
         .text_color(move || theme().foreground)
         .child(
             scroll().flex_1().child(
-                view()
-                    .gap_4()
-                    .px_6()
-                    .py_4()
-                    // ── Header ──
-                    .child(
-                        text("GalvaniZed — Doc Binding Demo")
-                            .text_size(px(20.0))
-                            .text_color(move || theme().foreground),
-                    )
-                    // ── Document state display ──
-                    .child(doc_state_view(data))
-                    // ── Local edit buttons ──
-                    .child(
-                        view()
-                            .gap_2()
-                            .child(
-                                text("Local Edits")
-                                    .text_size(px(14.0))
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(text(move || format!("  Edits made: {}", local_edits.get())))
-                            .child(
-                                view()
-                                    .flex_row()
-                                    .gap_2()
-                                    .child(action_button(
-                                        "Set Title",
-                                        move || theme().primary,
-                                        move || theme().primary_foreground,
-                                        {
-                                            let b = binding.clone();
-                                            move || {
-                                                b.update(|d| {
-                                                    d.title = "Hello, GalvaniZed!".to_string();
-                                                });
-                                                local_edits.update(|c| *c += 1);
+                view().gap_4().px_6().py_4().child(
+                    when(
+                        move || identity.get().is_empty(),
+                        move || {
+                            onboarding_view(creating, error_msg, {
+                                let keyhive = keyhive;
+                                let identity = identity;
+                                let creating = creating;
+                                let error_msg = error_msg;
+                                move || {
+                                    creating.set(true);
+                                    error_msg.set(None);
+                                    spawn(async move {
+                                        match KeyhiveHandle::create().await {
+                                            Ok(handle) => {
+                                                identity.set(handle.identity_hex());
+                                                keyhive.with(|kh| *kh = Some(handle));
+                                                creating.set(false);
                                             }
-                                        },
-                                    ))
-                                    .child(action_button(
-                                        "Append Body",
-                                        move || theme().secondary,
-                                        move || theme().secondary_foreground,
-                                        {
-                                            let b = binding.clone();
-                                            move || {
-                                                b.update(|d| {
-                                                    if d.body.is_empty() {
-                                                        d.body = "Hello!".to_string();
-                                                    } else {
-                                                        d.body.push_str("\nHello!");
-                                                    }
-                                                });
-                                                local_edits.update(|c| *c += 1);
+                                            Err(e) => {
+                                                error_msg.set(Some(e.to_string()));
+                                                creating.set(false);
                                             }
-                                        },
-                                    )),
-                            ),
-                    )
-                    // ── Simulated remote change ──
-                    .child(
-                        view()
-                            .gap_2()
-                            .child(
-                                text("Remote Changes (simulated)")
-                                    .text_size(px(14.0))
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(text(move || {
-                                format!("  Remote changes: {}", remote_count.get())
-                            }))
-                            .child(action_button(
-                                "Simulate Remote Change",
-                                move || theme().accent,
-                                move || theme().accent_foreground,
-                                {
-                                    let b = binding.clone();
-                                    move || {
-                                        // Modify the doc directly (as a remote peer would),
-                                        // then rehydrate to push into the signal.
-                                        b.modify_doc(|am| {
-                                            let mut tx = am.transaction();
-                                            let _ = autosurgeon::reconcile(
-                                                &mut tx,
-                                                &DocData {
-                                                    title: "Remote Update!".to_string(),
-                                                    body: "This came from a 'remote' peer."
-                                                        .to_string(),
-                                                },
-                                            );
-                                            let _ = tx.commit();
-                                        });
-                                        b.rehydrate();
-                                        remote_count.update(|c| *c += 1);
-                                    }
-                                },
-                            )),
-                    )
-                    // ── Clear ──
-                    .child(action_button(
-                        "Clear Document",
-                        move || theme().destructive,
-                        move || theme().popover_foreground,
-                        {
-                            let b = binding.clone();
-                            move || {
-                                b.update(|d| {
-                                    d.title.clear();
-                                    d.body.clear();
-                                });
-                                local_edits.update(|c| *c += 1);
-                            }
+                                        }
+                                    });
+                                }
+                            })
                         },
-                    ))
-                    // ── How it works ──
-                    .child(
-                        view()
-                            .gap_1()
-                            .py_4()
-                            .child(
-                                text("How it works")
-                                    .text_size(px(14.0))
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                text(
-                                    "• Local edits (Set Title, Append Body, Clear) call \
-                                     binding.update(), which reconciles the value into the \
-                                     Automerge doc and updates the signal.",
-                                )
-                                .text_size(px(13.0))
-                                .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                text(
-                                    "• Simulate Remote Change modifies the doc directly \
-                                     (bypassing the signal), then calls rehydrate() to push \
-                                     the doc state back into the signal — the same path a real \
-                                     Subduction sync would take.",
-                                )
-                                .text_size(px(13.0))
-                                .text_color(move || theme().muted_foreground),
-                            ),
-                    ),
+                    )
+                    .otherwise(move || {
+                        dashboard_view(
+                            identity,
+                            contact_card,
+                            card_input,
+                            contacts,
+                            documents,
+                            error_msg,
+                            keyhive,
+                        )
+                    }),
+                ),
             ),
         )
 }
 
-/// Displays the current document state (title and body) from the signal.
-fn doc_state_view(data: Signal<DocData>) -> impl IntoElement {
+/// The onboarding screen: a single "Create Keyhive" button.
+fn onboarding_view(
+    creating: Signal<bool>,
+    error_msg: Signal<Option<String>>,
+    on_create: impl Fn() + 'static,
+) -> View {
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap_4()
+        .child(
+            text("GalvaniZed")
+                .text_size(px(32.0))
+                .text_color(move || theme().foreground),
+        )
+        .child(
+            text("Create a new Keyhive to get started.\nThis generates a fresh Ed25519 identity.")
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(action_button(
+            move || {
+                if creating.get() {
+                    "Creating..."
+                } else {
+                    "Create Keyhive"
+                }
+            },
+            move || theme().primary,
+            move || theme().primary_foreground,
+            on_create,
+        ))
+        .child(when(
+            move || error_msg.get().is_some(),
+            move || {
+                text(move || error_msg.get().unwrap_or_default())
+                    .text_color(move || theme().destructive)
+                    .text_size(px(14.0))
+            },
+        ))
+}
+
+/// The dashboard: identity, contact card, contacts, documents.
+#[allow(clippy::too_many_arguments)]
+fn dashboard_view(
+    identity: Signal<String>,
+    contact_card: Signal<String>,
+    card_input: Signal<String>,
+    contacts: Signal<Vec<String>>,
+    documents: Signal<Vec<String>>,
+    error_msg: Signal<Option<String>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+) -> View {
+    view()
+        .gap_4()
+        // ── Identity ──
+        .child(section("Identity", {
+            view()
+                .gap_1()
+                .child(
+                    text("Your identity (Ed25519 verifying key):")
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(hex_text(identity.get(), 16).text_size(px(16.0)))
+        }))
+        // ── Contact Card ──
+        .child(section("Contact Card", {
+            let keyhive = keyhive;
+            view()
+                .gap_2()
+                .child(action_button(
+                    "Generate Contact Card",
+                    move || theme().secondary,
+                    move || theme().secondary_foreground,
+                    {
+                        let keyhive = keyhive;
+                        let contact_card = contact_card;
+                        let error_msg = error_msg;
+                        move || {
+                            let handle = keyhive.with(|kh| kh.clone());
+                            if let Some(h) = handle {
+                                spawn(async move {
+                                    match h.generate_contact_card().await {
+                                        Ok(card) => contact_card.set(card),
+                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                    }
+                                });
+                            }
+                        }
+                    },
+                ))
+                .child(when(
+                    move || !contact_card.get().is_empty(),
+                    move || {
+                        view()
+                            .gap_1()
+                            .child(
+                                text("Your contact card (share this with peers):")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(hex_text(contact_card.get(), 32).text_size(px(13.0)))
+                    },
+                ))
+        }))
+        // ── Add Contact ──
+        .child(section("Add Contact", {
+            let keyhive = keyhive;
+            view()
+                .gap_2()
+                .child(
+                    nsh_core::element::input()
+                        .value(move || card_input.get())
+                        .on_change(move |v: &str| card_input.set(v.to_owned()))
+                        .placeholder("Paste a contact card hex..."),
+                )
+                .child(action_button(
+                    "Add Contact",
+                    move || theme().secondary,
+                    move || theme().secondary_foreground,
+                    {
+                        let keyhive = keyhive;
+                        let card_input = card_input;
+                        let contacts = contacts;
+                        let error_msg = error_msg;
+                        move || {
+                            let card_hex = card_input.get_untracked();
+                            if card_hex.is_empty() {
+                                return;
+                            }
+                            let handle = keyhive.with(|kh| kh.clone());
+                            if let Some(h) = handle {
+                                spawn(async move {
+                                    match h.receive_contact_card(&card_hex).await {
+                                        Ok(id) => {
+                                            contacts.update(|c| c.push(id));
+                                            card_input.set(String::new());
+                                        }
+                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                    }
+                                });
+                            }
+                        }
+                    },
+                ))
+                .child(when(
+                    move || !contacts.get().is_empty(),
+                    move || {
+                        view()
+                            .gap_1()
+                            .child(
+                                text("Known contacts:")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .children(contacts.get().iter().map(|c| hex_text(c.clone(), 16)))
+                    },
+                ))
+        }))
+        // ── Documents ──
+        .child(section("Documents", {
+            let keyhive = keyhive;
+            view()
+                .gap_2()
+                .child(action_button(
+                    "Create Document",
+                    move || theme().primary,
+                    move || theme().primary_foreground,
+                    {
+                        let keyhive = keyhive;
+                        let documents = documents;
+                        let error_msg = error_msg;
+                        move || {
+                            let handle = keyhive.with(|kh| kh.clone());
+                            if let Some(h) = handle {
+                                spawn(async move {
+                                    match h.create_document().await {
+                                        Ok(id) => documents.update(|d| d.push(id)),
+                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                    }
+                                });
+                            }
+                        }
+                    },
+                ))
+                .child(when(
+                    move || !documents.get().is_empty(),
+                    move || {
+                        view()
+                            .gap_1()
+                            .child(
+                                text("Your documents:")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .children(documents.get().iter().map(|d| hex_text(d.clone(), 16)))
+                    },
+                ))
+        }))
+        // ── Error display ──
+        .child(when(
+            move || error_msg.get().is_some(),
+            move || {
+                view()
+                    .px_4()
+                    .py_2()
+                    .rounded(px(8.0))
+                    .bg(move || theme().destructive)
+                    .child(
+                        text(move || error_msg.get().unwrap_or_default())
+                            .text_color(move || theme().popover_foreground)
+                            .text_size(px(14.0)),
+                    )
+            },
+        ))
+}
+
+/// A titled section with content.
+fn section(title: &'static str, content: View) -> View {
     view()
         .gap_2()
         .child(
-            view()
-                .gap_1()
-                .child(
-                    text("Title")
-                        .text_size(px(14.0))
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(text(move || {
-                    let d = data.get();
-                    if d.title.is_empty() {
-                        "(empty)".to_string()
-                    } else {
-                        d.title.clone()
-                    }
-                })),
+            text(title)
+                .text_size(px(18.0))
+                .text_color(move || theme().foreground),
         )
-        .child(
-            view()
-                .gap_1()
-                .child(
-                    text("Body")
-                        .text_size(px(14.0))
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(text(move || {
-                    let d = data.get();
-                    if d.body.is_empty() {
-                        "(empty)".to_string()
-                    } else {
-                        d.body.clone()
-                    }
-                })),
-        )
+        .child(content)
 }
 
-/// A simple press target styled as a button: background color + label.
+/// A press target styled as a button: background color + label.
 fn action_button(
-    label: &'static str,
+    label: impl IntoReactive<SharedString> + 'static,
     bg: impl Fn() -> AdaptiveColor + 'static,
     fg: impl Fn() -> AdaptiveColor + 'static,
     on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> View {
     view()
         .px_4()
         .py_2()
@@ -251,4 +338,63 @@ fn action_button(
         .child(text(label).text_color(fg))
         .on_press(on_press)
         .role(AccessibilityRole::Button)
+}
+
+/// A clickable hex string that copies to clipboard on press.
+///
+/// Shows the hex (truncated to `max` chars) with hover and press feedback.
+/// On press: copies the full hex to the clipboard and shows "Copied!" for
+/// 1.5 seconds.
+fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
+    let full_hex = full_hex.into();
+    let display = truncate_hex(&full_hex, max);
+    let copied = signal(false);
+
+    view()
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .bg(move || {
+            if copied.get() {
+                theme().primary.opacity(0.25)
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(|s| s.bg(move || theme().muted))
+        .active(|s| s.bg(move || theme().accent))
+        .child(
+            text(move || {
+                if copied.get() {
+                    "Copied!".to_string()
+                } else {
+                    display.clone()
+                }
+            })
+            .text_color(move || {
+                if copied.get() {
+                    theme().foreground
+                } else {
+                    theme().muted_foreground
+                }
+            }),
+        )
+        .on_press(move || {
+            set_clipboard(full_hex.clone());
+            copied.set(true);
+            set_timeout(Duration::from_millis(1500), move || {
+                copied.set(false);
+            });
+        })
+        .role(AccessibilityRole::Button)
+        .label("Click to copy")
+}
+
+/// Truncate a hex string to `max` chars with an ellipsis.
+fn truncate_hex(hex: &str, max: usize) -> String {
+    if hex.len() <= max {
+        hex.to_string()
+    } else {
+        format!("{}…", &hex[..max])
+    }
 }

@@ -13,6 +13,20 @@ nsh-core = "0.5.1"
 env_logger = "0.11"
 automerge.workspace = true
 autosurgeon.workspace = true
+keyhive_core.workspace = true
+keyhive_crypto.workspace = true
+keyhive_content.workspace = true
+keyline.workspace = true
+keyline_memory.workspace = true
+keyhive_codec.workspace = true
+beekem.workspace = true
+future_form.workspace = true
+rand_0_8_5.workspace = true
+nonempty.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.5.1", default-features = false }
