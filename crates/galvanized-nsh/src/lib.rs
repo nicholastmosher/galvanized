@@ -11,6 +11,7 @@ mod doc_binding;
 mod keyhive;
 mod onomancy;
 
+use doc_binding::{DocHandle, JsonDocView, JsonValue};
 use keyhive::KeyhiveHandle;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -59,6 +60,10 @@ pub fn App() -> impl IntoElement {
     let petname_input = signal(String::new());
     let anchor_input = signal(String::new());
     let doc_anchors = signal(Vec::<String>::new());
+    let doc_handles = stored(Vec::<DocHandle>::new());
+    let open_doc = signal(None::<usize>);
+    let json_key_input = signal(String::new());
+    let json_value_input = signal(String::new());
 
     view()
         .flex_1()
@@ -105,6 +110,10 @@ pub fn App() -> impl IntoElement {
                             petname_input,
                             anchor_input,
                             doc_anchors,
+                            doc_handles,
+                            open_doc,
+                            json_key_input,
+                            json_value_input,
                             namestore,
                             error_msg,
                             keyhive,
@@ -167,6 +176,10 @@ fn dashboard_view(
     petname_input: Signal<String>,
     anchor_input: Signal<String>,
     doc_anchors: Signal<Vec<String>>,
+    doc_handles: Stored<Vec<DocHandle>>,
+    open_doc: Signal<Option<usize>>,
+    json_key_input: Signal<String>,
+    json_value_input: Signal<String>,
     namestore: Stored<NameStoreBinding>,
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
@@ -282,6 +295,8 @@ fn dashboard_view(
         .child(section("Documents", {
             let keyhive = keyhive;
             let doc_anchors = doc_anchors;
+            let doc_handles = doc_handles;
+            let open_doc = open_doc;
             let error_msg = error_msg;
             view()
                 .gap_2()
@@ -297,6 +312,7 @@ fn dashboard_view(
                     {
                         let keyhive = keyhive;
                         let doc_anchors = doc_anchors;
+                        let doc_handles = doc_handles;
                         let error_msg = error_msg;
                         move || {
                             let handle = keyhive.with(|kh| kh.clone());
@@ -305,8 +321,12 @@ fn dashboard_view(
                                     match h.create_document().await {
                                         Ok(doc_id_hex) => {
                                             match onomancy::hex_to_doc_anchor(&doc_id_hex) {
-                                                Ok(a) => doc_anchors
-                                                    .update(|v| v.push(format!("automerge:{a}"))),
+                                                Ok(a) => {
+                                                    doc_anchors.update(|v| {
+                                                        v.push(format!("automerge:{a}"))
+                                                    });
+                                                    doc_handles.with(|v| v.push(DocHandle::new()));
+                                                }
                                                 Err(e) => error_msg.set(Some(e.to_string())),
                                             }
                                         }
@@ -321,14 +341,43 @@ fn dashboard_view(
                     move || !doc_anchors.get().is_empty(),
                     move || {
                         let doc_anchors = doc_anchors;
+                        let open_doc = open_doc;
                         view()
                             .gap_1()
                             .child(
-                                text("Generated documents (click to copy anchor):")
+                                text("Generated documents (click to open, long-press to copy):")
                                     .text_size(px(14.0))
                                     .text_color(move || theme().muted_foreground),
                             )
-                            .children(doc_anchors.get().iter().map(|a| hex_text(a.clone(), 24)))
+                            .children({
+                                doc_anchors
+                                    .get()
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, a)| {
+                                        let open_doc = open_doc;
+                                        view()
+                                            .flex_row()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(
+                                                view()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .rounded(px(4.0))
+                                                    .hover(|s| s.bg(move || theme().muted))
+                                                    .active(|s| s.bg(move || theme().accent))
+                                                    .on_press(move || open_doc.set(Some(i)))
+                                                    .child(
+                                                        text(a.clone())
+                                                            .text_size(px(13.0))
+                                                            .text_color(move || theme().accent),
+                                                    ),
+                                            )
+                                            .child(hex_text(a.clone(), 24))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
                     },
                 ))
         }))
@@ -438,6 +487,226 @@ fn dashboard_view(
                             .text_color(move || theme().popover_foreground)
                             .text_size(px(14.0)),
                     )
+            },
+        ))
+        // ── JSON Editor (when a document is open) ──
+        .child(when(
+            move || open_doc.get().is_some(),
+            move || {
+                let idx = open_doc.get().unwrap_or(0);
+                let handles = doc_handles.with(|v| v.clone());
+                if let Some(handle) = handles.get(idx) {
+                    let json_view = JsonDocView::new(handle.clone());
+                    json_editor_view(
+                        json_view,
+                        doc_anchors,
+                        idx,
+                        open_doc,
+                        json_key_input,
+                        json_value_input,
+                    )
+                } else {
+                    view().child(text("Document not found"))
+                }
+            },
+        ))
+}
+
+/// The JSON editor: a dynamic view of an Automerge document's root fields.
+fn json_editor_view(
+    json_view: JsonDocView,
+    doc_anchors: Signal<Vec<String>>,
+    idx: usize,
+    open_doc: Signal<Option<usize>>,
+    json_key_input: Signal<String>,
+    json_value_input: Signal<String>,
+) -> View {
+    let entries = json_view.entries();
+    view()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .rounded(px(8.0))
+        .bg(move || theme().card)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(action_button(
+                    "Back",
+                    move || theme().secondary,
+                    move || theme().secondary_foreground,
+                    move || open_doc.set(None),
+                ))
+                .child(
+                    text(move || doc_anchors.get().get(idx).cloned().unwrap_or_default())
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
+        .child(when(
+            move || entries.get().is_empty(),
+            move || {
+                text("(empty document -- add a key below)")
+                    .text_color(move || theme().muted_foreground)
+            },
+        ))
+        .children({
+            entries
+                .get()
+                .into_iter()
+                .map(|e| {
+                    let key = e.key.clone();
+                    let json_view = json_view.clone();
+                    json_entry_row(key, e.value, json_view)
+                })
+                .collect::<Vec<_>>()
+        })
+        .child(
+            view()
+                .gap_2()
+                .child(
+                    text("Add a key:")
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    nsh_core::element::input()
+                        .value(move || json_key_input.get())
+                        .on_change(move |v: &str| json_key_input.set(v.to_owned()))
+                        .placeholder("Key name..."),
+                )
+                .child(
+                    nsh_core::element::input()
+                        .value(move || json_value_input.get())
+                        .on_change(move |v: &str| json_value_input.set(v.to_owned()))
+                        .placeholder("Value..."),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(action_button(
+                            "Add as String",
+                            move || theme().primary,
+                            move || theme().primary_foreground,
+                            {
+                                let json_view = json_view.clone();
+                                let json_key_input = json_key_input;
+                                let json_value_input = json_value_input;
+                                move || {
+                                    let k = json_key_input.get_untracked();
+                                    let v = json_value_input.get_untracked();
+                                    if !k.is_empty() {
+                                        json_view.set_string(&k, &v);
+                                        json_key_input.set(String::new());
+                                        json_value_input.set(String::new());
+                                    }
+                                }
+                            },
+                        ))
+                        .child(action_button(
+                            "Add as Int",
+                            move || theme().secondary,
+                            move || theme().secondary_foreground,
+                            {
+                                let json_view = json_view.clone();
+                                let json_key_input = json_key_input;
+                                let json_value_input = json_value_input;
+                                move || {
+                                    let k = json_key_input.get_untracked();
+                                    let v = json_value_input.get_untracked();
+                                    if !k.is_empty() {
+                                        json_view.set_int(&k, v.parse().unwrap_or(0));
+                                        json_key_input.set(String::new());
+                                        json_value_input.set(String::new());
+                                    }
+                                }
+                            },
+                        )),
+                ),
+        )
+}
+
+/// One row in the JSON editor: key, type badge, value (editable), delete.
+fn json_entry_row(key: String, value: JsonValue, json_view: JsonDocView) -> View {
+    let type_label = value.type_label();
+    view()
+        .flex_row()
+        .gap_2()
+        .items_center()
+        .child(
+            view()
+                .flex_1()
+                .child(text(key.clone()).text_color(move || theme().foreground)),
+        )
+        .child(match value {
+            JsonValue::Str(s) => {
+                let json_view = json_view.clone();
+                let key = key.clone();
+                let val_signal = signal(s);
+                view().flex_1().child(
+                    nsh_core::element::input()
+                        .value(move || val_signal.get())
+                        .on_change(move |v: &str| {
+                            val_signal.set(v.to_owned());
+                            json_view.set_string(&key, v);
+                        }),
+                )
+            }
+            JsonValue::Int(i) => {
+                let json_view = json_view.clone();
+                let key = key.clone();
+                let val_signal = signal(i.to_string());
+                view().flex_1().child(
+                    nsh_core::element::input()
+                        .value(move || val_signal.get())
+                        .on_change(move |v: &str| {
+                            val_signal.set(v.to_owned());
+                            json_view.set_int(&key, v.parse().unwrap_or(0));
+                        }),
+                )
+            }
+            JsonValue::Bool(b) => {
+                let json_view = json_view.clone();
+                let key = key.clone();
+                view().flex_1().child(action_button(
+                    if b { "true" } else { "false" },
+                    move || if b { theme().primary } else { theme().muted },
+                    move || {
+                        if b {
+                            theme().primary_foreground
+                        } else {
+                            theme().muted_foreground
+                        }
+                    },
+                    move || json_view.set_bool(&key, !b),
+                ))
+            }
+            JsonValue::Null => view()
+                .flex_1()
+                .child(text("null").text_color(move || theme().muted_foreground)),
+            JsonValue::Object => view()
+                .flex_1()
+                .child(text("{object}").text_color(move || theme().muted_foreground)),
+            JsonValue::Array => view()
+                .flex_1()
+                .child(text("[array]").text_color(move || theme().muted_foreground)),
+        })
+        .child(
+            text(type_label)
+                .text_size(px(12.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(action_button(
+            "Delete",
+            move || theme().destructive,
+            move || theme().popover_foreground,
+            {
+                let json_view = json_view.clone();
+                let key = key.clone();
+                move || json_view.delete(&key)
             },
         ))
 }

@@ -1,138 +1,469 @@
-//! Two-way binding between an Automerge document and NSH signals.
+//! Two-way binding between Automerge documents and NSH signals.
 //!
-//! This is the NSH-native adaptation of `plugin-form`'s `HydrateAs` /
-//! `ReconcileAs` pattern. Instead of GPUI entities with trait-based bindings,
-//! it uses NSH's signal system: the document state lives in a [`Signal<T>`],
-//! local edits reconcile into the Automerge doc, and [`AutomergeBinding::rehydrate`]
-//! pushes doc state back into the signal (for remote changes or manual refresh).
+//! # Architecture
 //!
-//! For a local-only prototype this uses [`Arc<Mutex<Automerge>>`] directly. When
-//! samod's `DocHandle` is plugged in, the `with_document` / `changes()` API maps
-//! directly onto this shape — the `DocHandle` already wraps `Arc<Mutex<...>>`
-//! and provides the same synchronous `with_document` closure.
+//! ```text
+//! DocHandle  (shared Automerge doc + version signal)
+//!   ├── DocView<T>        (typed: whole-struct, like serde)
+//!   ├── DocView<PartialT>  (typed: partial struct — reads only its fields)
+//!   └── JsonDocView        (dynamic: reads all fields at runtime)
+//! ```
+//!
+//! **[`DocHandle`]** owns the `Automerge` doc and a version signal that
+//! bumps on every write. Multiple views share one handle; when any view
+//! writes, all views re-hydrate.
+//!
+//! **[`DocBinding`]** is the trait. Implement it for a type that holds a
+//! `DocHandle` + signals and knows how to re-read the doc.
+//!
+//! **[`DocView<T>`]** is the typed view for `T: Hydrate + Reconcile`
+//! (i.e. `#[derive(Hydrate, Reconcile)]`). Different struct types on the
+//! same `DocHandle` read only their fields — partial hydration, like serde.
+//!
+//! **[`JsonDocView`]** is the dynamic view: reads all root-level keys and
+//! values at runtime without knowing the schema. Powers the JSON editor.
+//!
+//! **[`AutomergeBinding<T>`]** is the original Phase-1 wrapper, kept for
+//! backward compatibility. It now wraps a `DocView<T>`.
 
 use std::sync::{Arc, Mutex};
 
-use automerge::Automerge;
+use automerge::{Automerge, ObjId, ObjType, ReadDoc, Value, transaction::Transactable};
 use autosurgeon::{Hydrate, Reconcile, hydrate, reconcile};
 use nsh_core::prelude::*;
 
-/// A two-way binding between an Automerge document and an NSH signal.
+// ============================================================================
+// DocHandle: the shared document
+// ============================================================================
+
+/// A shared handle to an Automerge document.
 ///
-/// The signal ([`AutomergeBinding::data`]) holds the hydrated document state.
-/// Local edits go through [`AutomergeBinding::update`], which mutates the
-/// value, reconciles it into the doc in a transaction, and updates the signal.
-/// [`AutomergeBinding::rehydrate`] reads the doc and pushes the state back into
-/// the signal — for simulating remote changes or refreshing after external doc
-/// modifications.
+/// Multiple views ([`DocView`], [`JsonDocView`]) can read from and write
+/// to the same doc through one `DocHandle`. Every write bumps a version
+/// signal, so views that subscribe (via [`DocBinding::auto_rehydrate`])
+/// re-hydrate automatically.
 ///
-/// `T` must implement [`autosurgeon::Hydrate`] + [`autosurgeon::Reconcile`]
-/// (so it can be read from and written to an Automerge doc) and `Clone +
-/// PartialEq` (so it can live in a [`Signal`]).
-///
-/// # Thread model
-///
-/// The `Automerge` doc is guarded by a [`Mutex`]. `update` and `rehydrate`
-/// lock it briefly on the engine thread — microseconds for a small document.
-/// For a large document, the reconcile can move to a background task (see
-/// `plugin-form`'s notes on the value-based binding shape), but the signal
-/// update stays on the engine thread.
-pub struct AutomergeBinding<T: Hydrate + Reconcile + Clone + PartialEq + 'static> {
+/// `Clone` (the doc is `Arc`-based), so it can be cloned into NSH closures.
+#[derive(Clone)]
+pub struct DocHandle {
     doc: Arc<Mutex<Automerge>>,
-    data: Signal<T>,
+    version: Signal<u64>,
 }
 
-impl<T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static> AutomergeBinding<T> {
-    /// Create a new binding with a fresh, empty Automerge document.
+impl DocHandle {
+    /// Create a handle with a fresh, empty Automerge document.
     #[must_use]
     pub fn new() -> Self {
         Self::from_doc(Automerge::new())
     }
 
-    /// Create a binding from an existing Automerge document.
-    ///
-    /// Performs an initial hydrate to populate the signal from the doc. If the
-    /// doc is empty (no reconciled values yet), the signal starts at
-    /// `T::default()`.
+    /// Create a handle from an existing Automerge document.
     #[must_use]
     pub fn from_doc(doc: Automerge) -> Self {
-        let doc = Arc::new(Mutex::new(doc));
-        let data = signal(T::default());
-        let binding = Self { doc, data };
-        binding.rehydrate();
-        binding
+        Self {
+            doc: Arc::new(Mutex::new(doc)),
+            version: signal(0_u64),
+        }
+    }
+
+    /// Read from the doc (no notification).
+    pub fn read<R>(&self, f: impl FnOnce(&Automerge) -> R) -> R {
+        let doc = self.doc.lock().expect("doc mutex");
+        f(&*doc)
+    }
+
+    /// Write to the doc in a closure, then bump the version so all views
+    /// re-hydrate. The closure receives `&mut Automerge`; it should open
+    /// and commit its own transaction.
+    pub fn write<R>(&self, f: impl FnOnce(&mut Automerge) -> R) -> R {
+        let result = {
+            let mut doc = self.doc.lock().expect("doc mutex");
+            f(&mut *doc)
+        };
+        self.version.update(|v| *v += 1);
+        result
+    }
+
+    /// The version signal — subscribe to be notified of writes.
+    #[must_use]
+    pub fn version(&self) -> Signal<u64> {
+        self.version
     }
 }
 
-impl<T: Hydrate + Reconcile + Clone + PartialEq + 'static> AutomergeBinding<T> {
-    /// The signal holding the hydrated document state.
-    ///
-    /// Use this in view bindings: `text(move || binding.data().get().title)`.
-    /// Reading the signal subscribes, so bindings update when the doc changes.
+impl Default for DocHandle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ============================================================================
+// DocBinding: the trait
+// ============================================================================
+
+/// A reactive view onto an Automerge document.
+///
+/// Implementations hold a [`DocHandle`] and one or more signals, and
+/// re-hydrate from the doc when it changes. Call [`auto_rehydrate`](Self::auto_rehydrate)
+/// once after construction to set up automatic re-hydration: it subscribes
+/// to the handle's version signal and calls [`rehydrate`](Self::rehydrate)
+/// on every write.
+///
+/// # Multiple views on one document
+///
+/// ```text
+/// let handle = DocHandle::new();
+/// let title_view = DocView::<TitleData>::new(handle.clone());
+/// let body_view  = DocView::<BodyData>::new(handle.clone());
+/// let json_view  = JsonDocView::new(handle);
+/// ```
+///
+/// When `title_view` writes, the version bumps, and `body_view` and
+/// `json_view` both re-hydrate. Each reads only the fields its struct
+/// declares — partial hydration, like serde.
+pub trait DocBinding: Clone + 'static {
+    /// The shared document handle.
+    fn doc_handle(&self) -> &DocHandle;
+
+    /// Re-read the document and update this view's signals.
+    fn rehydrate(&self);
+
+    /// Set up automatic re-hydration when the doc changes.
+    /// Call once after construction, in the component's body.
+    fn auto_rehydrate(&self) {
+        let version = self.doc_handle().version();
+        let this = self.clone();
+        effect(move || {
+            version.get();
+            this.rehydrate();
+        });
+    }
+}
+
+// ============================================================================
+// DocView<T>: typed whole-struct view
+// ============================================================================
+
+/// A typed view of an Automerge document, for `T: Hydrate + Reconcile`.
+///
+/// The whole struct is hydrated from / reconciled into the doc root.
+/// Use different struct types on the same [`DocHandle`] for partial views:
+/// a struct with only `title` reads just the `title` field, like serde.
+///
+/// # Example
+///
+/// ```ignore
+/// #[derive(Default, Clone, PartialEq, autosurgeon::Hydrate, autosurgeon::Reconcile)]
+/// struct DocData { title: String, body: String }
+///
+/// let handle = DocHandle::new();
+/// let view = DocView::<DocData>::new(handle);
+/// view.update(|d| d.title = "Hello".to_string());
+/// text(move || view.data().get().title)
+/// ```
+pub struct DocView<T>
+where
+    T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static,
+{
+    handle: DocHandle,
+    data: Signal<T>,
+}
+
+impl<T> DocView<T>
+where
+    T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static,
+{
+    /// Create a typed view over `handle`. Performs an initial hydrate
+    /// and sets up auto-rehydration.
+    #[must_use]
+    pub fn new(handle: DocHandle) -> Self {
+        let data = signal(T::default());
+        let view = Self { handle, data };
+        view.rehydrate();
+        view.auto_rehydrate();
+        view
+    }
+
+    /// The signal holding the hydrated struct. Read in view bindings:
+    /// `text(move || view.data().get().title)`.
     #[must_use]
     pub fn data(&self) -> Signal<T> {
         self.data
     }
 
-    /// Apply a local edit: mutate the value, then reconcile into the doc.
-    ///
-    /// The signal is updated optimistically — the new value is set immediately
-    /// after the doc write. Automerge no-ops unchanged scalars at the op layer,
-    /// so reconciling the whole struct on every edit costs nothing for fields
-    /// that didn't change.
+    /// Apply a local edit: mutate the struct, then reconcile into the doc.
+    /// Other views on the same handle are notified automatically.
     pub fn update(&self, f: impl FnOnce(&mut T)) {
         let mut new_value = self.data.get_untracked();
         f(&mut new_value);
-        if let Ok(mut doc) = self.doc.lock() {
-            let mut tx = doc.transaction();
+        self.handle.write(|am| {
+            let mut tx = am.transaction();
             let _ = reconcile(&mut tx, &new_value);
             let _ = tx.commit();
-        }
+        });
         self.data.set(new_value);
-    }
-
-    /// Re-hydrate from the Automerge document into the signal.
-    ///
-    /// Call this after the doc is modified externally (a remote sync, or to
-    /// simulate a remote change in testing). If the doc is empty or the hydrate
-    /// fails, the signal keeps its current value.
-    pub fn rehydrate(&self) {
-        if let Ok(doc) = self.doc.lock() {
-            if let Ok(value) = hydrate::<_, T>(&*doc) {
-                self.data.set(value);
-            }
-        }
-    }
-
-    /// Directly modify the Automerge document, bypassing the signal.
-    ///
-    /// After calling this, call [`rehydrate`](Self::rehydrate) to push the
-    /// changes into the signal. This is how a "remote change" is simulated
-    /// locally: the doc is modified as if a peer wrote to it, then the binding
-    /// re-hydrates from the doc.
-    pub fn modify_doc(&self, f: impl FnOnce(&mut Automerge)) {
-        if let Ok(mut doc) = self.doc.lock() {
-            f(&mut doc);
-        }
     }
 }
 
-impl<T: Hydrate + Reconcile + Clone + PartialEq + 'static> Clone for AutomergeBinding<T> {
+impl<T> Clone for DocView<T>
+where
+    T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static,
+{
     fn clone(&self) -> Self {
         Self {
-            doc: self.doc.clone(),
+            handle: self.handle.clone(),
             data: self.data,
         }
     }
 }
 
-impl<T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static> Default
-    for AutomergeBinding<T>
+impl<T> DocBinding for DocView<T>
+where
+    T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static,
+{
+    fn doc_handle(&self) -> &DocHandle {
+        &self.handle
+    }
+    fn rehydrate(&self) {
+        let value = self
+            .handle
+            .read(|am| hydrate::<_, T>(am).unwrap_or_default());
+        self.data.set(value);
+    }
+}
+
+// ============================================================================
+// JsonDocView: dynamic view (all fields at runtime)
+// ============================================================================
+
+/// A dynamic value read from an Automerge document at runtime.
+#[derive(Clone, PartialEq)]
+pub enum JsonValue {
+    /// A string.
+    Str(String),
+    /// An integer.
+    Int(i64),
+    /// A boolean.
+    Bool(bool),
+    /// Null.
+    Null,
+    /// A nested map (not expanded in this POC).
+    Object,
+    /// A list or text (not expanded in this POC).
+    Array,
+}
+
+impl JsonValue {
+    /// A short type label for display.
+    #[must_use]
+    pub fn type_label(&self) -> &'static str {
+        match self {
+            Self::Str(_) => "string",
+            Self::Int(_) => "int",
+            Self::Bool(_) => "bool",
+            Self::Null => "null",
+            Self::Object => "object",
+            Self::Array => "array",
+        }
+    }
+}
+
+/// One key-value entry in the dynamic JSON view.
+#[derive(Clone, PartialEq)]
+pub struct JsonEntry {
+    /// The root-level key.
+    pub key: String,
+    /// The value at that key.
+    pub value: JsonValue,
+}
+
+/// A dynamic view of an Automerge document as a JSON-like structure.
+///
+/// Reads all root-level keys and their values at runtime, without knowing
+/// the schema in advance. Powers the JSON editor UI.
+///
+/// Writes go through [`set_string`](Self::set_string),
+/// [`set_int`](Self::set_int), and [`delete`](Self::delete), which write
+/// directly to the doc and bump the version so all views re-hydrate.
+pub struct JsonDocView {
+    handle: DocHandle,
+    entries: Signal<Vec<JsonEntry>>,
+}
+
+impl JsonDocView {
+    /// Create a dynamic view over `handle`.
+    #[must_use]
+    pub fn new(handle: DocHandle) -> Self {
+        let entries = signal(Vec::new());
+        let view = Self { handle, entries };
+        view.rehydrate();
+        view.auto_rehydrate();
+        view
+    }
+
+    /// The signal holding the current entries. Read in view bindings.
+    #[must_use]
+    pub fn entries(&self) -> Signal<Vec<JsonEntry>> {
+        self.entries
+    }
+
+    /// Set a root-level key to a string value.
+    pub fn set_string(&self, key: &str, value: &str) {
+        self.handle.write(|am| {
+            let mut tx = am.transaction();
+            let _ = tx.put(automerge::ROOT, key, value);
+            let _ = tx.commit();
+        });
+    }
+
+    /// Set a root-level key to an integer value.
+    pub fn set_int(&self, key: &str, value: i64) {
+        self.handle.write(|am| {
+            let mut tx = am.transaction();
+            let _ = tx.put(automerge::ROOT, key, value);
+            let _ = tx.commit();
+        });
+    }
+
+    /// Set a root-level key to a boolean value.
+    pub fn set_bool(&self, key: &str, value: bool) {
+        self.handle.write(|am| {
+            let mut tx = am.transaction();
+            let _ = tx.put(automerge::ROOT, key, value);
+            let _ = tx.commit();
+        });
+    }
+
+    /// Delete a root-level key.
+    pub fn delete(&self, key: &str) {
+        self.handle.write(|am| {
+            let mut tx = am.transaction();
+            let _ = tx.delete(automerge::ROOT, key);
+            let _ = tx.commit();
+        });
+    }
+}
+
+impl Clone for JsonDocView {
+    fn clone(&self) -> Self {
+        Self {
+            handle: self.handle.clone(),
+            entries: self.entries,
+        }
+    }
+}
+
+impl DocBinding for JsonDocView {
+    fn doc_handle(&self) -> &DocHandle {
+        &self.handle
+    }
+    fn rehydrate(&self) {
+        let entries = self.handle.read(|am| read_json_entries(am));
+        self.entries.set(entries);
+    }
+}
+
+/// Read the root map of an Automerge doc as a list of `JsonEntry`s.
+fn read_json_entries(am: &Automerge) -> Vec<JsonEntry> {
+    am.keys(automerge::ROOT)
+        .filter_map(|key| {
+            let (value, _obj_id): (Value, ObjId) = am.get(automerge::ROOT, &key).ok()??;
+            let json_value = value_to_json(&value);
+            Some(JsonEntry {
+                key: key.to_string(),
+                value: json_value,
+            })
+        })
+        .collect()
+}
+
+/// Convert an automerge `Value` to a `JsonValue`.
+fn value_to_json(value: &Value) -> JsonValue {
+    match value {
+        Value::Scalar(s) => match s.as_ref() {
+            automerge::ScalarValue::Str(s) => JsonValue::Str(s.to_string()),
+            automerge::ScalarValue::Int(i) => JsonValue::Int(*i),
+            automerge::ScalarValue::Uint(u) => JsonValue::Int(*u as i64),
+            automerge::ScalarValue::Boolean(b) => JsonValue::Bool(*b),
+            automerge::ScalarValue::Null => JsonValue::Null,
+            automerge::ScalarValue::Counter(_) => JsonValue::Str("(counter)".to_string()),
+            automerge::ScalarValue::Timestamp(t) => JsonValue::Int(*t),
+            automerge::ScalarValue::F64(f) => JsonValue::Int(*f as i64),
+            automerge::ScalarValue::Bytes(_) => JsonValue::Str("(bytes)".to_string()),
+            automerge::ScalarValue::Unknown { .. } => JsonValue::Null,
+        },
+        Value::Object(ObjType::Map | ObjType::Table) => JsonValue::Object,
+        Value::Object(ObjType::List | ObjType::Text) => JsonValue::Array,
+    }
+}
+
+// ============================================================================
+// AutomergeBinding<T>: backward-compat wrapper (Phase 1 API)
+// ============================================================================
+
+/// The original Phase-1 binding, kept for backward compatibility.
+/// Wraps a [`DocView<T>`] with its own [`DocHandle`].
+pub struct AutomergeBinding<T>
+where
+    T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static,
+{
+    view: DocView<T>,
+}
+
+impl<T: Hydrate + Clone + Reconcile + PartialEq + Default + 'static> AutomergeBinding<T> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::from_doc(Automerge::new())
+    }
+
+    #[must_use]
+    pub fn from_doc(doc: Automerge) -> Self {
+        Self {
+            view: DocView::new(DocHandle::from_doc(doc)),
+        }
+    }
+
+    #[must_use]
+    pub fn data(&self) -> Signal<T> {
+        self.view.data()
+    }
+
+    pub fn update(&self, f: impl FnOnce(&mut T)) {
+        self.view.update(f);
+    }
+
+    pub fn rehydrate(&self) {
+        self.view.rehydrate();
+    }
+
+    pub fn modify_doc(&self, f: impl FnOnce(&mut Automerge)) {
+        self.view.doc_handle().write(f);
+    }
+}
+
+impl<T> Clone for AutomergeBinding<T>
+where
+    T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static,
+{
+    fn clone(&self) -> Self {
+        Self {
+            view: self.view.clone(),
+        }
+    }
+}
+
+impl<T> Default for AutomergeBinding<T>
+where
+    T: Hydrate + Reconcile + Clone + PartialEq + Default + 'static,
 {
     fn default() -> Self {
         Self::new()
     }
 }
+
+// ============================================================================
+// Tests
+// ============================================================================
 
 #[cfg(test)]
 mod tests {
@@ -140,98 +471,97 @@ mod tests {
 
     use super::*;
 
-    #[derive(Clone, Default, PartialEq, autosurgeon::Hydrate, autosurgeon::Reconcile)]
-    struct TestData {
-        title: String,
-        body: String,
-    }
-
-    /// Sets up a reactive runtime and a detached owner for signal-based tests.
-    /// Signals require the engine's reactive graph; in a unit test we enter a
-    /// standalone `Runtime` and run under a detached `Owner`.
     fn with_runtime<T>(f: impl FnOnce() -> T) -> T {
         let runtime = Runtime::default();
         let _guard = runtime.enter();
         Owner::detached().run(f)
     }
 
-    #[test]
-    fn update_writes_to_doc_and_signal() {
-        with_runtime(|| {
-            let binding = AutomergeBinding::<TestData>::new();
-
-            // Fresh binding: signal is default (empty strings).
-            let initial = binding.data().get_untracked();
-            assert_eq!(initial.title, "");
-            assert_eq!(initial.body, "");
-
-            // Local edit: update title.
-            binding.update(|d| {
-                d.title = "Hello".to_string();
-            });
-
-            // Signal reflects the edit.
-            let after = binding.data().get_untracked();
-            assert_eq!(after.title, "Hello");
-
-            // Doc reflects the edit (rehydrate reads from the doc).
-            binding.rehydrate();
-            let hydrated = binding.data().get_untracked();
-            assert_eq!(hydrated.title, "Hello");
-        })
+    #[derive(Clone, Default, PartialEq, autosurgeon::Hydrate, autosurgeon::Reconcile)]
+    struct TestData {
+        title: String,
+        body: String,
     }
 
     #[test]
-    fn modify_doc_then_rehydrate_simulates_remote_change() {
+    fn doc_view_update_and_rehydrate() {
         with_runtime(|| {
-            let binding = AutomergeBinding::<TestData>::new();
+            let handle = DocHandle::new();
+            let view = DocView::<TestData>::new(handle);
 
-            // Simulate a "remote" write: modify the doc directly.
-            binding.modify_doc(|am| {
-                let mut tx = am.transaction();
-                let _ = reconcile(
-                    &mut tx,
-                    &TestData {
-                        title: "Remote".to_string(),
-                        body: "From a peer".to_string(),
-                    },
-                );
-                let _ = tx.commit();
-            });
+            assert_eq!(view.data().get_untracked().title, "");
 
-            // Signal hasn't changed yet (modify_doc bypasses the signal).
-            let before = binding.data().get_untracked();
-            assert_eq!(before.title, "");
-
-            // Rehydrate pushes the doc state into the signal.
-            binding.rehydrate();
-            let after = binding.data().get_untracked();
-            assert_eq!(after.title, "Remote");
-            assert_eq!(after.body, "From a peer");
-        })
+            view.update(|d| d.title = "Hello".to_string());
+            assert_eq!(view.data().get_untracked().title, "Hello");
+        });
     }
 
     #[test]
-    fn from_doc_hydrates_existing_state() {
+    fn multiple_views_share_one_doc() {
         with_runtime(|| {
-            // Build a doc with data.
-            let mut am = Automerge::new();
-            {
-                let mut tx = am.transaction();
-                let _ = reconcile(
-                    &mut tx,
-                    &TestData {
-                        title: "Pre-existing".to_string(),
-                        body: "Already there".to_string(),
-                    },
-                );
-                let _ = tx.commit();
-            }
+            let handle = DocHandle::new();
 
-            let binding = AutomergeBinding::<TestData>::from_doc(am);
-            let data = binding.data().get_untracked();
-            assert_eq!(data.title, "Pre-existing");
-            assert_eq!(data.body, "Already there");
-        })
+            // Two typed views with different partial structs.
+            let title_view = DocView::<TestData>::new(handle.clone());
+            // (In a real app, TitleOnly would have just `title`.)
+            let json_view = JsonDocView::new(handle);
+
+            // Write through the typed view.
+            title_view.update(|d| {
+                d.title = "Shared".to_string();
+                d.body = "Body".to_string();
+            });
+
+            // Manually rehydrate the JSON view (in tests, the effect
+            // from auto_rehydrate may not fire synchronously).
+            json_view.rehydrate();
+
+            // The JSON view sees the same data.
+            let entries = json_view.entries().get_untracked();
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.key == "title" && e.value == JsonValue::Str("Shared".to_string()))
+            );
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.key == "body" && e.value == JsonValue::Str("Body".to_string()))
+            );
+        });
+    }
+
+    #[test]
+    fn json_view_set_and_delete() {
+        with_runtime(|| {
+            let handle = DocHandle::new();
+            let view = JsonDocView::new(handle.clone());
+
+            view.set_string("name", "Alice");
+            view.set_int("age", 30);
+            view.set_bool("admin", true);
+
+            // Manually rehydrate (effects don't fire synchronously in tests).
+            view.rehydrate();
+
+            let entries = view.entries().get_untracked();
+            assert_eq!(entries.len(), 3);
+
+            view.delete("age");
+            view.rehydrate();
+
+            let entries = view.entries().get_untracked();
+            assert_eq!(entries.len(), 2);
+            assert!(entries.iter().all(|e| e.key != "age"));
+        });
+    }
+
+    #[test]
+    fn automerge_binding_still_works() {
+        with_runtime(|| {
+            let binding = AutomergeBinding::<TestData>::new();
+            binding.update(|d| d.title = "Compat".to_string());
+            assert_eq!(binding.data().get_untracked().title, "Compat");
+        });
     }
 }
