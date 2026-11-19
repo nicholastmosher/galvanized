@@ -131,6 +131,10 @@ keyline_memory = { path = "../../inkandswitch/keyhive/keyline_memory" }
 beekem = { path = "../../inkandswitch/keyhive/beekem" }
 nonempty = "0.12"
 
+# Onomancy name system (substrate-neutral crates; no keyhive dep).
+onomancy_core = "0.3"
+onomancy_automerge = "0.3"
+
 # iroh fork patch: force transitive crates.io `iroh` deps (e.g. via
 # subduction_iroh) onto Nick's galvanized fork. Probe A tests whether
 # subduction_iroh (built against crates.io iroh 1.1.0) compiles against

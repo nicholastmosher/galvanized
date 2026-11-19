@@ -5,16 +5,27 @@
 //!   generates a fresh Ed25519 identity.
 //! - **Dashboard**: the keyhive is created. Shows the identity, lets the
 //!   user generate a contact card, paste a remote contact card to register
-//!   a contact, and create documents.
+//!   a contact, and create documents with petnames (Onomancy name system).
 
 mod doc_binding;
 mod keyhive;
-
-use std::time::Duration;
+mod onomancy;
 
 use keyhive::KeyhiveHandle;
 use nsh_base::theme;
 use nsh_core::prelude::*;
+use onomancy::NameStoreBinding;
+use std::time::Duration;
+
+/// Spawn a task under a detached owner, so it survives `when` block re-renders.
+///
+/// Without this, a `spawn` task that writes to a signal can trigger a
+/// `when` re-run that disposes the task's owner — and the next signal
+/// write panics with "a signal read or written after its owner was
+/// disposed". A detached owner is never disposed.
+fn spawn_detached<T: 'static>(future: impl Future<Output = T> + 'static) -> Spawned<T> {
+    Owner::detached().run(|| spawn(future))
+}
 
 /// Demo document data (from the doc_binding phase, kept for reference).
 #[derive(Clone, Default, PartialEq, autosurgeon::Hydrate, autosurgeon::Reconcile)]
@@ -40,7 +51,11 @@ pub fn App() -> impl IntoElement {
     let contact_card = signal(String::new());
     let card_input = signal(String::new());
     let contacts = signal(Vec::<String>::new());
-    let documents = signal(Vec::<String>::new());
+
+    // Namestore: created at the top level so its signal lives as long as
+    // the component. Not inside a spawn task or when block.
+    let namestore = stored(NameStoreBinding::new());
+    let doc_name_input = signal(String::new());
 
     view()
         .flex_1()
@@ -55,12 +70,13 @@ pub fn App() -> impl IntoElement {
                             onboarding_view(creating, error_msg, {
                                 let keyhive = keyhive;
                                 let identity = identity;
+                                let namestore = namestore;
                                 let creating = creating;
                                 let error_msg = error_msg;
                                 move || {
                                     creating.set(true);
                                     error_msg.set(None);
-                                    spawn(async move {
+                                    spawn_detached(async move {
                                         match KeyhiveHandle::create().await {
                                             Ok(handle) => {
                                                 identity.set(handle.identity_hex());
@@ -83,7 +99,8 @@ pub fn App() -> impl IntoElement {
                             contact_card,
                             card_input,
                             contacts,
-                            documents,
+                            doc_name_input,
+                            namestore,
                             error_msg,
                             keyhive,
                         )
@@ -135,14 +152,15 @@ fn onboarding_view(
         ))
 }
 
-/// The dashboard: identity, contact card, contacts, documents.
+/// The dashboard: identity, contact card, contacts, named documents.
 #[allow(clippy::too_many_arguments)]
 fn dashboard_view(
     identity: Signal<String>,
     contact_card: Signal<String>,
     card_input: Signal<String>,
     contacts: Signal<Vec<String>>,
-    documents: Signal<Vec<String>>,
+    doc_name_input: Signal<String>,
+    namestore: Stored<NameStoreBinding>,
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
 ) -> View {
@@ -175,7 +193,7 @@ fn dashboard_view(
                         move || {
                             let handle = keyhive.with(|kh| kh.clone());
                             if let Some(h) = handle {
-                                spawn(async move {
+                                spawn_detached(async move {
                                     match h.generate_contact_card().await {
                                         Ok(card) => contact_card.set(card),
                                         Err(e) => error_msg.set(Some(e.to_string())),
@@ -226,7 +244,7 @@ fn dashboard_view(
                             }
                             let handle = keyhive.with(|kh| kh.clone());
                             if let Some(h) = handle {
-                                spawn(async move {
+                                spawn_detached(async move {
                                     match h.receive_contact_card(&card_hex).await {
                                         Ok(id) => {
                                             contacts.update(|c| c.push(id));
@@ -253,25 +271,54 @@ fn dashboard_view(
                     },
                 ))
         }))
-        // ── Documents ──
+        // ── Documents (with Onomancy petnames) ──
         .child(section("Documents", {
             let keyhive = keyhive;
+            let namestore = namestore;
             view()
                 .gap_2()
+                .child(
+                    text("Create a new document with a petname:")
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    nsh_core::element::input()
+                        .value(move || doc_name_input.get())
+                        .on_change(move |v: &str| doc_name_input.set(v.to_owned()))
+                        .placeholder("Enter a petname (e.g. alice, team/blog)..."),
+                )
                 .child(action_button(
                     "Create Document",
                     move || theme().primary,
                     move || theme().primary_foreground,
                     {
                         let keyhive = keyhive;
-                        let documents = documents;
+                        let namestore = namestore;
+                        let doc_name_input = doc_name_input;
                         let error_msg = error_msg;
                         move || {
+                            let name = doc_name_input.get_untracked();
+                            if name.is_empty() {
+                                return;
+                            }
                             let handle = keyhive.with(|kh| kh.clone());
+                            let ns = namestore.with(|ns| ns.clone());
                             if let Some(h) = handle {
-                                spawn(async move {
+                                spawn_detached(async move {
                                     match h.create_document().await {
-                                        Ok(id) => documents.update(|d| d.push(id)),
+                                        Ok(doc_id_hex) => {
+                                            match onomancy::hex_to_doc_anchor(&doc_id_hex) {
+                                                Ok(anchor) => {
+                                                    if let Err(e) = ns.pin(&name, &anchor) {
+                                                        error_msg.set(Some(e.to_string()));
+                                                    } else {
+                                                        doc_name_input.set(String::new());
+                                                    }
+                                                }
+                                                Err(e) => error_msg.set(Some(e.to_string())),
+                                            }
+                                        }
                                         Err(e) => error_msg.set(Some(e.to_string())),
                                     }
                                 });
@@ -280,16 +327,41 @@ fn dashboard_view(
                     },
                 ))
                 .child(when(
-                    move || !documents.get().is_empty(),
+                    move || namestore.with(|ns| ns.entries().get().len()) > 0,
                     move || {
+                        let namestore = namestore;
                         view()
                             .gap_1()
                             .child(
-                                text("Your documents:")
+                                text("Named documents:")
                                     .text_size(px(14.0))
                                     .text_color(move || theme().muted_foreground),
                             )
-                            .children(documents.get().iter().map(|d| hex_text(d.clone(), 16)))
+                            .children({
+                                let ns = namestore.with(|ns| ns.clone());
+                                ns.entries()
+                                    .get()
+                                    .into_iter()
+                                    .map(|e| {
+                                        let path = e.path.clone();
+                                        let target = e.target.clone();
+                                        view()
+                                            .flex_row()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(
+                                                text(path)
+                                                    .text_size(px(14.0))
+                                                    .text_color(move || theme().foreground),
+                                            )
+                                            .child(
+                                                text("→")
+                                                    .text_color(move || theme().muted_foreground),
+                                            )
+                                            .child(hex_text(target, 24).text_size(px(13.0)))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
                     },
                 ))
         }))

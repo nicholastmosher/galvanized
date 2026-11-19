@@ -24,6 +24,10 @@ future_form.workspace = true
 rand_0_8_5.workspace = true
 nonempty.workspace = true
 hex.workspace = true
+bs58.workspace = true
+onomancy_core.workspace = true
+onomancy_automerge.workspace = true
+ed25519-dalek.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
