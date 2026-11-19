@@ -56,6 +56,9 @@ pub fn App() -> impl IntoElement {
     // the component. Not inside a spawn task or when block.
     let namestore = stored(NameStoreBinding::new());
     let doc_name_input = signal(String::new());
+    let petname_input = signal(String::new());
+    let anchor_input = signal(String::new());
+    let doc_anchors = signal(Vec::<String>::new());
 
     view()
         .flex_1()
@@ -99,7 +102,9 @@ pub fn App() -> impl IntoElement {
                             contact_card,
                             card_input,
                             contacts,
-                            doc_name_input,
+                            petname_input,
+                            anchor_input,
+                            doc_anchors,
                             namestore,
                             error_msg,
                             keyhive,
@@ -159,7 +164,9 @@ fn dashboard_view(
     contact_card: Signal<String>,
     card_input: Signal<String>,
     contacts: Signal<Vec<String>>,
-    doc_name_input: Signal<String>,
+    petname_input: Signal<String>,
+    anchor_input: Signal<String>,
+    doc_anchors: Signal<Vec<String>>,
     namestore: Stored<NameStoreBinding>,
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
@@ -271,57 +278,109 @@ fn dashboard_view(
                     },
                 ))
         }))
-        // ── Documents (with Onomancy petnames) ──
+        // ── Documents ──
         .child(section("Documents", {
             let keyhive = keyhive;
-            let namestore = namestore;
+            let doc_anchors = doc_anchors;
+            let error_msg = error_msg;
             view()
                 .gap_2()
                 .child(
-                    text("Create a new document with a petname:")
+                    text("Generate a new document by anchor:")
                         .text_size(px(14.0))
                         .text_color(move || theme().muted_foreground),
                 )
-                .child(
-                    nsh_core::element::input()
-                        .value(move || doc_name_input.get())
-                        .on_change(move |v: &str| doc_name_input.set(v.to_owned()))
-                        .placeholder("Enter a petname (e.g. alice, team/blog)..."),
-                )
                 .child(action_button(
-                    "Create Document",
+                    "Generate Document",
                     move || theme().primary,
                     move || theme().primary_foreground,
                     {
                         let keyhive = keyhive;
-                        let namestore = namestore;
-                        let doc_name_input = doc_name_input;
+                        let doc_anchors = doc_anchors;
                         let error_msg = error_msg;
                         move || {
-                            let name = doc_name_input.get_untracked();
-                            if name.is_empty() {
-                                return;
-                            }
                             let handle = keyhive.with(|kh| kh.clone());
-                            let ns = namestore.with(|ns| ns.clone());
                             if let Some(h) = handle {
                                 spawn_detached(async move {
                                     match h.create_document().await {
                                         Ok(doc_id_hex) => {
                                             match onomancy::hex_to_doc_anchor(&doc_id_hex) {
-                                                Ok(anchor) => {
-                                                    if let Err(e) = ns.pin(&name, &anchor) {
-                                                        error_msg.set(Some(e.to_string()));
-                                                    } else {
-                                                        doc_name_input.set(String::new());
-                                                    }
-                                                }
+                                                Ok(a) => doc_anchors
+                                                    .update(|v| v.push(format!("automerge:{a}"))),
                                                 Err(e) => error_msg.set(Some(e.to_string())),
                                             }
                                         }
                                         Err(e) => error_msg.set(Some(e.to_string())),
                                     }
                                 });
+                            }
+                        }
+                    },
+                ))
+                .child(when(
+                    move || !doc_anchors.get().is_empty(),
+                    move || {
+                        let doc_anchors = doc_anchors;
+                        view()
+                            .gap_1()
+                            .child(
+                                text("Generated documents (click to copy anchor):")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .children(doc_anchors.get().iter().map(|a| hex_text(a.clone(), 24)))
+                    },
+                ))
+        }))
+        // ── Petnames ──
+        .child(section("Petnames", {
+            let namestore = namestore;
+            let error_msg = error_msg;
+            view()
+                .gap_2()
+                .child(
+                    text("Assign a petname to an existing document by its anchor:")
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    nsh_core::element::input()
+                        .value(move || petname_input.get())
+                        .on_change(move |v: &str| petname_input.set(v.to_owned()))
+                        .placeholder("Petname (e.g. alice, team/blog)..."),
+                )
+                .child(
+                    nsh_core::element::input()
+                        .value(move || anchor_input.get())
+                        .on_change(move |v: &str| anchor_input.set(v.to_owned()))
+                        .placeholder("Doc anchor (automerge:...)..."),
+                )
+                .child(action_button(
+                    "Assign Petname",
+                    move || theme().primary,
+                    move || theme().primary_foreground,
+                    {
+                        let namestore = namestore;
+                        let petname_input = petname_input;
+                        let anchor_input = anchor_input;
+                        let error_msg = error_msg;
+                        move || {
+                            let petname = petname_input.get_untracked();
+                            let anchor_str = anchor_input.get_untracked();
+                            if petname.is_empty() || anchor_str.is_empty() {
+                                return;
+                            }
+                            let ns = namestore.with(|ns| ns.clone());
+                            match onomancy::parse_anchor(&anchor_str) {
+                                Ok(anchor) => {
+                                    if let Err(e) = ns.pin(&petname, &anchor) {
+                                        error_msg.set(Some(e.to_string()));
+                                    } else {
+                                        petname_input.set(String::new());
+                                        anchor_input.set(String::new());
+                                    }
+                                }
+                                Err(e) => error_msg.set(Some(e.to_string())),
                             }
                         }
                     },

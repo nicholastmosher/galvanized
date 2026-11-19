@@ -148,6 +148,12 @@ pub enum AnchorError {
     WrongLength,
     /// The bytes are not a valid ed25519 curve point.
     NotACurvePoint,
+    /// The string does not start with `automerge:`.
+    MissingScheme,
+    /// The bs58check payload was malformed (bad characters or checksum).
+    MalformedBase58Check,
+    /// The payload was a legacy 16-byte Automerge document ID.
+    LegacyDocumentId,
 }
 
 impl std::fmt::Display for AnchorError {
@@ -156,6 +162,9 @@ impl std::fmt::Display for AnchorError {
             Self::InvalidHex => write!(f, "invalid hex string"),
             Self::WrongLength => write!(f, "document ID must be exactly 32 bytes"),
             Self::NotACurvePoint => write!(f, "not a valid ed25519 verifying key"),
+            Self::MissingScheme => write!(f, "anchor must start with `automerge:`"),
+            Self::MalformedBase58Check => write!(f, "malformed bs58check payload"),
+            Self::LegacyDocumentId => write!(f, "legacy 16-byte Automerge document ID"),
         }
     }
 }
@@ -173,6 +182,23 @@ pub fn hex_to_doc_anchor(hex_id: &str) -> Result<DocAnchor, AnchorError> {
         .map_err(|_| AnchorError::WrongLength)?;
     let key = VerifyingKey::from_bytes(&key_bytes).map_err(|_| AnchorError::NotACurvePoint)?;
     Ok(DocAnchor::from(key))
+}
+
+/// Parse an `automerge:<bs58check>` anchor string into a [`DocAnchor`].
+///
+/// This is the inverse of `format!("automerge:{anchor}")` — it strips
+/// the `automerge:` scheme prefix and decodes the bs58check payload.
+pub fn parse_anchor(raw: &str) -> Result<DocAnchor, AnchorError> {
+    use onomancy_core::anchor::doc::{DocAnchor as DA, ParseDocAnchorError, SCHEME_PREFIX};
+    let bs58_part = raw
+        .strip_prefix(SCHEME_PREFIX)
+        .ok_or(AnchorError::MissingScheme)?;
+    DA::parse(bs58_part).map_err(|e| match e {
+        ParseDocAnchorError::MalformedBase58Check => AnchorError::MalformedBase58Check,
+        ParseDocAnchorError::LegacyDocumentId => AnchorError::LegacyDocumentId,
+        ParseDocAnchorError::NotACurvePoint => AnchorError::NotACurvePoint,
+        ParseDocAnchorError::WrongLength => AnchorError::WrongLength,
+    })
 }
 
 /// Parse a petname path string into [`Segment`]s.
@@ -253,6 +279,21 @@ mod tests {
             .into_vec()
             .expect("decodes");
         assert_eq!(bytes, verifying_key.to_bytes().to_vec());
+    }
+
+    #[test]
+    fn parse_anchor_round_trips() {
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let anchor = DocAnchor::from(signing_key.verifying_key());
+        let anchor_str = format!("automerge:{anchor}");
+        let reparsed = parse_anchor(&anchor_str).expect("roundtrips");
+        assert_eq!(reparsed, anchor);
+    }
+
+    #[test]
+    fn parse_anchor_rejects_missing_scheme() {
+        assert!(parse_anchor("not-an-anchor").is_err());
+        assert!(parse_anchor("3RFyJz").is_err());
     }
 
     #[test]
