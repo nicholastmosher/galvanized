@@ -10,6 +10,7 @@
 mod doc_binding;
 mod keyhive;
 mod onomancy;
+mod sync;
 
 use doc_binding::{DocHandle, JsonDocView, JsonValue};
 use keyhive::KeyhiveHandle;
@@ -17,6 +18,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use onomancy::NameStoreBinding;
 use std::time::Duration;
+use sync::{ConnectionCard, SyncHandle};
 
 /// Spawn a task under a detached owner, so it survives `when` block re-renders.
 ///
@@ -65,6 +67,12 @@ pub fn App() -> impl IntoElement {
     let json_key_input = signal(String::new());
     let json_value_input = signal(String::new());
 
+    // P2P sync state.
+    let sync_handle = stored(None::<SyncHandle>);
+    let connection_card = signal(String::new());
+    let connect_input = signal(String::new());
+    let connected_peers = signal(Vec::<String>::new());
+
     view()
         .flex_1()
         .bg(move || theme().background)
@@ -81,6 +89,8 @@ pub fn App() -> impl IntoElement {
                                 let namestore = namestore;
                                 let creating = creating;
                                 let error_msg = error_msg;
+                                let sync_handle = sync_handle;
+                                let error_msg = error_msg;
                                 move || {
                                     creating.set(true);
                                     error_msg.set(None);
@@ -89,6 +99,11 @@ pub fn App() -> impl IntoElement {
                                             Ok(handle) => {
                                                 identity.set(handle.identity_hex());
                                                 keyhive.with(|kh| *kh = Some(handle));
+                                                // Create the p2p sync handle in the background.
+                                                match SyncHandle::create().await {
+                                                    Ok(s) => sync_handle.with(|sh| *sh = Some(s)),
+                                                    Err(e) => error_msg.set(Some(e.to_string())),
+                                                }
                                                 creating.set(false);
                                             }
                                             Err(e) => {
@@ -115,6 +130,10 @@ pub fn App() -> impl IntoElement {
                             json_key_input,
                             json_value_input,
                             namestore,
+                            sync_handle,
+                            connection_card,
+                            connect_input,
+                            connected_peers,
                             error_msg,
                             keyhive,
                         )
@@ -181,6 +200,10 @@ fn dashboard_view(
     json_key_input: Signal<String>,
     json_value_input: Signal<String>,
     namestore: Stored<NameStoreBinding>,
+    sync_handle: Stored<Option<SyncHandle>>,
+    connection_card: Signal<String>,
+    connect_input: Signal<String>,
+    connected_peers: Signal<Vec<String>>,
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
 ) -> View {
@@ -470,6 +493,152 @@ fn dashboard_view(
                                     })
                                     .collect::<Vec<_>>()
                             })
+                    },
+                ))
+        }))
+        // ── Connections (p2p) ──
+        .child(section("Connections", {
+            let sync_handle = sync_handle;
+            let keyhive = keyhive;
+            let connection_card = connection_card;
+            let connect_input = connect_input;
+            let connected_peers = connected_peers;
+            let error_msg = error_msg;
+            view()
+                .gap_2()
+                // Generate connection card
+                .child(action_button(
+                    "Generate Connection Card",
+                    move || theme().secondary,
+                    move || theme().secondary_foreground,
+                    {
+                        let sync_handle = sync_handle;
+                        let keyhive = keyhive;
+                        let connection_card = connection_card;
+                        let error_msg = error_msg;
+                        move || {
+                            let sh = sync_handle.with(|s| s.clone());
+                            let kh = keyhive.with(|k| k.clone());
+                            if let (Some(sh), Some(kh)) = (sh, kh) {
+                                spawn_detached(async move {
+                                    match kh.generate_contact_card().await {
+                                        Ok(card_hex) => {
+                                            let card = sh.connection_card(&card_hex);
+                                            connection_card.set(card.to_string());
+                                        }
+                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                    }
+                                });
+                            }
+                        }
+                    },
+                ))
+                .child(when(
+                    move || !connection_card.get().is_empty(),
+                    move || {
+                        let connection_card = connection_card;
+                        view()
+                            .gap_1()
+                            .child(
+                                text("Your connection card (share with a peer):")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(hex_text(connection_card.get(), 32).text_size(px(13.0)))
+                    },
+                ))
+                // Connect to a peer
+                .child(
+                    nsh_core::element::input()
+                        .value(move || connect_input.get())
+                        .on_change(move |v: &str| connect_input.set(v.to_owned()))
+                        .placeholder("Paste a connection card..."),
+                )
+                .child(action_button(
+                    "Connect",
+                    move || theme().primary,
+                    move || theme().primary_foreground,
+                    {
+                        let sync_handle = sync_handle;
+                        let keyhive = keyhive;
+                        let connect_input = connect_input;
+                        let connected_peers = connected_peers;
+                        let error_msg = error_msg;
+                        move || {
+                            let raw = connect_input.get_untracked();
+                            if raw.is_empty() {
+                                return;
+                            }
+                            let sh = sync_handle.with(|s| s.clone());
+                            let kh = keyhive.with(|k| k.clone());
+                            if let (Some(sh), Some(kh)) = (sh, kh) {
+                                match ConnectionCard::from_str(&raw) {
+                                    Ok(card) => {
+                                        tracing::info!(
+                                            endpoints = ?card.endpoints,
+                                            "connect: parsed connection card"
+                                        );
+                                        spawn_detached(async move {
+                                            // 1. Receive the contact card (register identity).
+                                            tracing::info!("connect: receiving contact card");
+                                            if let Err(e) =
+                                                kh.receive_contact_card(&card.contact_card).await
+                                            {
+                                                tracing::error!(?e, "connect: receive_contact_card failed");
+                                                error_msg.set(Some(e.to_string()));
+                                                return;
+                                            }
+                                            tracing::info!("connect: contact card received, dialing");
+                                            // 2. Dial the endpoint.
+                                            let addr = match card.endpoints.first() {
+                                                Some(addr) => addr.clone(),
+                                                None => {
+                                                    error_msg.set(Some(
+                                                        "connection card has no endpoints"
+                                                            .to_string(),
+                                                    ));
+                                                    return;
+                                                }
+                                            };
+                                            match sh.dial(addr).await {
+                                                Ok(peer_id) => {
+                                                    tracing::info!(peer_id = %peer_id, "connect: dial succeeded");
+                                                    connected_peers
+                                                        .update(|p| p.push(peer_id.to_string()));
+                                                    connect_input.set(String::new());
+                                                }
+                                                Err(e) => {
+                                                    tracing::error!(?e, "connect: dial failed");
+                                                    error_msg.set(Some(e.to_string()));
+                                                }
+                                            }
+                                        });
+                                    }
+                                    Err(e) => {
+                                        tracing::error!(?e, "connect: failed to parse connection card");
+                                        error_msg.set(Some(e.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ))
+                .child(when(
+                    move || !connected_peers.get().is_empty(),
+                    move || {
+                        view()
+                            .gap_1()
+                            .child(
+                                text("Connected peers:")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .children(
+                                connected_peers
+                                    .get()
+                                    .iter()
+                                    .map(|p| text(format!("* {p}")).text_size(px(13.0))),
+                            )
                     },
                 ))
         }))

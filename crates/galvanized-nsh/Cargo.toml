@@ -28,6 +28,19 @@ bs58.workspace = true
 onomancy_core.workspace = true
 onomancy_automerge.workspace = true
 ed25519-dalek.workspace = true
+iroh.workspace = true
+subduction_core = { workspace = true, features = ["system_time"] }
+subduction_iroh.workspace = true
+subduction_crypto.workspace = true
+sedimentree_core.workspace = true
+futures.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+data-encoding.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
