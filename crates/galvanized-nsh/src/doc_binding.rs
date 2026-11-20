@@ -66,6 +66,23 @@ impl DocHandle {
         }
     }
 
+    /// The version signal — subscribe to be notified of writes.
+    #[must_use]
+    pub fn version(&self) -> Signal<u64> {
+        self.version
+    }
+
+    /// Replace the internal Automerge doc with a new one (e.g. fetched
+    /// from a remote peer). Bumps the version so all views
+    /// re-hydrate.
+    pub fn replace_doc(&self, doc: Automerge) {
+        {
+            let mut old_doc = self.doc.lock().expect("doc mutex");
+            *old_doc = doc;
+        }
+        self.version.update(|v| *v += 1);
+    }
+
     /// Read from the doc (no notification).
     pub fn read<R>(&self, f: impl FnOnce(&Automerge) -> R) -> R {
         let doc = self.doc.lock().expect("doc mutex");
@@ -82,12 +99,6 @@ impl DocHandle {
         };
         self.version.update(|v| *v += 1);
         result
-    }
-
-    /// The version signal — subscribe to be notified of writes.
-    #[must_use]
-    pub fn version(&self) -> Signal<u64> {
-        self.version
     }
 }
 

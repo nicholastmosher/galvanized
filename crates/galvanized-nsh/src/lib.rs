@@ -89,6 +89,38 @@ pub fn App() -> impl IntoElement {
         });
     }
 
+    // Periodically re-fetch all documents to pick up remote changes.
+    {
+        let sync_handle = sync_handle;
+        let doc_handles = doc_handles;
+        let doc_anchors = doc_anchors;
+        set_interval(Duration::from_secs(3), move || {
+            let sh = sync_handle.with(|s| s.clone());
+            let handles = doc_handles.with(|v| v.clone());
+            let anchors = doc_anchors.get();
+            if let Some(sh) = sh {
+                for (_i, handle) in handles.iter().enumerate() {
+                    if let Some(anchor_str) = anchors.get(_i) {
+                        if let Ok(anchor) = onomancy::parse_anchor(anchor_str) {
+                            let sed_id = sedimentree_core::id::SedimentreeId::new(
+                                anchor.verifying_key().to_bytes(),
+                            );
+                            let handle = handle.clone();
+                            let sh = sh.clone();
+                            spawn_detached(async move {
+                                match sh.fetch_document(sed_id).await {
+                                    Ok(Some(new_doc)) => handle.replace_doc(new_doc),
+                                    Ok(None) => {}
+                                    Err(e) => tracing::warn!(?e, "periodic fetch failed"),
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     view()
         .flex_1()
         .bg(move || theme().background)
@@ -756,6 +788,33 @@ fn dashboard_view(
                 let handles = doc_handles.with(|v| v.clone());
                 if let Some(handle) = handles.get(idx) {
                     let json_view = JsonDocView::new(handle.clone());
+
+                    // Auto-republish: when the doc changes (version bumps),
+                    // re-publish to subduction so remote peers can fetch it.
+                    let sh = sync_handle.with(|s| s.clone());
+                    let anchor_str = doc_anchors.get().get(idx).cloned();
+                    if let (Some(sh), Some(anchor_str)) = (sh, anchor_str) {
+                        if let Ok(anchor) = onomancy::parse_anchor(&anchor_str) {
+                            let sed_id = sedimentree_core::id::SedimentreeId::new(
+                                anchor.verifying_key().to_bytes(),
+                            );
+                            let rep_handle = handle.clone();
+                            let rep_sh = sh;
+                            let rep_version = handle.version();
+                            effect(move || {
+                                rep_version.get();
+                                let h = rep_handle.clone();
+                                let s = rep_sh.clone();
+                                spawn_detached(async move {
+                                    let doc = h.read(|am| am.clone());
+                                    if let Err(e) = s.publish_document(&doc, sed_id).await {
+                                        tracing::warn!(?e, "auto-republish failed");
+                                    }
+                                });
+                            });
+                        }
+                    }
+
                     json_editor_view(
                         json_view,
                         doc_anchors,
