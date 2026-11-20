@@ -73,6 +73,21 @@ pub fn App() -> impl IntoElement {
     let connect_input = signal(String::new());
     let connected_peers = signal(Vec::<String>::new());
 
+    // Channel for incoming connection notifications (accept loop → UI).
+    let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel::<String>(16);
+    // Spawn a detached task that receives peer IDs from the accept loop
+    // and updates the connected_peers signal. This bridges the tokio
+    // accept loop (on a tokio thread) to the NSH reactive system (on
+    // the engine thread).
+    {
+        let connected_peers = connected_peers;
+        spawn_detached(async move {
+            while let Some(peer_id) = peer_rx.recv().await {
+                connected_peers.update(|p| p.push(peer_id));
+            }
+        });
+    }
+
     view()
         .flex_1()
         .bg(move || theme().background)
@@ -90,8 +105,9 @@ pub fn App() -> impl IntoElement {
                                 let creating = creating;
                                 let error_msg = error_msg;
                                 let sync_handle = sync_handle;
-                                let error_msg = error_msg;
+                                let peer_tx = peer_tx.clone();
                                 move || {
+                                    let tx = peer_tx.clone();
                                     creating.set(true);
                                     error_msg.set(None);
                                     spawn_detached(async move {
@@ -100,7 +116,7 @@ pub fn App() -> impl IntoElement {
                                                 identity.set(handle.identity_hex());
                                                 keyhive.with(|kh| *kh = Some(handle));
                                                 // Create the p2p sync handle in the background.
-                                                match SyncHandle::create().await {
+                                                match SyncHandle::create(tx).await {
                                                     Ok(s) => sync_handle.with(|sh| *sh = Some(s)),
                                                     Err(e) => error_msg.set(Some(e.to_string())),
                                                 }

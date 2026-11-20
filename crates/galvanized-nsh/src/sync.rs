@@ -188,6 +188,8 @@ struct SubductionHandler {
     nonce_cache: Arc<NonceCache>,
     peer_id: PeerId,
     discovery_audience: Option<Audience>,
+    /// Notifies the UI when an incoming connection is accepted.
+    on_connected: tokio::sync::mpsc::Sender<String>,
 }
 
 impl std::fmt::Debug for SubductionHandler {
@@ -199,7 +201,11 @@ impl std::fmt::Debug for SubductionHandler {
 }
 
 impl SubductionHandler {
-    fn new(subduction: Arc<NshSubduction>, signer: MemorySigner) -> Self {
+    fn new(
+        subduction: Arc<NshSubduction>,
+        signer: MemorySigner,
+        on_connected: tokio::sync::mpsc::Sender<String>,
+    ) -> Self {
         let peer_id = PeerId::from(signer.verifying_key());
         Self {
             subduction,
@@ -207,6 +213,7 @@ impl SubductionHandler {
             nonce_cache: Arc::new(NonceCache::default()),
             peer_id,
             discovery_audience: Some(Audience::discover(b"galvanized-nsh")),
+            on_connected,
         }
     }
 }
@@ -259,6 +266,7 @@ impl ProtocolHandler for SubductionHandler {
         })?;
 
         tracing::info!(peer_id = %peer_id, "subduction: incoming connection accepted");
+        let _ = self.on_connected.try_send(peer_id.to_string());
         Ok(())
     }
 
@@ -335,7 +343,7 @@ impl SyncHandle {
     ///
     /// Must be called from a tokio runtime context (NSH's `spawn` tasks
     /// enter one).
-    pub async fn create() -> Result<Self> {
+    pub async fn create(on_connected: tokio::sync::mpsc::Sender<String>) -> Result<Self> {
         tracing::info!("sync: creating Iroh endpoint");
         let endpoint = Endpoint::builder(N0).bind().await?;
         tracing::info!(endpoint_id = %endpoint.id(), "sync: endpoint bound, waiting for relay");
@@ -350,7 +358,11 @@ impl SyncHandle {
         endpoint.set_alpns(vec![subduction_iroh::ALPN.to_vec()]);
 
         // Run the accept loop in a detached task.
-        let handler = Arc::new(SubductionHandler::new(subduction.clone(), signer.clone()));
+        let handler = Arc::new(SubductionHandler::new(
+            subduction.clone(),
+            signer.clone(),
+            on_connected,
+        ));
         let accept_endpoint = endpoint.clone();
         tokio::spawn(async move {
             while let Some(incoming) = accept_endpoint.accept().await {
