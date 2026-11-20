@@ -41,6 +41,7 @@ data-encoding.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+blake3.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

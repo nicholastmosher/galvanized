@@ -72,6 +72,7 @@ pub fn App() -> impl IntoElement {
     let connection_card = signal(String::new());
     let connect_input = signal(String::new());
     let connected_peers = signal(Vec::<String>::new());
+    let fetch_input = signal(String::new());
 
     // Channel for incoming connection notifications (accept loop → UI).
     let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel::<String>(16);
@@ -150,6 +151,7 @@ pub fn App() -> impl IntoElement {
                             connection_card,
                             connect_input,
                             connected_peers,
+                            fetch_input,
                             error_msg,
                             keyhive,
                         )
@@ -220,6 +222,7 @@ fn dashboard_view(
     connection_card: Signal<String>,
     connect_input: Signal<String>,
     connected_peers: Signal<Vec<String>>,
+    fetch_input: Signal<String>,
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
 ) -> View {
@@ -352,6 +355,7 @@ fn dashboard_view(
                         let keyhive = keyhive;
                         let doc_anchors = doc_anchors;
                         let doc_handles = doc_handles;
+                        let sync_handle = sync_handle;
                         let error_msg = error_msg;
                         move || {
                             let handle = keyhive.with(|kh| kh.clone());
@@ -364,7 +368,17 @@ fn dashboard_view(
                                                     doc_anchors.update(|v| {
                                                         v.push(format!("automerge:{a}"))
                                                     });
-                                                    doc_handles.with(|v| v.push(DocHandle::new()));
+                                                    let doc_handle = DocHandle::new();
+                                                    // Publish the empty Automerge doc to subduction.
+                                                    let sh = sync_handle.with(|s| s.clone());
+                                                    if let Some(sh) = sh {
+                                                        let sed_id = sync::hex_to_sed_id(&doc_id_hex);
+                                                        let doc = doc_handle.read(|am| am.clone());
+                                                        if let Err(e) = sh.publish_document(&doc, sed_id).await {
+                                                            tracing::warn!(?e, "failed to publish document");
+                                                        }
+                                                    }
+                                                    doc_handles.with(|v| v.push(doc_handle));
                                                 }
                                                 Err(e) => error_msg.set(Some(e.to_string())),
                                             }
@@ -384,7 +398,7 @@ fn dashboard_view(
                         view()
                             .gap_1()
                             .child(
-                                text("Generated documents (click to open, long-press to copy):")
+                                text("Generated documents (click to open):")
                                     .text_size(px(14.0))
                                     .text_color(move || theme().muted_foreground),
                             )
@@ -394,6 +408,7 @@ fn dashboard_view(
                                     .iter()
                                     .enumerate()
                                     .map(|(i, a)| {
+                                        let a = a.to_string();
                                         let open_doc = open_doc;
                                         view()
                                             .flex_row()
@@ -401,6 +416,7 @@ fn dashboard_view(
                                             .items_center()
                                             .child(
                                                 view()
+                                                    .flex_1()
                                                     .px_2()
                                                     .py_1()
                                                     .rounded(px(4.0))
@@ -408,19 +424,77 @@ fn dashboard_view(
                                                     .active(|s| s.bg(move || theme().accent))
                                                     .on_press(move || open_doc.set(Some(i)))
                                                     .child(
+                                                        // Show the full anchor (no truncation)
+                                                        // so text selection + Ctrl+C works.
                                                         text(a.clone())
-                                                            .text_size(px(13.0))
+                                                            .text_size(px(11.0))
                                                             .text_color(move || theme().accent),
                                                     ),
                                             )
-                                            .child(hex_text(a.clone(), 24))
+                                            .child(action_button(
+                                                "Copy",
+                                                move || theme().secondary,
+                                                move || theme().secondary_foreground,
+                                                move || set_clipboard(a.to_string()),
+                                            ))
                                     })
                                     .collect::<Vec<_>>()
                             })
                     },
                 ))
+                // Fetch document from a remote peer
+                .child(
+                    nsh_core::element::input()
+                        .value(move || fetch_input.get())
+                        .on_change(move |v: &str| fetch_input.set(v.to_owned()))
+                        .placeholder("Paste a doc anchor to fetch (automerge:...)..."),
+                )
+                .child(action_button(
+                    "Fetch Document",
+                    move || theme().secondary,
+                    move || theme().secondary_foreground,
+                    {
+                        let sync_handle = sync_handle;
+                        let doc_anchors = doc_anchors;
+                        let doc_handles = doc_handles;
+                        let fetch_input = fetch_input;
+                        let error_msg = error_msg;
+                        move || {
+                            let raw = fetch_input.get_untracked();
+                            if raw.is_empty() {
+                                return;
+                            }
+                            let sh = sync_handle.with(|s| s.clone());
+                            if let Some(sh) = sh {
+                                spawn_detached(async move {
+                                    // Parse the anchor to get the doc ID.
+                                    match onomancy::parse_anchor(&raw) {
+                                        Ok(anchor) => {
+                                            // The doc anchor's verifying key bytes are the sedimentree ID.
+                                            let key_bytes = anchor.verifying_key().to_bytes();
+                                            let sed_id = sedimentree_core::id::SedimentreeId::new(key_bytes);
+                                            tracing::info!(?sed_id, "fetch: fetching document");
+                                            match sh.fetch_document(sed_id).await {
+                                                Ok(Some(doc)) => {
+                                                    let handle = DocHandle::from_doc(doc);
+                                                    doc_handles.with(|v| v.push(handle));
+                                                    doc_anchors.update(|v| v.push(raw.clone()));
+                                                    fetch_input.set(String::new());
+                                                }
+                                                Ok(None) => {
+                                                    error_msg.set(Some("document not found on any connected peer".to_string()));
+                                                }
+                                                Err(e) => error_msg.set(Some(e.to_string())),
+                                            }
+                                        }
+                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                    }
+                                });
+                            }
+                        }
+                    },
+                ))
         }))
-        // ── Petnames ──
         .child(section("Petnames", {
             let namestore = namestore;
             let error_msg = error_msg;

@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use automerge::Automerge;
 use data_encoding::BASE32_NOPAD;
 use future_form::{FutureForm, Sendable, future_form};
 use futures::{
@@ -28,6 +29,12 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler},
 };
 use sedimentree_core::depth::CountLeadingZeroBytes;
+use sedimentree_core::{
+    blob::{Blob, BlobMeta},
+    id::SedimentreeId,
+    loose_commit::{LooseCommit, id::CommitId},
+    sedimentree::Sedimentree,
+};
 use serde::{Deserialize, Serialize};
 use subduction_core::{
     authenticated::Authenticated,
@@ -35,10 +42,11 @@ use subduction_core::{
     handshake::{self, audience::Audience},
     nonce_cache::NonceCache,
     peer::id::PeerId,
+    policy::open::OpenPolicy,
     spawn::Spawn,
     storage::memory::MemoryStorage,
     subduction::{Subduction, builder::SubductionBuilder},
-    timeout::TimedOut,
+    timeout::{TimedOut, call::CallTimeout},
     timestamp::TimestampSeconds,
     transport::message::MessageTransport,
 };
@@ -77,70 +85,13 @@ impl subduction_core::timeout::Timeout<Sendable> for NshTimeout {
 }
 
 // ============================================================================
-// Policy: permissive connect, deny-all fetch/put (first milestone)
-// ============================================================================
-
-use core::convert::Infallible;
-use subduction_core::{
-    peer::id::PeerId as SubPeerId,
-    policy::{connection::ConnectionPolicy, storage::StoragePolicy},
-};
-use subduction_crypto::verified_author::VerifiedAuthor;
-
-/// Permissive-connect + deny-all-fetch/put. The transport works
-/// (handshakes complete, connections establish) but nothing syncs
-/// until a Keyhive-backed policy replaces this one.
-#[derive(Debug, Clone, Copy, Default)]
-struct DenyAllPolicy;
-
-#[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("authorization not configured: sync disabled until a Keyhive policy is installed")]
-struct AuthorizationNotConfigured;
-
-#[future_form(Sendable)]
-impl<Async: FutureForm> ConnectionPolicy<Async> for DenyAllPolicy {
-    type ConnectionDisallowed = Infallible;
-    fn authorize_connect(
-        &self,
-        _peer: SubPeerId,
-    ) -> Async::Future<'_, Result<(), Self::ConnectionDisallowed>> {
-        Async::from_future(async { Ok(()) })
-    }
-}
-
-#[future_form(Sendable)]
-impl<Async: FutureForm> StoragePolicy<Async> for DenyAllPolicy {
-    type FetchDisallowed = AuthorizationNotConfigured;
-    type PutDisallowed = AuthorizationNotConfigured;
-    fn authorize_fetch(
-        &self,
-        _peer: SubPeerId,
-        _id: sedimentree_core::id::SedimentreeId,
-    ) -> Async::Future<'_, Result<(), Self::FetchDisallowed>> {
-        Async::from_future(async { Err(AuthorizationNotConfigured) })
-    }
-    fn authorize_put(
-        &self,
-        _requestor: SubPeerId,
-        _author: VerifiedAuthor,
-        _id: sedimentree_core::id::SedimentreeId,
-    ) -> Async::Future<'_, Result<(), Self::PutDisallowed>> {
-        Async::from_future(async { Err(AuthorizationNotConfigured) })
-    }
-    fn filter_authorized_fetch(
-        &self,
-        _peer: SubPeerId,
-        _ids: Vec<sedimentree_core::id::SedimentreeId>,
-    ) -> Async::Future<'_, Vec<sedimentree_core::id::SedimentreeId>> {
-        Async::from_future(async { Vec::new() })
-    }
-}
-
-// ============================================================================
 // Engine type + builder
 // ============================================================================
 
 /// The concrete Subduction engine instance.
+///
+/// Uses [`OpenPolicy`] (allows all fetch/put) so documents sync between
+/// connected peers. A Keyhive-backed policy replaces this in Phase 7.
 pub type NshSubduction = Subduction<
     'static,
     Sendable,
@@ -150,22 +101,22 @@ pub type NshSubduction = Subduction<
         Sendable,
         MemoryStorage,
         MessageTransport<IrohTransport>,
-        DenyAllPolicy,
+        OpenPolicy,
         CountLeadingZeroBytes,
         NshSpawn,
     >,
-    DenyAllPolicy,
+    OpenPolicy,
     MemorySigner,
     NshTimeout,
     NshSpawn,
     CountLeadingZeroBytes,
 >;
 
-/// Build the Subduction engine with a deny-all policy.
+/// Build the Subduction engine with `OpenPolicy`.
 fn build_engine(signer: MemorySigner) -> Arc<NshSubduction> {
     let (subduction, _handler, listener, manager) = SubductionBuilder::new()
         .signer(signer.clone())
-        .storage(MemoryStorage::default(), Arc::new(DenyAllPolicy))
+        .storage(MemoryStorage::default(), Arc::new(OpenPolicy))
         .spawner(NshSpawn)
         .timer(NshTimeout)
         .build::<Sendable, MessageTransport<IrohTransport>>();
@@ -432,6 +383,67 @@ impl SyncHandle {
         Ok(peer_id)
     }
 
+    /// Publish an Automerge document to connected peers via subduction.
+    ///
+    /// Saves the doc as a single blob in a sedimentree and calls
+    /// `add_sedimentree`. Connected peers receive it through the
+    /// subduction sync engine.
+    pub async fn publish_document(&self, doc: &Automerge, sed_id: SedimentreeId) -> Result<()> {
+        tracing::info!(?sed_id, "sync: publishing document");
+        let doc_bytes = doc.save();
+        let blob = Blob::new(doc_bytes);
+        let meta = BlobMeta::new(&blob);
+        // Use a hash of the blob as the commit ID.
+        let hash = blake3::hash(blob.as_slice());
+        let mut commit_bytes = [0u8; 32];
+        commit_bytes.copy_from_slice(hash.as_bytes());
+        let commit_id = CommitId::new(commit_bytes);
+        let loose = LooseCommit::new(sed_id, commit_id, std::collections::BTreeSet::new(), meta)
+            .map_err(|e| anyhow!("loose commit error: {e}"))?;
+        let sedimentree = Sedimentree::new(vec![], vec![loose]);
+        let blobs = vec![blob];
+        self.subduction
+            .add_sedimentree(sed_id, sedimentree, blobs, CallTimeout::Uncapped)
+            .await
+            .map_err(|e| anyhow!("add_sedimentree error: {e}"))?;
+        tracing::info!("sync: document published");
+        Ok(())
+    }
+
+    /// Fetch a document from connected peers and reconstruct it.
+    ///
+    /// Calls `fetch_blobs` to pull from remote peers, then `get_blobs`
+    /// to read the local storage. Concatenates blob bytes and
+    /// loads with `Automerge::load`.
+    pub async fn fetch_document(&self, sed_id: SedimentreeId) -> Result<Option<Automerge>> {
+        tracing::info!(?sed_id, "sync: fetching document");
+        self.subduction
+            .clone()
+            .fetch_blobs(sed_id, CallTimeout::Uncapped)
+            .await
+            .map_err(|e| anyhow!("fetch_blobs error: {e}"))?;
+        let blobs = self
+            .subduction
+            .get_blobs(sed_id)
+            .await
+            .map_err(|e| anyhow!("get_blobs error: {e}"))?;
+        let Some(blobs) = blobs else {
+            tracing::info!("sync: no blobs found for document");
+            return Ok(None);
+        };
+        tracing::info!(
+            count = blobs.len(),
+            "sync: reconstructing document from blobs"
+        );
+        let mut all_bytes = Vec::new();
+        for blob in blobs.iter() {
+            all_bytes.extend_from_slice(blob.as_slice());
+        }
+        let doc = Automerge::load(&all_bytes).map_err(|e| anyhow!("Automerge::load error: {e}"))?;
+        tracing::info!("sync: document reconstructed");
+        Ok(Some(doc))
+    }
+
     /// Build a connection card from this peer's endpoint address
     /// and a Keyhive contact card (hex).
     #[must_use]
@@ -475,6 +487,17 @@ impl SyncHandle {
         tracing::info!(peer_id = %peer_id, "subduction: dial complete");
         Ok(peer_id)
     }
+}
+
+/// Convert a hex-encoded 32-byte document ID to a [`SedimentreeId`].
+#[must_use]
+pub fn hex_to_sed_id(hex_id: &str) -> SedimentreeId {
+    let bytes = hex::decode(hex_id).unwrap_or_default();
+    let mut arr = [0u8; 32];
+    if bytes.len() == 32 {
+        arr.copy_from_slice(&bytes);
+    }
+    SedimentreeId::new(arr)
 }
 
 /// Handle an incoming Iroh connection: accept the QUIC handshake,

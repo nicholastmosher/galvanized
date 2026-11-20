@@ -130,6 +130,7 @@ keyline = { path = "../../inkandswitch/keyhive/keyline" }
 keyline_memory = { path = "../../inkandswitch/keyhive/keyline_memory" }
 beekem = { path = "../../inkandswitch/keyhive/beekem" }
 nonempty = "0.12"
+blake3 = "1.5"
 
 # Onomancy name system (substrate-neutral crates; no keyhive dep).
 onomancy_core = "0.3"
