@@ -43,6 +43,7 @@ use subduction_core::{
     nonce_cache::NonceCache,
     peer::id::PeerId,
     policy::open::OpenPolicy,
+    remote_heads::{RemoteHeads, RemoteHeadsObserver},
     spawn::Spawn,
     storage::memory::MemoryStorage,
     subduction::{Subduction, builder::SubductionBuilder},
@@ -85,6 +86,37 @@ impl subduction_core::timeout::Timeout<Sendable> for NshTimeout {
 }
 
 // ============================================================================
+// RemoteHeadsObserver: bridges subduction push notifications to NSH
+// ============================================================================
+
+/// A [`RemoteHeadsObserver`] that sends notifications through a
+/// `tokio::sync::mpsc` channel. This bridges subduction's push-based
+/// incremental sync (on a tokio thread) to NSH's reactive signal system
+/// (on the engine thread).
+///
+/// When a remote peer pushes a `LooseCommit` / `Fragment`, the
+/// `SyncHandler` stores it and calls `on_remote_heads()`. This observer
+/// sends the `(SedimentreeId, RemoteHeads)` through the channel. An NSH
+/// `spawn_detached` task receives it and updates the matching `DocHandle`.
+#[derive(Clone)]
+struct NshRemoteHeadsObserver {
+    tx: tokio::sync::mpsc::Sender<(SedimentreeId, RemoteHeads)>,
+}
+
+impl std::fmt::Debug for NshRemoteHeadsObserver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NshRemoteHeadsObserver")
+            .finish_non_exhaustive()
+    }
+}
+
+impl RemoteHeadsObserver for NshRemoteHeadsObserver {
+    fn on_remote_heads(&self, id: SedimentreeId, _peer: PeerId, heads: RemoteHeads) {
+        let _ = self.tx.try_send((id, heads));
+    }
+}
+
+// ============================================================================
 // Engine type + builder
 // ============================================================================
 
@@ -104,6 +136,8 @@ pub type NshSubduction = Subduction<
         OpenPolicy,
         CountLeadingZeroBytes,
         NshSpawn,
+        256,
+        NshRemoteHeadsObserver,
     >,
     OpenPolicy,
     MemorySigner,
@@ -113,12 +147,13 @@ pub type NshSubduction = Subduction<
 >;
 
 /// Build the Subduction engine with `OpenPolicy`.
-fn build_engine(signer: MemorySigner) -> Arc<NshSubduction> {
+fn build_engine(signer: MemorySigner, observer: NshRemoteHeadsObserver) -> Arc<NshSubduction> {
     let (subduction, _handler, listener, manager) = SubductionBuilder::new()
         .signer(signer.clone())
         .storage(MemoryStorage::default(), Arc::new(OpenPolicy))
         .spawner(NshSpawn)
         .timer(NshTimeout)
+        .heads_observer(observer)
         .build::<Sendable, MessageTransport<IrohTransport>>();
 
     tokio::spawn(listener);
@@ -294,7 +329,12 @@ impl SyncHandle {
     ///
     /// Must be called from a tokio runtime context (NSH's `spawn` tasks
     /// enter one).
-    pub async fn create(on_connected: tokio::sync::mpsc::Sender<String>) -> Result<Self> {
+    pub async fn create(
+        on_connected: tokio::sync::mpsc::Sender<String>,
+    ) -> Result<(
+        Self,
+        tokio::sync::mpsc::Receiver<(SedimentreeId, RemoteHeads)>,
+    )> {
         tracing::info!("sync: creating Iroh endpoint");
         let endpoint = Endpoint::builder(N0).bind().await?;
         tracing::info!(endpoint_id = %endpoint.id(), "sync: endpoint bound, waiting for relay");
@@ -302,7 +342,10 @@ impl SyncHandle {
         endpoint.online().await;
         tracing::info!("sync: endpoint is online (relay connected)");
         let signer = MemorySigner::generate();
-        let subduction = build_engine(signer.clone());
+        // Channel for remote heads notifications (SyncHandler → NSH).
+        let (heads_tx, heads_rx) = tokio::sync::mpsc::channel::<(SedimentreeId, RemoteHeads)>(32);
+        let observer = NshRemoteHeadsObserver { tx: heads_tx };
+        let subduction = build_engine(signer.clone(), observer);
         let peer_id = PeerId::from(signer.verifying_key());
 
         // Set the ALPN so the endpoint accepts subduction connections.
@@ -328,12 +371,15 @@ impl SyncHandle {
         });
 
         tracing::info!(peer_id = %peer_id, "subduction: sync handle created");
-        Ok(Self {
-            endpoint,
-            subduction,
-            signer,
-            peer_id,
-        })
+        Ok((
+            Self {
+                endpoint,
+                subduction,
+                signer,
+                peer_id,
+            },
+            heads_rx,
+        ))
     }
 
     /// This peer's Subduction peer ID.

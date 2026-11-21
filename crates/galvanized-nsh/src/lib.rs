@@ -89,37 +89,8 @@ pub fn App() -> impl IntoElement {
         });
     }
 
-    // Periodically re-fetch all documents to pick up remote changes.
-    {
-        let sync_handle = sync_handle;
-        let doc_handles = doc_handles;
-        let doc_anchors = doc_anchors;
-        set_interval(Duration::from_secs(3), move || {
-            let sh = sync_handle.with(|s| s.clone());
-            let handles = doc_handles.with(|v| v.clone());
-            let anchors = doc_anchors.get();
-            if let Some(sh) = sh {
-                for (_i, handle) in handles.iter().enumerate() {
-                    if let Some(anchor_str) = anchors.get(_i) {
-                        if let Ok(anchor) = onomancy::parse_anchor(anchor_str) {
-                            let sed_id = sedimentree_core::id::SedimentreeId::new(
-                                anchor.verifying_key().to_bytes(),
-                            );
-                            let handle = handle.clone();
-                            let sh = sh.clone();
-                            spawn_detached(async move {
-                                match sh.fetch_document(sed_id).await {
-                                    Ok(Some(new_doc)) => handle.replace_doc(new_doc),
-                                    Ok(None) => {}
-                                    Err(e) => tracing::warn!(?e, "periodic fetch failed"),
-                                }
-                            });
-                        }
-                    }
-                }
-            }
-        });
-    }
+    // Live-sync receiver task is spawned inside SyncHandle::create
+    // (after the heads channel is created). See below.
 
     view()
         .flex_1()
@@ -150,7 +121,45 @@ pub fn App() -> impl IntoElement {
                                                 keyhive.with(|kh| *kh = Some(handle));
                                                 // Create the p2p sync handle in the background.
                                                 match SyncHandle::create(tx).await {
-                                                    Ok(s) => sync_handle.with(|sh| *sh = Some(s)),
+                                                    Ok((s, heads_rx)) => {
+                                                        sync_handle.with(|sh| *sh = Some(s));
+                                                        // Spawn the live-sync receiver task:
+                                                        // when RemoteHeadsObserver fires
+                                                        // (remote peer pushed new data),
+                                                        // re-fetch all documents and replace.
+                                                        let sync_handle = sync_handle;
+                                                        let doc_handles = doc_handles;
+                                                        let doc_anchors = doc_anchors;
+                                                        spawn_detached(async move {
+                                                            let mut heads_rx = heads_rx;
+                                                            while let Some((_sed_id, _heads)) = heads_rx.recv().await {
+                                                                tracing::info!("live-sync: remote heads update received");
+                                                                let sh = sync_handle.with(|s| s.clone());
+                                                                let handles = doc_handles.with(|v| v.clone());
+                                                                let anchors = doc_anchors.get();
+                                                                if let Some(sh) = sh {
+                                                                    for (_i, handle) in handles.iter().enumerate() {
+                                                                        if let Some(anchor_str) = anchors.get(_i) {
+                                                                            if let Ok(anchor) = onomancy::parse_anchor(anchor_str) {
+                                                                                let sed_id = sedimentree_core::id::SedimentreeId::new(
+                                                                                    anchor.verifying_key().to_bytes(),
+                                                                                );
+                                                                                let handle = handle.clone();
+                                                                                let sh = sh.clone();
+                                                                                spawn_detached(async move {
+                                                                                    match sh.fetch_document(sed_id).await {
+                                                                                        Ok(Some(new_doc)) => handle.replace_doc(new_doc),
+                                                                                        Ok(None) => {}
+                                                                                        Err(e) => tracing::warn!(?e, "live-sync fetch failed"),
+                                                                                    }
+                                                                                });
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        });
+                                                    }
                                                     Err(e) => error_msg.set(Some(e.to_string())),
                                                 }
                                                 creating.set(false);
