@@ -48,6 +48,10 @@ use nsh_core::prelude::*;
 pub struct DocHandle {
     doc: Arc<Mutex<Automerge>>,
     version: Signal<u64>,
+    /// Bumped only by [`replace_doc`](Self::replace_doc) (remote changes).
+    /// [`DocView`] watches this instead of `version` so local writes
+    /// don't trigger a re-hydrate (which would clobber the user's caret).
+    remote_version: Signal<u64>,
 }
 
 impl DocHandle {
@@ -63,6 +67,7 @@ impl DocHandle {
         Self {
             doc: Arc::new(Mutex::new(doc)),
             version: signal(0_u64),
+            remote_version: signal(0_u64),
         }
     }
 
@@ -70,6 +75,14 @@ impl DocHandle {
     #[must_use]
     pub fn version(&self) -> Signal<u64> {
         self.version
+    }
+
+    /// The remote version signal — bumped only by [`replace_doc`](Self::replace_doc).
+    /// [`DocView`] watches this to re-hydrate on remote changes
+    /// without clobbering local edits.
+    #[must_use]
+    pub fn remote_version(&self) -> Signal<u64> {
+        self.remote_version
     }
 
     /// Replace the internal Automerge doc with a new one (e.g. fetched
@@ -80,7 +93,7 @@ impl DocHandle {
             let mut old_doc = self.doc.lock().expect("doc mutex");
             *old_doc = doc;
         }
-        self.version.update(|v| *v += 1);
+        self.remote_version.update(|v| *v += 1);
     }
 
     /// Read from the doc (no notification).
@@ -142,10 +155,10 @@ pub trait DocBinding: Clone + 'static {
     /// Set up automatic re-hydration when the doc changes.
     /// Call once after construction, in the component's body.
     fn auto_rehydrate(&self) {
-        let version = self.doc_handle().version();
+        let remote_version = self.doc_handle().remote_version();
         let this = self.clone();
         effect(move || {
-            version.get();
+            remote_version.get();
             this.rehydrate();
         });
     }
