@@ -142,6 +142,9 @@ onomancy_automerge = "0.3"
 # the fork (1.0.2).
 [patch.crates-io]
 iroh = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" }
+iroh-base = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" }
+iroh-relay = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" }
+iroh-dns = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" }
 
 # iroh-automerge = { path = "crates/iroh-automerge" }
 # iroh-automerge = { path = "../../../../n0-computer/iroh-examples/iroh-automerge" }
