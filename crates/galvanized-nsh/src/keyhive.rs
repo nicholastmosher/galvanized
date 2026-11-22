@@ -34,9 +34,10 @@ use keyhive_core::{
     content::heads::ContentHeads,
     keyhive::Keyhive,
     listener::no_listener::NoListener,
-    principal::{document::id::DocumentId, individual::id::IndividualId},
+    principal::{document::id::DocumentId, individual::id::IndividualId, membered::id::MemberedId},
 };
-use keyhive_crypto::{signer::memory::MemorySigner, verified::SignError};
+use keyhive_crypto::{identifier::Identifier, signer::memory::MemorySigner, verified::SignError};
+use keyline::power::Power;
 use keyline_memory::MemoryKeyline;
 use rand_0_8_5::rngs::OsRng;
 
@@ -91,6 +92,16 @@ impl std::fmt::Display for CreateDocError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "failed to create document: {}", self.0)
     }
+}
+
+/// Convert a hex-encoded 32-byte key to a Keyhive [`Identifier`].
+fn hex_to_identifier(hex_str: &str) -> Result<Identifier, String> {
+    let bytes = hex::decode(hex_str).map_err(|e| format!("invalid hex: {e}"))?;
+    let key_bytes: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "expected exactly 32 bytes".to_string())?;
+    Identifier::from_bytes(key_bytes).map_err(|e| format!("invalid identifier: {e}"))
 }
 
 impl KeyhiveHandle {
@@ -157,6 +168,51 @@ impl KeyhiveHandle {
             .await
             .map_err(|e| CreateDocError(e.to_string()))?;
         Ok(hex::encode(doc_id.as_bytes()))
+    }
+
+    /// Grant access to a document for a known identity.
+    ///
+    /// `member_hex` is the identity to add (hex-encoded verifying key,
+    /// obtained from receiving their contact card). `doc_hex` is the
+    /// document ID (from `create_document`). `power` is the access level.
+    pub async fn add_member(
+        &self,
+        member_hex: &str,
+        doc_hex: &str,
+        power: Power,
+    ) -> Result<(), String> {
+        let member = hex_to_identifier(member_hex)?;
+        let doc = DocumentId::from(hex_to_identifier(doc_hex)?);
+        self.hive
+            .add_member(member, MemberedId::DocumentId(doc), power)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Revoke a member's access to a document.
+    pub async fn revoke_member(&self, member_hex: &str, doc_hex: &str) -> Result<(), String> {
+        let member = hex_to_identifier(member_hex)?;
+        let doc = DocumentId::from(hex_to_identifier(doc_hex)?);
+        self.hive
+            .revoke_member(member, true, MemberedId::DocumentId(doc))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Query the access level a member has for a document.
+    pub async fn access_for_doc(
+        &self,
+        member_hex: &str,
+        doc_hex: &str,
+    ) -> Result<Option<Power>, String> {
+        let member = hex_to_identifier(member_hex)?;
+        let doc = DocumentId::from(hex_to_identifier(doc_hex)?);
+        self.hive
+            .access_for_doc(member, doc)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

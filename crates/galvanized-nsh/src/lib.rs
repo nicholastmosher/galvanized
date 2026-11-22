@@ -74,6 +74,10 @@ pub fn App() -> impl IntoElement {
     let connected_peers = signal(Vec::<String>::new());
     let fetch_input = signal(String::new());
 
+    // Access control state.
+    let member_input = signal(String::new());
+    let power_level = signal("read".to_string());
+
     // Channel for incoming connection notifications (accept loop → UI).
     let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel::<String>(16);
     // Spawn a detached task that receives peer IDs from the accept loop
@@ -193,6 +197,8 @@ pub fn App() -> impl IntoElement {
                             connect_input,
                             connected_peers,
                             fetch_input,
+                            member_input,
+                            power_level,
                             error_msg,
                             keyhive,
                         )
@@ -264,6 +270,8 @@ fn dashboard_view(
     connect_input: Signal<String>,
     connected_peers: Signal<Vec<String>>,
     fetch_input: Signal<String>,
+    member_input: Signal<String>,
+    power_level: Signal<String>,
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
 ) -> View {
@@ -824,7 +832,16 @@ fn dashboard_view(
                         }
                     }
 
-                    typed_editor_view(typed_view, doc_anchors, idx, open_doc)
+                    typed_editor_view(
+                        typed_view,
+                        doc_anchors,
+                        idx,
+                        open_doc,
+                        keyhive,
+                        member_input,
+                        power_level,
+                        error_msg,
+                    )
                 } else {
                     view().child(text("Document not found"))
                 }
@@ -844,6 +861,10 @@ fn typed_editor_view(
     doc_anchors: Signal<Vec<String>>,
     idx: usize,
     open_doc: Signal<Option<usize>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    member_input: Signal<String>,
+    power_level: Signal<String>,
+    error_msg: Signal<Option<String>>,
 ) -> View {
     let data = doc_view.data();
     let title_view = doc_view.clone();
@@ -907,6 +928,121 @@ fn typed_editor_view(
                         })
                         .placeholder("Document body..."),
                 ),
+        )
+        // Permissions section
+        .child(
+            view()
+                .gap_2()
+                .child(
+                    text("Permissions")
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    nsh_core::element::input()
+                        .value(move || member_input.get())
+                        .on_change(move |v: &str| member_input.set(v.to_owned()))
+                        .placeholder("Member identity hex..."),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(action_button(
+                            "Read",
+                            move || {
+                                if power_level.get() == "read" {
+                                    theme().primary
+                                } else {
+                                    theme().muted
+                                }
+                            },
+                            move || {
+                                if power_level.get() == "read" {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            },
+                            move || power_level.set("read".to_string()),
+                        ))
+                        .child(action_button(
+                            "Edit",
+                            move || {
+                                if power_level.get() == "edit" {
+                                    theme().primary
+                                } else {
+                                    theme().muted
+                                }
+                            },
+                            move || {
+                                if power_level.get() == "edit" {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            },
+                            move || power_level.set("edit".to_string()),
+                        ))
+                        .child(action_button(
+                            "Admin",
+                            move || {
+                                if power_level.get() == "admin" {
+                                    theme().primary
+                                } else {
+                                    theme().muted
+                                }
+                            },
+                            move || {
+                                if power_level.get() == "admin" {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            },
+                            move || power_level.set("admin".to_string()),
+                        )),
+                )
+                .child({
+                    let keyhive = keyhive;
+                    let member_input = member_input;
+                    let power_level = power_level;
+                    let doc_anchors = doc_anchors;
+                    let error_msg = error_msg;
+                    action_button(
+                        "Grant Access",
+                        move || theme().primary,
+                        move || theme().primary_foreground,
+                        move || {
+                            let member = member_input.get_untracked();
+                            if member.is_empty() {
+                                return;
+                            }
+                            let power = match power_level.get_untracked().as_str() {
+                                "admin" => keyline::power::Power::Admin,
+                                "edit" => keyline::power::Power::Edit,
+                                _ => keyline::power::Power::Read,
+                            };
+                            let anchor_str =
+                                doc_anchors.get().get(idx).cloned().unwrap_or_default();
+                            let doc_hex = onomancy::parse_anchor(&anchor_str)
+                                .ok()
+                                .map(|a| hex::encode(a.verifying_key().to_bytes()))
+                                .unwrap_or_default();
+                            let kh = keyhive.with(|k| k.clone());
+                            if let Some(kh) = kh {
+                                spawn_detached(async move {
+                                    match kh.add_member(&member, &doc_hex, power).await {
+                                        Ok(()) => {
+                                            member_input.set(String::new());
+                                        }
+                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                    }
+                                });
+                            }
+                        },
+                    )
+                }),
         )
 }
 
