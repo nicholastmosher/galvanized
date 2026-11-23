@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{element::input, prelude::*};
 
 use crate::{
     DocData,
@@ -12,6 +12,16 @@ use crate::{
     sync::{ConnectionCard, SyncHandle},
 };
 
+/// Adds a red border to any [`Styled`] view
+pub trait DebugExt {
+    fn debug(self) -> Self;
+}
+impl<T: Styled> DebugExt for T {
+    fn debug(self) -> Self {
+        self.border_1().border_color(rgb(0xff0000))
+    }
+}
+
 /// A press target styled as a button: background color + label.
 pub fn action_button(
     label: impl IntoReactive<SharedString> + 'static,
@@ -19,14 +29,28 @@ pub fn action_button(
     fg: impl Fn() -> AdaptiveColor + 'static,
     on_press: impl Fn() + 'static,
 ) -> View {
+    let bg = bg();
     view()
         .px_4()
         .py_2()
         .rounded(px(8.0))
         .bg(bg)
+        .hover(move |s| s.bg(bg.opacity(0.8)))
+        .active(move |s| s.bg(bg.opacity(0.6)))
         .child(text(label).text_color(fg))
         .on_press(on_press)
         .role(AccessibilityRole::Button)
+}
+
+fn input_field(value: Signal<String>) -> Input {
+    input()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(move || theme().border)
+        .focus(move |s| s.border_color(theme().border.map(|color| color.lighten(0.6))))
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
 }
 
 /// A titled section with content.
@@ -348,12 +372,7 @@ fn add_contact_view(
 ) -> View {
     view()
         .gap_2()
-        .child(
-            nsh_core::element::input()
-                .value(move || card_input.get())
-                .on_change(move |v: &str| card_input.set(v.to_owned()))
-                .placeholder("Paste a contact card hex..."),
-        )
+        .child(input_field(card_input).placeholder("Paste a contact card hex..."))
         .child(action_button(
             "Add Contact",
             move || theme().secondary,
@@ -516,10 +535,7 @@ fn documents_view(
         ))
         // Fetch document from a remote peer
         .child(
-            nsh_core::element::input()
-                .value(move || fetch_input.get())
-                .on_change(move |v: &str| fetch_input.set(v.to_owned()))
-                .placeholder("Paste a doc anchor to fetch (automerge:...)..."),
+            input_field(fetch_input).placeholder("Paste a doc anchor to fetch (automerge:...)..."),
         )
         .child(action_button(
             "Fetch Document",
@@ -585,18 +601,8 @@ fn petnames_view(
                 .text_size(px(14.0))
                 .text_color(move || theme().muted_foreground),
         )
-        .child(
-            nsh_core::element::input()
-                .value(move || petname_input.get())
-                .on_change(move |v: &str| petname_input.set(v.to_owned()))
-                .placeholder("Petname (e.g. alice, team/blog)..."),
-        )
-        .child(
-            nsh_core::element::input()
-                .value(move || anchor_input.get())
-                .on_change(move |v: &str| anchor_input.set(v.to_owned()))
-                .placeholder("Doc anchor (automerge:...)..."),
-        )
+        .child(input_field(petname_input).placeholder("Petname (e.g. alice, team/blog)..."))
+        .child(input_field(anchor_input).placeholder("Doc anchor (automerge:...)..."))
         .child(action_button(
             "Assign Petname",
             move || theme().primary,
@@ -717,10 +723,7 @@ fn connections_view(
         ))
         // Connect to a peer
         .child(
-            nsh_core::element::input()
-                .value(move || connect_input.get())
-                .on_change(move |v: &str| connect_input.set(v.to_owned()))
-                .placeholder("Paste a connection card..."),
+            input_field(connect_input).placeholder("Paste a connection card..."),
         )
         .child(action_button(
             "Connect",
@@ -865,7 +868,7 @@ fn typed_editor_view(
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
-                    nsh_core::element::input()
+                    input()
                         .value(move || data.get().title)
                         .on_change(move |v: &str| {
                             title_view.update(|d| d.title = v.to_owned());
@@ -883,7 +886,7 @@ fn typed_editor_view(
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
-                    nsh_core::element::input()
+                    input()
                         .value(move || data.get().body)
                         .on_change(move |v: &str| {
                             body_view.update(|d| d.body = v.to_owned());
@@ -901,7 +904,7 @@ fn typed_editor_view(
                         .text_color(move || theme().muted_foreground),
                 )
                 .child(
-                    nsh_core::element::input()
+                    input()
                         .value(move || member_input.get())
                         .on_change(move |v: &str| member_input.set(v.to_owned()))
                         .placeholder("Member identity hex..."),
