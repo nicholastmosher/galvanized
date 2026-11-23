@@ -122,11 +122,12 @@ pub fn App() -> impl IntoElement {
                                     error_msg.set(None);
                                     spawn_detached(async move {
                                         match KeyhiveHandle::create().await {
-                                            Ok(handle) => {
+                                            Ok((handle, signer_bytes)) => {
                                                 identity.set(handle.identity_hex());
-                                                keyhive.with(|kh| *kh = Some(handle));
-                                                // Create the p2p sync handle in the background.
-                                                match SyncHandle::create(tx).await {
+                                                keyhive.with(|kh| *kh = Some(handle.clone()));
+                                                // Create the p2p sync handle in the background,
+                                                // sharing the same signing key so SubPeerId == Keyhive identity.
+                                                match SyncHandle::create(tx, signer_bytes, handle.hive()).await {
                                                     Ok((s, heads_rx)) => {
                                                         sync_handle.with(|sh| *sh = Some(s));
                                                         // Spawn the live-sync receiver task:

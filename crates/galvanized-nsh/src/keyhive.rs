@@ -109,21 +109,28 @@ impl KeyhiveHandle {
     ///
     /// Uses in-memory storage (prototype-grade). The identity is a random
     /// Ed25519 keypair; the verifying key is the Keyhive identity.
-    pub async fn create() -> Result<Self, SignError> {
+    pub async fn create() -> Result<(Self, [u8; 32]), SignError> {
+        let signer = MemorySigner::generate(&mut OsRng);
+        let signer_bytes = signer.0.to_bytes();
         let hive = Keyhive::generate(
-            MemorySigner::generate(&mut OsRng),
+            signer,
             MemoryCiphertextStore::new(),
             NoListener,
             MemoryKeyline::new(),
             OsRng,
         )
         .await?;
-        Ok(Self { hive })
+        Ok((Self { hive }, signer_bytes))
     }
 
     /// The active identity's [`IndividualId`].
     pub fn id(&self) -> IndividualId {
         self.hive.id()
+    }
+
+    /// The underlying Keyhive instance (for the sync policy).
+    pub fn hive(&self) -> crate::keyhive::Hive {
+        self.hive.clone()
     }
 
     /// The identity as a hex string (32-byte verifying key → 64 hex chars).
@@ -226,7 +233,7 @@ mod tests {
         // async-lock primitives that need a runtime.
         let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
         runtime.block_on(async {
-            let handle = KeyhiveHandle::create().await.expect("create keyhive");
+            let (handle, _) = KeyhiveHandle::create().await.expect("create keyhive");
             let id = handle.identity_hex();
             assert_eq!(id.len(), 64, "identity hex is 64 chars (32 bytes)");
             // The identity should be non-zero.
@@ -239,14 +246,14 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
         runtime.block_on(async {
             // Alice creates a keyhive and a contact card.
-            let alice = KeyhiveHandle::create().await.expect("alice keyhive");
+            let (alice, _) = KeyhiveHandle::create().await.expect("alice keyhive");
             let alice_card = alice
                 .generate_contact_card()
                 .await
                 .expect("alice contact card");
 
             // Bob creates a keyhive and receives Alice's card.
-            let bob = KeyhiveHandle::create().await.expect("bob keyhive");
+            let (bob, _) = KeyhiveHandle::create().await.expect("bob keyhive");
             let alice_id_on_bob = bob
                 .receive_contact_card(&alice_card)
                 .await
@@ -261,7 +268,7 @@ mod tests {
     fn create_document_returns_doc_id() {
         let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
         runtime.block_on(async {
-            let handle = KeyhiveHandle::create().await.expect("create keyhive");
+            let (handle, _) = KeyhiveHandle::create().await.expect("create keyhive");
             let doc_id = handle.create_document().await.expect("create document");
             assert_eq!(doc_id.len(), 64, "doc id hex is 64 chars (32 bytes)");
         });

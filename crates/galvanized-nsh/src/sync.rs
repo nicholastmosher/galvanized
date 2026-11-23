@@ -42,7 +42,7 @@ use subduction_core::{
     handshake::{self, audience::Audience},
     nonce_cache::NonceCache,
     peer::id::PeerId,
-    policy::open::OpenPolicy,
+    policy::{connection::ConnectionPolicy, storage::StoragePolicy},
     remote_heads::{RemoteHeads, RemoteHeadsObserver},
     spawn::Spawn,
     storage::memory::MemoryStorage,
@@ -51,8 +51,12 @@ use subduction_core::{
     timestamp::TimestampSeconds,
     transport::message::MessageTransport,
 };
-use subduction_crypto::signer::memory::MemorySigner;
+use subduction_crypto::{signer::memory::MemorySigner, verified_author::VerifiedAuthor};
 use subduction_iroh::{client, handshake::IrohHandshake, tasks, transport::IrohTransport};
+
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 
 // ============================================================================
 // Runtime glue (tokio-based, same as plugin-subduction)
@@ -117,13 +121,126 @@ impl RemoteHeadsObserver for NshRemoteHeadsObserver {
 }
 
 // ============================================================================
+// KeyhivePolicy: gates fetch/put via Keyhive access_for_doc
+// ============================================================================
+
+/// A [`StoragePolicy`] that checks Keyhive access control on every
+/// fetch/put. Since the same signing key is used for both Keyhive and
+/// Subduction, `SubPeerId.as_bytes()` maps directly to a Keyhive
+/// [`Identifier`], and `SedimentreeId.as_bytes()` maps directly to a
+/// [`DocumentId`].
+///
+/// - `authorize_fetch`: requires at least `Power::Relay` (any access)
+/// - `authorize_put`: requires at least `Power::Edit`
+/// - `filter_authorized_fetch`: returns only IDs the peer has access to
+#[derive(Clone)]
+struct KeyhivePolicy {
+    hive: crate::keyhive::Hive,
+}
+
+impl std::fmt::Debug for KeyhivePolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyhivePolicy").finish_non_exhaustive()
+    }
+}
+
+/// Access denied by the Keyhive policy.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("access denied by Keyhive policy")]
+struct AccessDenied;
+
+impl KeyhivePolicy {
+    fn new(hive: crate::keyhive::Hive) -> Self {
+        Self { hive }
+    }
+}
+
+#[future_form(Sendable)]
+impl<Async: FutureForm> ConnectionPolicy<Async> for KeyhivePolicy {
+    type ConnectionDisallowed = core::convert::Infallible;
+    fn authorize_connect(
+        &self,
+        _peer: PeerId,
+    ) -> Async::Future<'_, Result<(), Self::ConnectionDisallowed>> {
+        Async::from_future(async { Ok(()) })
+    }
+}
+
+#[future_form(Sendable)]
+impl<Async: FutureForm> StoragePolicy<Async> for KeyhivePolicy {
+    type FetchDisallowed = AccessDenied;
+    type PutDisallowed = AccessDenied;
+
+    fn authorize_fetch(
+        &self,
+        peer: PeerId,
+        id: SedimentreeId,
+    ) -> Async::Future<'_, Result<(), AccessDenied>> {
+        Async::from_future(async move {
+            let member = Identifier::from_bytes(*peer.as_bytes()).map_err(|_| AccessDenied)?;
+            let doc =
+                DocumentId::from(Identifier::from_bytes(*id.as_bytes()).map_err(|_| AccessDenied)?);
+            match self.hive.access_for_doc(member, doc).await {
+                Ok(Some(Power::Relay | Power::Read | Power::Edit | Power::Admin)) => Ok(()),
+                Ok(None) => Err(AccessDenied),
+                Err(_) => Err(AccessDenied),
+            }
+        })
+    }
+
+    fn authorize_put(
+        &self,
+        peer: PeerId,
+        _author: VerifiedAuthor,
+        id: SedimentreeId,
+    ) -> Async::Future<'_, Result<(), AccessDenied>> {
+        Async::from_future(async move {
+            let member = Identifier::from_bytes(*peer.as_bytes()).map_err(|_| AccessDenied)?;
+            let doc =
+                DocumentId::from(Identifier::from_bytes(*id.as_bytes()).map_err(|_| AccessDenied)?);
+            match self.hive.access_for_doc(member, doc).await {
+                Ok(Some(Power::Edit | Power::Admin)) => Ok(()),
+                Ok(None) | Ok(Some(Power::Read | Power::Relay)) => Err(AccessDenied),
+                Err(_) => Err(AccessDenied),
+            }
+        })
+    }
+
+    fn filter_authorized_fetch(
+        &self,
+        peer: PeerId,
+        ids: Vec<SedimentreeId>,
+    ) -> Async::Future<'_, Vec<SedimentreeId>> {
+        Async::from_future(async move {
+            let Ok(member) = Identifier::from_bytes(*peer.as_bytes()) else {
+                return Vec::new();
+            };
+            let mut authorized = Vec::new();
+            for id in ids {
+                let Ok(id_id) = Identifier::from_bytes(*id.as_bytes()) else {
+                    continue;
+                };
+                let doc = DocumentId::from(id_id);
+                if let Ok(Some(Power::Relay | Power::Read | Power::Edit | Power::Admin)) =
+                    self.hive.access_for_doc(member, doc).await
+                {
+                    authorized.push(id);
+                }
+            }
+            authorized
+        })
+    }
+}
+
+// ============================================================================
 // Engine type + builder
 // ============================================================================
 
 /// The concrete Subduction engine instance.
 ///
-/// Uses [`OpenPolicy`] (allows all fetch/put) so documents sync between
-/// connected peers. A Keyhive-backed policy replaces this in Phase 7.
+/// Uses [`KeyhivePolicy`] which gates fetch/put via Keyhive
+/// `access_for_doc`. Since the same signing key is used for both Keyhive
+/// and Subduction, the mapping is direct.
 pub type NshSubduction = Subduction<
     'static,
     Sendable,
@@ -133,24 +250,28 @@ pub type NshSubduction = Subduction<
         Sendable,
         MemoryStorage,
         MessageTransport<IrohTransport>,
-        OpenPolicy,
+        KeyhivePolicy,
         CountLeadingZeroBytes,
         NshSpawn,
         256,
         NshRemoteHeadsObserver,
     >,
-    OpenPolicy,
+    KeyhivePolicy,
     MemorySigner,
     NshTimeout,
     NshSpawn,
     CountLeadingZeroBytes,
 >;
 
-/// Build the Subduction engine with `OpenPolicy`.
-fn build_engine(signer: MemorySigner, observer: NshRemoteHeadsObserver) -> Arc<NshSubduction> {
+/// Build the Subduction engine with `KeyhivePolicy`.
+fn build_engine(
+    signer: MemorySigner,
+    observer: NshRemoteHeadsObserver,
+    hive: crate::keyhive::Hive,
+) -> Arc<NshSubduction> {
     let (subduction, _handler, listener, manager) = SubductionBuilder::new()
         .signer(signer.clone())
-        .storage(MemoryStorage::default(), Arc::new(OpenPolicy))
+        .storage(MemoryStorage::default(), Arc::new(KeyhivePolicy::new(hive)))
         .spawner(NshSpawn)
         .timer(NshTimeout)
         .heads_observer(observer)
@@ -331,6 +452,8 @@ impl SyncHandle {
     /// enter one).
     pub async fn create(
         on_connected: tokio::sync::mpsc::Sender<String>,
+        signer_bytes: [u8; 32],
+        hive: crate::keyhive::Hive,
     ) -> Result<(
         Self,
         tokio::sync::mpsc::Receiver<(SedimentreeId, RemoteHeads)>,
@@ -341,11 +464,11 @@ impl SyncHandle {
         // Wait for at least one relay to be connected.
         endpoint.online().await;
         tracing::info!("sync: endpoint is online (relay connected)");
-        let signer = MemorySigner::generate();
+        let signer = MemorySigner::from_bytes(&signer_bytes);
         // Channel for remote heads notifications (SyncHandler → NSH).
         let (heads_tx, heads_rx) = tokio::sync::mpsc::channel::<(SedimentreeId, RemoteHeads)>(32);
         let observer = NshRemoteHeadsObserver { tx: heads_tx };
-        let subduction = build_engine(signer.clone(), observer);
+        let subduction = build_engine(signer.clone(), observer, hive);
         let peer_id = PeerId::from(signer.verifying_key());
 
         // Set the ALPN so the endpoint accepts subduction connections.
