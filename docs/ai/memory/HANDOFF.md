@@ -46,20 +46,37 @@ message is misleading. Nick's flow is correct; not misuse.
   ticket 004 file gets the write-up appended; check before relying)
 
 **Handing to next session:**
-- Decision for Nick: port `subduction_keyhive` (KeyhiveProtocol + handler +
-  MemoryKeyhiveStorage + iroh KeyhiveConnection adapter) into `galvanized-nsh`,
-  record `AddMemberUpdate`s as keyhive events, and keep the policy keyed on the
-  (now-synced) local hive. Ticket 004 candidate.
+- UPSTREAM MOVED under us (pulled 2026-11-28 15:35): subduction c5bde74→9715a47
+  (~25 commits). `subduction_keyhive` is now (1) Keyline-ported (`a89482f`);
+  (2) generic over the `KeyhiveAccess` trait (`access.rs:51-138`) with a ready
+  `Keyhive` impl in `native.rs` (`19cddd1`) — plugging in our `Hive` is near-
+  mechanical, and `add_member` grants automatically become gossiped events
+  (the no more discarded-`AddMemberUpdate` problem is moot in this design);
+  (3) policy changed: fetch ≥ Relay `policy.rs:72`, put checks the **REQUESTOR**
+  ≥ Relay, not author ≥ Edit (`389da7f`, `policy.rs:74-78`) — galvanized's
+  `KeyhivePolicy::authorize_put` requires Edit|Admin per-requestor and would
+  wrongly refuse relayed commits + CGKA ops; must adopt upstream semantics;
+  (4) `DocumentNotFound` variant deleted — pure power query now;
+  (5) NEW e2e tests `subduction_keyhive/tests/e2e.rs` + `test_utils/node.rs`
+  + `subduction_cli/tests/keyhive_e2e.rs` codify the exact two-peer
+  grant→fetch reference flow. Keyhive side: `add_member_to_each` (batched
+  grants, `ad48bc7`), `has_agent`/`has_key_for` (`4da8186`, `85e3b28`).
+- Version deltas: galvanized pins crates.io subduction_core 0.21 / iroh 0.13 /
+  sedimentree_core 0.17; pulled repo is 0.22 / 0.14 / 0.18 + subduction_keyhive
+  0.14 (targets keyhive_core 0.12.3 = same code as galvanized's path deps).
+  Tagged `v0.23.0-nightly.2026-11-28` (nightlies, not releases) — use path deps
+  like keyhive already is, if crates.io lags.
 - Diagnostic to confirm live: run the fetching peer with `RUST_LOG=debug` and
   look for `policy rejected outgoing sync` (B side) vs `policy rejected fetch
   request` / `peer reports we are unauthorized` (A side). RELAYED from source
   reading; not yet EXECUTED.
 
 **Verified:**
-- EXECUTED: `git log` in galvanized; greps + reads of
-  `subduction_core/src/subduction.rs` (outgoing gate), `handler/sync.rs`
-  (serving gate), `subduction_keyhive/src/policy.rs` + `protocol.rs`,
-  `subduction_cli` wiring.
+- EXECUTED: reflog/git-log diffs for the pulls (subduction c5bde74→9715a47,
+  keyhive 2f0f618→4fab17b); reads of post-pull `subduction_keyhive/src/policy.rs`
+  (FETCH/PUT_POWER, requestor put, no DocumentNotFound), `access.rs`, `native.rs`,
+  `tests/e2e.rs`, version tables; confirmed the `subduction_core` outgoing gate
+  still exists (`subduction.rs:2380`).
 - RELAYED (subagent-verified, spot-checked): Keyhive `access_for_doc` =
   pure local keyline-graph query (returns `Some(grant)` immediately after a
   successful local `add_member`, no content/CGKA dependency);

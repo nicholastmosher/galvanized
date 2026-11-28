@@ -39,6 +39,11 @@ to adopt, then asks Nick.
 | 002 | Onomancy name system investigation | DRAFT (blocked: Nick) | 001 (soft — naming sits on Keyhive) |
 | 003 | Iroh `ProtocolHandler` for Subduction: implementation investigation | REFINED (all 8 decisions ruled; probes next) | 001 |
 | 004 | Live-document sync over Subduction: signal-driven reconcile/hydrate | IN_PROGRESS | 003 |
+| 005 | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | DRAFT (awaiting Nick on Q1–Q5) | 003; unblocks 004 |
+
+> Note: `004-domain-modeling.md` (UX & domain-model brainstorm, DRAFT) exists
+> in this folder but is not listed here; numbering currently has two `004`s.
+> Ticket 005 takes the next free number.
 
 ## Relationship to other arcs
 

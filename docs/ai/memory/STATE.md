@@ -71,14 +71,15 @@ now holds the implementation investigation:
   `GalvanizedPolicy` (permissive connect, deny-all fetch/put),
   `MemorySigner` placeholder, `GalvanizedSpawn`/`GalvanizedTimeout`
   over the tokio runtime. Full `cargo build --workspace` green.
-  PENDING: wire `sync::init` into `gzed::init` (needs the
-  `plugin-p2p` endpoint, which is per-Profile today), and a
-  two-endpoint smoke test. The handler is not yet registered
-  on a live `P2p`.
-
-**No code changed yet.** Read ticket 003's "Decisions for Nick" and run its
-probes before writing the handler. The Willow data-model migration is an open
-follow-on (ticket 001), not blocked on the handler.
+- **004** (live-document sync) — IN_PROGRESS; blocked until 005 opens
+  the fetch/put gates.
+- **005** (`suk-keyhive-event-sync`) — DRAFT (2026-11-28): ports
+  `subduction_keyhive` (SUK event gossip) into `galvanized-nsh` so
+  grants travel between hives; written from the 2026-11-28 pull
+  (subduction `9715a47`, keyhive `4fab17b`); awaiting Nick on Q1–Q5
+  (dependency sourcing, adopting upstream policy incl. put = requestor ≥
+  Relay, `ChangeId` content ref, storage, sync timing). Diagnosis for
+  the "grant then fetch fails" flow is in the ticket + HANDOFF.
 
 ## Don't (without checking with Nick)
 
