@@ -382,6 +382,9 @@ name = "arrayvec"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c02d123df017efcdfbd739ef81735b36c5ba83ec3c59c80a9d7ecc718f92e50"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "as-raw-xcb-connection"
@@ -876,7 +879,7 @@ checksum = "55248b47b0caf0546f7988906588779981c43bb1bc9d0c44087278f80cdb44ba"
 
 [[package]]
 name = "beekem"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -1021,6 +1024,7 @@ dependencies = [
  "cfg-if",
  "constant_time_eq 0.4.2",
  "cpufeatures 0.3.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -5936,7 +5940,7 @@ dependencies = [
 
 [[package]]
 name = "keyhive_content"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
@@ -5952,7 +5956,7 @@ dependencies = [
 
 [[package]]
 name = "keyhive_core"
-version = "0.11.0"
+version = "0.12.3"
 dependencies = [
  "async-lock",
  "beekem",
@@ -5979,9 +5983,10 @@ dependencies = [
 
 [[package]]
 name = "keyhive_crypto"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "blake3",
+ "chacha20 0.9.1",
  "chacha20poly1305",
  "derive_more 1.0.0",
  "dupe",
@@ -5989,6 +5994,7 @@ dependencies = [
  "future_form",
  "futures",
  "keyhive_codec",
+ "poly1305",
  "rand 0.8.5",
  "signature 2.2.0",
  "subtle",
@@ -6000,7 +6006,7 @@ dependencies = [
 
 [[package]]
 name = "keyline"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bijoux",
  "ed25519-dalek 2.2.0",
@@ -6013,7 +6019,7 @@ dependencies = [
 
 [[package]]
 name = "keyline_memory"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-lock",
  "future_form",
@@ -9012,6 +9018,7 @@ dependencies = [
  "cpufeatures 0.2.17",
  "opaque-debug",
  "universal-hash",
+ "zeroize",
 ]
 
 [[package]]

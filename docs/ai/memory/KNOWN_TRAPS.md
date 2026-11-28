@@ -3,6 +3,29 @@
 Gotchas with evidence. Read before touching the relevant area. Add as you hit
 new ones; edit in place.
 
+## Subduction fetch failures are indistinguishable — denied/absent/no-peers all surface as `Ok(None)`
+
+**Evidence:** `fetch_blobs` maps every refusal to `Ok(None)`: the requester's
+own outgoing `authorize_fetch` gate trips **before anything is sent**
+(`subduction_core/src/subduction.rs:2301-2307`, comment: "A sync request
+discloses the document ID and local inventory... gate every outgoing round");
+the server answers `SyncResult::Unauthorized` with empty heads
+(`subduction_core/src/handler/sync.rs:814-838`); per-peer call errors and
+zero-peer rounds are swallowed in the collecting path
+(`subduction_core/src/subduction.rs:3867-3894`); `LoadError::Unavailable` →
+`Ok(None)` (`:1117`, `stored.rs:262-267`). Receiver-side ingest drops items
+silently when its own `authorize_put` denies (`handler/sync.rs:565-596,
+717-748`, ingest.rs). Debug-level trace lines are the only signal:
+`policy rejected outgoing sync` (sending peer), `policy rejected fetch request`
+(serving peer), `peer reports we are unauthorized for sedimentree`.
+
+**Fix:** never read `fetch_document`'s `Ok(None)` as "peer missing the doc."
+Check the debug logs to learn which gate refused. Structural consequence: a
+fetching peer whose local Keyhive doesn't know a document can NEVER fetch it —
+keyhive state (delegations/CGKA ops) must reach it via the separate
+`subduction_keyhive` (SUK) event protocol, which `galvanized-nsh` had not
+ported as of `a22483a`.
+
 ## Zed `ActiveTheme` panics under gpui-component
 **Evidence:** README 2026-07-29; the Zed `ActiveTheme` trait depends on a Zed
 global that Galvanized no longer installs.
