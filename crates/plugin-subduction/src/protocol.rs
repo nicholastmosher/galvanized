@@ -26,6 +26,7 @@ use iroh::protocol::{AcceptError, ProtocolHandler};
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use subduction_core::{
     authenticated::Authenticated,
+    effects::config::Config,
     handler::sync::SyncHandler,
     handshake::{self, audience::Audience},
     nonce_cache::NonceCache,
@@ -46,28 +47,26 @@ use crate::{policy::GalvanizedPolicy, runtime::GalvanizedSpawn, runtime::Galvani
 /// disconnected peers; tighten when we have a real threat model.
 const HANDSHAKE_MAX_DRIFT: Duration = Duration::from_secs(60);
 
+/// The concrete effects (storage/policy/signer/timer/spawner) Galvanized
+/// builds with.
+type GalvanizedEffects =
+    Config<MemoryStorage, GalvanizedPolicy, MemorySigner, GalvanizedTimeout, GalvanizedSpawn>;
+
+/// The concrete connection type. The transport is byte-oriented; the
+/// message codec is sync frames only for this transport-only crate.
+type GalvanizedConn = MessageTransport<IrohTransport>;
+
 /// The concrete `Subduction` engine instance Galvanized builds.
 ///
-/// Held as `Arc` and shared between the [`SubductionHandler`] (server
+/// Held as `Arc` and shared between the [`SubductionProtocol`] (server
 /// side, registered on `P2p`) and the [`crate::SubductionSync`] entity
 /// (client side, `dial`). Both call `add_connection` on the same engine.
 pub type GalvanizedSubduction = Subduction<
     'static,
     Sendable,
-    MemoryStorage,
-    MessageTransport<IrohTransport>,
-    SyncHandler<
-        Sendable,
-        MemoryStorage,
-        MessageTransport<IrohTransport>,
-        GalvanizedPolicy,
-        CountLeadingZeroBytes,
-        GalvanizedSpawn,
-    >,
-    GalvanizedPolicy,
-    MemorySigner,
-    GalvanizedTimeout,
-    GalvanizedSpawn,
+    GalvanizedEffects,
+    GalvanizedConn,
+    SyncHandler<Sendable, GalvanizedEffects, GalvanizedConn, CountLeadingZeroBytes>,
     CountLeadingZeroBytes,
 >;
 

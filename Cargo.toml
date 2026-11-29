@@ -27,6 +27,7 @@ exclude = [
 aes-gcm-siv = { version = "0.11", features = ["std"] }
 anyhow = "1.0.100"
 argon2 = { version = "0.5.3", features = ["std", "zeroize"] }
+async-lock = "3.4"
 automerge = "0.11"
 autosurgeon = { version = "0.13.0", features = ["uuid"] }
 base64 = "0.22.1"
@@ -117,10 +118,11 @@ plugin-willow = { path = "crates/plugin-willow" }
 strict-cap = { path = "crates/strict-cap" }
 
 # Subduction / Keyhive stack — path deps to local checkouts for the latest API.
-subduction_core = "0.21"
-subduction_crypto = "0.12"
-subduction_iroh = "0.13"
-sedimentree_core = "0.17"
+subduction_core = { path = "../../inkandswitch/subduction/subduction_core" }
+subduction_crypto = { path = "../../inkandswitch/subduction/subduction_crypto" }
+subduction_iroh = { path = "../../inkandswitch/subduction/subduction_iroh" }
+subduction_keyhive = { path = "../../inkandswitch/subduction/subduction_keyhive", features = ["handler"] }
+sedimentree_core = { path = "../../inkandswitch/subduction/sedimentree_core" }
 future_form = "0.3"
 keyhive_core = { path = "../../inkandswitch/keyhive/keyhive_core" }
 keyhive_crypto = { path = "../../inkandswitch/keyhive/keyhive_crypto" }
@@ -145,6 +147,15 @@ iroh = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" 
 iroh-base = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" }
 iroh-relay = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" }
 iroh-dns = { git = "https://github.com/nicholastmosher/iroh", branch = "galvanized" }
+# The keyhive stack: the subduction* crates.io-side requirements resolve to
+# the same local checkouts galvanized's own path deps use, so there is one
+# copy of each type (trait impls must match).
+keyhive_core = { path = "../../inkandswitch/keyhive/keyhive_core" }
+keyhive_crypto = { path = "../../inkandswitch/keyhive/keyhive_crypto" }
+keyhive_content = { path = "../../inkandswitch/keyhive/keyhive_content" }
+keyhive_codec = { path = "../../inkandswitch/keyhive/keyhive_codec" }
+keyline = { path = "../../inkandswitch/keyhive/keyline" }
+keyline_memory = { path = "../../inkandswitch/keyhive/keyline_memory" }
 
 # iroh-automerge = { path = "crates/iroh-automerge" }
 # iroh-automerge = { path = "../../../../n0-computer/iroh-examples/iroh-automerge" }

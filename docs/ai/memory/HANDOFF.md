@@ -21,9 +21,20 @@ keyhive.rs, ui/mod.rs, lib.rs, onomancy.rs) and a thorough read of the
 - `git status --short`: clean
 
 **In flight:**
-- Ticket 004 (live-document sync) blocked on the finding below
-  `[blocked: Nick]` — decision needed on porting the `subduction_keyhive`
-  (SUK) protocol into `galvanized-nsh`.
+- **Ruled + implemented (compile level)**: ticket 005 Q1–Q5 ruled 2026-11-28
+  (verbatim in `DECISIONS.md`); P0+P1 code items landed the same day:
+  `galvanized/Cargo.toml` (path deps + `[patch.crates-io]` six keyhive
+  crates), `galvanized-nsh/src/{sync,keyhive}.rs` rewrite (wire enum,
+  composite handler, upstream policy, ChangeId, periodic SUK sync, fetch
+  retry), `plugin-subduction/src/protocol.rs` re-pin. PENDING: two-peer
+  runtime smoke (ticket item 7) + grant-event completeness (item 8).
+
+**Verified (2026-11-28, implementation):**
+- EXECUTED: `cargo check --workspace` — green. `cargo test -p
+  galvanized-nsh -p plugin-subduction` — 13 passed, 0 failed. `cargo fmt`
+  on both crates.
+- NOT RUN: the app itself; the two-peer grant→fetch smoke. No claim about
+  runtime behavior yet — static port only.
 
 **The finding (see KNOWN_TRAPS + ticket analysis):**
 Grant lands correctly in A's local Keyhive (keyline delegation, B=Admin), but

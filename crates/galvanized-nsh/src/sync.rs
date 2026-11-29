@@ -1,13 +1,25 @@
-//! Peer-to-peer sync over Iroh + Subduction.
+//! Peer-to-peer sync over Iroh + Subduction, with Keyhive access control.
 //!
 //! This is the NSH-native port of `plugin-subduction`, without GPUI
-//! dependencies. It creates an Iroh `Endpoint`, builds a Subduction
-//! engine with a deny-all policy (transport works, data gating pending
-//! a Keyhive-backed policy), and exposes:
+//! dependencies. It creates an Iroh `Endpoint` and builds a Subduction
+//! engine whose storage policy is `subduction_keyhive`'s `HivePolicy`
+//! (permissive connect; fetch ≥ `Relay`; put = requestor ≥ `Relay`).
+//! The same connection multiplexes two message arms via [`NshWireMessage`]:
 //!
-//! - [`SyncHandle`] — the sync state (endpoint + engine + signer)
+//! - `Sync` — the sedimentree sync protocol (content).
+//! - `Keyhive` — the SUK keyhive-event protocol (delegations, revocations,
+//!   CGKA ops, contact cards). Grants only take effect once the signed
+//!   certificates reach the other side's hive over this arm.
+//!
+//! The SUK side runs [`KeyhiveProtocol`] over the local [`Hive`] through
+//! upstream's `KeyhiveAccess` impl, with `MemoryKeyhiveStorage` behind the
+//! same replace-later seam as `MemorySigner`/`MemoryStorage`.
+//!
+//! Exposed:
+//!
+//! - [`SyncHandle`] — the sync state (endpoint + engine + signer).
 //! - [`ConnectionCard`] — a shareable card combining an Iroh endpoint
-//!   address with a Keyhive contact card
+//!   address with a Keyhive contact card.
 //!
 //! The accept loop (incoming connections) runs in a detached NSH task.
 //! Dialing is async and called from `spawn_detached`.
@@ -18,7 +30,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use automerge::Automerge;
 use data_encoding::BASE32_NOPAD;
-use future_form::{FutureForm, Sendable, future_form};
+use future_form::{FutureForm, Sendable};
 use futures::{
     FutureExt,
     future::{AbortHandle, Abortable, BoxFuture},
@@ -27,6 +39,11 @@ use iroh::{
     Endpoint, EndpointAddr, Watcher,
     endpoint::{Incoming, presets::N0},
     protocol::{AcceptError, ProtocolHandler},
+};
+use sedimentree_core::codec::{
+    decode::Decode,
+    encode::Encode,
+    error::{DecodeError, InvalidSchema},
 };
 use sedimentree_core::depth::CountLeadingZeroBytes;
 use sedimentree_core::{
@@ -38,25 +55,31 @@ use sedimentree_core::{
 use serde::{Deserialize, Serialize};
 use subduction_core::{
     authenticated::Authenticated,
-    handler::sync::SyncHandler,
+    connection::message::{
+        MESSAGE_SCHEMA, SyncMessage, TryAsBatchSyncResponse, TryAsSubscribeRequest,
+    },
+    effects::config::Config,
+    handler::{Handler, sync::SyncHandler},
     handshake::{self, audience::Audience},
     nonce_cache::NonceCache,
     peer::id::PeerId,
-    policy::{connection::ConnectionPolicy, storage::StoragePolicy},
-    remote_heads::{RemoteHeads, RemoteHeadsObserver},
+    remote_heads::{RemoteHeads, RemoteHeadsNotifier, RemoteHeadsObserver},
     spawn::Spawn,
     storage::memory::MemoryStorage,
-    subduction::{Subduction, builder::SubductionBuilder},
+    subduction::{Subduction, builder::SubductionBuilder, error::ListenError},
     timeout::{TimedOut, call::CallTimeout},
     timestamp::TimestampSeconds,
     transport::message::MessageTransport,
 };
-use subduction_crypto::{signer::memory::MemorySigner, verified_author::VerifiedAuthor};
+use subduction_crypto::signer::memory::MemorySigner;
 use subduction_iroh::{client, handshake::IrohHandshake, tasks, transport::IrohTransport};
+use subduction_keyhive::{
+    KeyhiveMessage, KeyhivePeerId, MemoryKeyhiveStorage,
+    handler::{KeyhiveHandler, PeerConnections},
+    wire::KEYHIVE_SCHEMA,
+};
 
-use keyhive_core::principal::document::id::DocumentId;
-use keyhive_crypto::identifier::Identifier;
-use keyline::power::Power;
+use crate::keyhive::{Hive, HivePolicy};
 
 // ============================================================================
 // Runtime glue (tokio-based, same as plugin-subduction)
@@ -121,165 +144,253 @@ impl RemoteHeadsObserver for NshRemoteHeadsObserver {
 }
 
 // ============================================================================
-// KeyhivePolicy: gates fetch/put via Keyhive access_for_doc
+// Wire enum: Subduction sync + SUK keyhive frames on one connection
 // ============================================================================
 
-/// A [`StoragePolicy`] that checks Keyhive access control on every
-/// fetch/put. Since the same signing key is used for both Keyhive and
-/// Subduction, `SubPeerId.as_bytes()` maps directly to a Keyhive
-/// [`Identifier`], and `SedimentreeId.as_bytes()` maps directly to a
-/// [`DocumentId`].
-///
-/// - `authorize_fetch`: requires at least `Power::Relay` (any access)
-/// - `authorize_put`: requires at least `Power::Edit`
-/// - `filter_authorized_fetch`: returns only IDs the peer has access to
-#[derive(Clone)]
-struct KeyhivePolicy {
-    hive: crate::keyhive::Hive,
+/// Composed wire message for NSH: subduction sync frames and SUK keyhive
+/// frames multiplexed over one physical connection. Decode dispatches on
+/// the 4-byte schema header baked into each frame's own encoding
+/// (`SUM\x00` from [`MESSAGE_SCHEMA`], `SUK\x01` from [`KEYHIVE_SCHEMA`]),
+/// mirroring `subduction_cli::wire::CliWireMessage`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NshWireMessage {
+    /// A sync-protocol message (`SUM\x00`).
+    Sync(Box<SyncMessage>),
+    /// A keyhive-protocol message (`SUK\x01`).
+    Keyhive(KeyhiveMessage),
 }
 
-impl std::fmt::Debug for KeyhivePolicy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KeyhivePolicy").finish_non_exhaustive()
+impl From<SyncMessage> for NshWireMessage {
+    fn from(msg: SyncMessage) -> Self {
+        Self::Sync(Box::new(msg))
     }
 }
 
-/// Access denied by the Keyhive policy.
-#[derive(Debug, Clone, Copy, thiserror::Error)]
-#[error("access denied by Keyhive policy")]
-struct AccessDenied;
-
-impl KeyhivePolicy {
-    fn new(hive: crate::keyhive::Hive) -> Self {
-        Self { hive }
+impl From<KeyhiveMessage> for NshWireMessage {
+    fn from(msg: KeyhiveMessage) -> Self {
+        Self::Keyhive(msg)
     }
 }
 
-#[future_form(Sendable)]
-impl<Async: FutureForm> ConnectionPolicy<Async> for KeyhivePolicy {
-    type ConnectionDisallowed = core::convert::Infallible;
-    fn authorize_connect(
-        &self,
-        _peer: PeerId,
-    ) -> Async::Future<'_, Result<(), Self::ConnectionDisallowed>> {
-        Async::from_future(async { Ok(()) })
+impl Encode for NshWireMessage {
+    fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Sync(msg) => msg.encode(),
+            Self::Keyhive(msg) => msg.encode(),
+        }
+    }
+
+    fn encoded_size(&self) -> usize {
+        match self {
+            Self::Sync(msg) => msg.encoded_size(),
+            Self::Keyhive(msg) => msg.encoded_size(),
+        }
     }
 }
 
-#[future_form(Sendable)]
-impl<Async: FutureForm> StoragePolicy<Async> for KeyhivePolicy {
-    type FetchDisallowed = AccessDenied;
-    type PutDisallowed = AccessDenied;
+impl Decode for NshWireMessage {
+    const MIN_SIZE: usize = 8; // schema(4) + total_size(4)
 
-    fn authorize_fetch(
-        &self,
-        peer: PeerId,
-        id: SedimentreeId,
-    ) -> Async::Future<'_, Result<(), AccessDenied>> {
-        Async::from_future(async move {
-            let member = Identifier::from_bytes(*peer.as_bytes()).map_err(|_| AccessDenied)?;
-            let doc =
-                DocumentId::from(Identifier::from_bytes(*id.as_bytes()).map_err(|_| AccessDenied)?);
-            match self.hive.access_for_doc(member, doc).await {
-                Ok(Some(Power::Relay | Power::Read | Power::Edit | Power::Admin)) => Ok(()),
-                Ok(None) => Err(AccessDenied),
-                Err(_) => Err(AccessDenied),
+    fn try_decode(buf: &[u8]) -> Result<Self, DecodeError> {
+        if buf.len() < 4 {
+            return Err(DecodeError::MessageTooShort {
+                type_name: "NshWireMessage schema",
+                need: 4,
+                have: buf.len(),
+            });
+        }
+
+        let schema: [u8; 4] =
+            buf.get(0..4)
+                .and_then(|s| s.try_into().ok())
+                .ok_or(DecodeError::MessageTooShort {
+                    type_name: "NshWireMessage schema",
+                    need: 4,
+                    have: buf.len(),
+                })?;
+
+        match schema {
+            MESSAGE_SCHEMA => SyncMessage::try_decode(buf).map(|m| Self::Sync(Box::new(m))),
+            KEYHIVE_SCHEMA => KeyhiveMessage::try_decode(buf).map(Self::Keyhive),
+            _ => Err(InvalidSchema {
+                expected: MESSAGE_SCHEMA,
+                got: schema,
             }
-        })
+            .into()),
+        }
     }
+}
 
-    fn authorize_put(
+impl TryAsBatchSyncResponse for NshWireMessage {
+    fn try_as_batch_sync_response(
         &self,
-        peer: PeerId,
-        _author: VerifiedAuthor,
-        id: SedimentreeId,
-    ) -> Async::Future<'_, Result<(), AccessDenied>> {
-        Async::from_future(async move {
-            let member = Identifier::from_bytes(*peer.as_bytes()).map_err(|_| AccessDenied)?;
-            let doc =
-                DocumentId::from(Identifier::from_bytes(*id.as_bytes()).map_err(|_| AccessDenied)?);
-            match self.hive.access_for_doc(member, doc).await {
-                Ok(Some(Power::Edit | Power::Admin)) => Ok(()),
-                Ok(None) | Ok(Some(Power::Read | Power::Relay)) => Err(AccessDenied),
-                Err(_) => Err(AccessDenied),
-            }
-        })
+    ) -> Option<&subduction_core::connection::message::BatchSyncResponse> {
+        match self {
+            Self::Sync(sync) => sync.try_as_batch_sync_response(),
+            Self::Keyhive(_) => None,
+        }
     }
+}
 
-    fn filter_authorized_fetch(
-        &self,
-        peer: PeerId,
-        ids: Vec<SedimentreeId>,
-    ) -> Async::Future<'_, Vec<SedimentreeId>> {
-        Async::from_future(async move {
-            let Ok(member) = Identifier::from_bytes(*peer.as_bytes()) else {
-                return Vec::new();
-            };
-            let mut authorized = Vec::new();
-            for id in ids {
-                let Ok(id_id) = Identifier::from_bytes(*id.as_bytes()) else {
-                    continue;
-                };
-                let doc = DocumentId::from(id_id);
-                if let Ok(Some(Power::Relay | Power::Read | Power::Edit | Power::Admin)) =
-                    self.hive.access_for_doc(member, doc).await
-                {
-                    authorized.push(id);
-                }
-            }
-            authorized
-        })
+impl TryAsSubscribeRequest for NshWireMessage {
+    fn try_as_subscribe_request(&self) -> Option<SedimentreeId> {
+        match self {
+            Self::Sync(sync) => sync.try_as_subscribe_request(),
+            Self::Keyhive(_) => None,
+        }
     }
 }
 
 // ============================================================================
-// Engine type + builder
+// Engine types + composite handler
 // ============================================================================
+
+type NshStore = MemoryStorage;
+type NshEffects = Config<NshStore, HivePolicy, MemorySigner, NshTimeout, NshSpawn>;
+type NshConn = MessageTransport<IrohTransport>;
+type NshSyncHandler =
+    SyncHandler<Sendable, NshEffects, NshConn, CountLeadingZeroBytes, NshRemoteHeadsObserver>;
+type NshKeyhiveProtocol = subduction_keyhive::protocol::KeyhiveProtocol<
+    Hive,
+    PeerConnections<NshConn, Sendable>,
+    MemoryKeyhiveStorage,
+    Sendable,
+>;
+type NshKeyhiveHandler = KeyhiveHandler<Sendable, Hive, MemoryKeyhiveStorage, NshConn>;
+
+/// Errors from the composite handler: conversion of the sync arm's
+/// [`ListenError`] (typed to `SyncMessage`) into the wire-typed one;
+/// the keyhive arm's errors are logged and swallowed (non-fatal) like the
+/// CLI does.
+type NshListenError = ListenError<Sendable, NshStore, NshConn, NshWireMessage>;
 
 /// The concrete Subduction engine instance.
 ///
-/// Uses [`KeyhivePolicy`] which gates fetch/put via Keyhive
-/// `access_for_doc`. Since the same signing key is used for both Keyhive
-/// and Subduction, the mapping is direct.
-pub type NshSubduction = Subduction<
-    'static,
-    Sendable,
-    MemoryStorage,
-    MessageTransport<IrohTransport>,
-    SyncHandler<
-        Sendable,
-        MemoryStorage,
-        MessageTransport<IrohTransport>,
-        KeyhivePolicy,
-        CountLeadingZeroBytes,
-        NshSpawn,
-        256,
-        NshRemoteHeadsObserver,
-    >,
-    KeyhivePolicy,
-    MemorySigner,
-    NshTimeout,
-    NshSpawn,
-    CountLeadingZeroBytes,
->;
+/// The handler is [`NshHandler`]; the policy inside [`NshEffects`] is the
+/// upstream Keyhive policy over the local [`Hive`].
+pub type NshSubduction =
+    Subduction<'static, Sendable, NshEffects, NshConn, NshHandler, CountLeadingZeroBytes>;
 
-/// Build the Subduction engine with `KeyhivePolicy`.
+/// Message handler that dispatches subduction sync traffic to the
+/// [`SyncHandler`] and SUK keyhive frames to subduction_keyhive's
+/// [`KeyhiveHandler`], over [`NshWireMessage`].
+struct NshHandler {
+    sync: Arc<NshSyncHandler>,
+    keyhive: NshKeyhiveHandler,
+}
+
+impl std::fmt::Debug for NshHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NshHandler").finish_non_exhaustive()
+    }
+}
+
+/// Convert the sync arm's `SyncMessage`-typed [`ListenError`] into the
+/// wire-typed one (all storage/conn error payloads are message-agnostic).
+fn map_sync_listen_error(
+    err: ListenError<Sendable, NshStore, NshConn, SyncMessage>,
+) -> NshListenError {
+    match err {
+        ListenError::IoError(io_err) => ListenError::IoError(match io_err {
+            subduction_core::subduction::error::IoError::Storage(e) => {
+                subduction_core::subduction::error::IoError::Storage(e)
+            }
+            subduction_core::subduction::error::IoError::StorageInterrupted => {
+                subduction_core::subduction::error::IoError::StorageInterrupted
+            }
+            subduction_core::subduction::error::IoError::Load(error) => {
+                subduction_core::subduction::error::IoError::Load(error)
+            }
+            subduction_core::subduction::error::IoError::ConnSend(e) => {
+                subduction_core::subduction::error::IoError::ConnSend(e)
+            }
+            subduction_core::subduction::error::IoError::ConnRecv(e) => {
+                subduction_core::subduction::error::IoError::ConnRecv(e)
+            }
+            subduction_core::subduction::error::IoError::ConnCall(e) => {
+                subduction_core::subduction::error::IoError::ConnCall(e)
+            }
+            subduction_core::subduction::error::IoError::BlobMismatch(e) => {
+                subduction_core::subduction::error::IoError::BlobMismatch(e)
+            }
+        }),
+        ListenError::TrySendError => ListenError::TrySendError,
+    }
+}
+
+impl Handler<Sendable, NshConn> for NshHandler {
+    type Message = NshWireMessage;
+    type HandlerError = NshListenError;
+
+    fn handle<'a>(
+        &'a self,
+        conn: &'a Authenticated<NshConn, Sendable>,
+        message: NshWireMessage,
+    ) -> <Sendable as FutureForm>::Future<'a, Result<(), Self::HandlerError>> {
+        Box::pin(async move {
+            match message {
+                NshWireMessage::Sync(sync_msg) => {
+                    Handler::<Sendable, NshConn>::handle(self.sync.as_ref(), conn, *sync_msg)
+                        .await
+                        .map_err(map_sync_listen_error)
+                }
+                NshWireMessage::Keyhive(keyhive_msg) => {
+                    if let Err(e) =
+                        Handler::<Sendable, NshConn>::handle(&self.keyhive, conn, keyhive_msg).await
+                    {
+                        tracing::error!(error = %e, "keyhive handler error (non-fatal)");
+                    }
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    fn on_peer_disconnect(&self, peer: PeerId) -> <Sendable as FutureForm>::Future<'_, ()> {
+        Box::pin(async move {
+            Handler::<Sendable, NshConn>::on_peer_disconnect(self.sync.as_ref(), peer).await;
+            Handler::<Sendable, NshConn>::on_peer_disconnect(&self.keyhive, peer).await;
+        })
+    }
+}
+
+impl RemoteHeadsNotifier for NshHandler {
+    fn notify_remote_heads(&self, id: SedimentreeId, peer: PeerId, heads: RemoteHeads) {
+        RemoteHeadsNotifier::notify_remote_heads(self.sync.as_ref(), id, peer, heads);
+    }
+}
+
+/// Build the Subduction engine: upstream Keyhive policy, and a composite
+/// handler wrapping the default [`SyncHandler`] plus the SUK
+/// [`KeyhiveHandler`]. Returns the engine and the keyhive handler (for
+/// peer registration and periodic sync).
 fn build_engine(
     signer: MemorySigner,
+    hive: Hive,
     observer: NshRemoteHeadsObserver,
-    hive: crate::keyhive::Hive,
-) -> Arc<NshSubduction> {
-    let (subduction, _handler, listener, manager) = SubductionBuilder::new()
-        .signer(signer.clone())
-        .storage(MemoryStorage::default(), Arc::new(KeyhivePolicy::new(hive)))
+    protocol: Arc<NshKeyhiveProtocol>,
+) -> Result<(Arc<NshSubduction>, NshKeyhiveHandler)> {
+    let policy = HivePolicy::new(hive);
+
+    let (subduction, listener, manager, keyhive_handler) = SubductionBuilder::new()
+        .signer(signer)
+        .storage(MemoryStorage::default(), Arc::new(policy))
         .spawner(NshSpawn)
         .timer(NshTimeout)
         .heads_observer(observer)
-        .build::<Sendable, MessageTransport<IrohTransport>>();
+        .build_composed::<Sendable, NshConn, _, _>(|sync_handler| {
+            let keyhive_handler =
+                NshKeyhiveHandler::new(Arc::clone(&protocol), sync_handler.connections(), ());
+            let handler = Arc::new(NshHandler {
+                sync: Arc::clone(&sync_handler),
+                keyhive: keyhive_handler.clone(),
+            });
+            (handler, keyhive_handler)
+        });
 
     tokio::spawn(listener);
     tokio::spawn(manager);
-    subduction
+    Ok((subduction, keyhive_handler))
 }
 
 // ============================================================================
@@ -287,6 +398,9 @@ fn build_engine(
 // ============================================================================
 
 const HANDSHAKE_MAX_DRIFT: Duration = Duration::from_secs(60);
+/// Cadence for the periodic SUK sync/cache-refresh task (per Q5-a: mirror
+/// the CLI's 2s cache refresh and drive convergence).
+const KEYHIVE_SYNC_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Iroh `ProtocolHandler` that accepts Subduction connections.
 struct SubductionHandler {
@@ -295,6 +409,7 @@ struct SubductionHandler {
     nonce_cache: Arc<NonceCache>,
     peer_id: PeerId,
     discovery_audience: Option<Audience>,
+    keyhive: NshKeyhiveHandler,
     /// Notifies the UI when an incoming connection is accepted.
     on_connected: tokio::sync::mpsc::Sender<String>,
 }
@@ -311,6 +426,7 @@ impl SubductionHandler {
     fn new(
         subduction: Arc<NshSubduction>,
         signer: MemorySigner,
+        keyhive: NshKeyhiveHandler,
         on_connected: tokio::sync::mpsc::Sender<String>,
     ) -> Self {
         let peer_id = PeerId::from(signer.verifying_key());
@@ -320,8 +436,24 @@ impl SubductionHandler {
             nonce_cache: Arc::new(NonceCache::default()),
             peer_id,
             discovery_audience: Some(Audience::discover(b"galvanized-nsh")),
+            keyhive,
             on_connected,
         }
+    }
+
+    /// Register the (already added) connection's peer with the SUK protocol
+    /// and poke a sync round toward it, so certificates start flowing as
+    /// soon as peer A accepts peer B (or vice versa). Errors are logged,
+    /// never fatal: convergence is retried by the periodic task.
+    fn register_keyhive_peer(&self, peer_id: PeerId) {
+        let keyhive = self.keyhive.clone();
+        tokio::spawn(async move {
+            keyhive.add_peer(peer_id).await;
+            let kh_peer = KeyhivePeerId::from_bytes(*peer_id.as_bytes());
+            if let Err(e) = keyhive.protocol().sync_keyhive(Some(&kh_peer)).await {
+                tracing::warn!(error = %e, "suk: initial sync request failed");
+            }
+        });
     }
 }
 
@@ -373,6 +505,7 @@ impl ProtocolHandler for SubductionHandler {
         })?;
 
         tracing::info!(peer_id = %peer_id, "subduction: incoming connection accepted");
+        self.register_keyhive_peer(peer_id);
         let _ = self.on_connected.try_send(peer_id.to_string());
         Ok(())
     }
@@ -443,10 +576,14 @@ pub struct SyncHandle {
     subduction: Arc<NshSubduction>,
     signer: MemorySigner,
     peer_id: PeerId,
+    /// SUK protocol + handler, for peer registration and manual sync pokes.
+    keyhive_protocol: Arc<NshKeyhiveProtocol>,
+    keyhive: NshKeyhiveHandler,
 }
 
 impl SyncHandle {
-    /// Create a new sync handle: Iroh endpoint + Subduction engine.
+    /// Create a new sync handle: Iroh endpoint + Subduction engine + SUK
+    /// protocol over the Keyhive identity in `hive`.
     ///
     /// Must be called from a tokio runtime context (NSH's `spawn` tasks
     /// enter one).
@@ -468,7 +605,29 @@ impl SyncHandle {
         // Channel for remote heads notifications (SyncHandler → NSH).
         let (heads_tx, heads_rx) = tokio::sync::mpsc::channel::<(SedimentreeId, RemoteHeads)>(32);
         let observer = NshRemoteHeadsObserver { tx: heads_tx };
-        let subduction = build_engine(signer.clone(), observer, hive);
+
+        // The local KeyhivePeerId + contact card (KH frame) for the SUK
+        // protocol. Generated once per handle; regeneration would rotate the
+        // prekey mid-session, so this card is the stable one.
+        let kh_peer_id = KeyhivePeerId::from_bytes(*hive.id().as_bytes());
+        let contact_card = hive
+            .generate_contact_card()
+            .await
+            .map_err(|e| anyhow!("contact card generation failed: {e}"))?
+            .to_bytes();
+        let protocol = Arc::new(NshKeyhiveProtocol::new(
+            Arc::new(async_lock::Mutex::new(hive.clone())),
+            MemoryKeyhiveStorage::new(),
+            kh_peer_id,
+            contact_card,
+        ));
+
+        let (subduction, keyhive_handler) = build_engine(
+            signer.clone(),
+            hive.clone(),
+            observer,
+            Arc::clone(&protocol),
+        )?;
         let peer_id = PeerId::from(signer.verifying_key());
 
         // Set the ALPN so the endpoint accepts subduction connections.
@@ -478,6 +637,7 @@ impl SyncHandle {
         let handler = Arc::new(SubductionHandler::new(
             subduction.clone(),
             signer.clone(),
+            keyhive_handler.clone(),
             on_connected,
         ));
         let accept_endpoint = endpoint.clone();
@@ -493,6 +653,24 @@ impl SyncHandle {
             }
         });
 
+        // Periodic SUK sync: refresh the per-pair event cache and send sync
+        // requests to every registered peer (Q5-a). Convergence is
+        // asynchronous; grants only take effect once they arrive.
+        let sync_protocol = Arc::clone(&protocol);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(KEYHIVE_SYNC_INTERVAL);
+            tick.tick().await; // first tick fires immediately; skip it
+            loop {
+                tick.tick().await;
+                if let Err(e) = sync_protocol.refresh_cache().await {
+                    tracing::warn!(error = %e, "suk: cache refresh failed");
+                }
+                if let Err(e) = sync_protocol.sync_keyhive(None).await {
+                    tracing::warn!(error = %e, "suk: periodic sync failed");
+                }
+            }
+        });
+
         tracing::info!(peer_id = %peer_id, "subduction: sync handle created");
         Ok((
             Self {
@@ -500,6 +678,8 @@ impl SyncHandle {
                 subduction,
                 signer,
                 peer_id,
+                keyhive_protocol: protocol,
+                keyhive: keyhive_handler,
             },
             heads_rx,
         ))
@@ -547,6 +727,10 @@ impl SyncHandle {
         let peer_id = result.authenticated.peer_id();
         let auth = result.authenticated.map(MessageTransport::new);
         self.subduction.add_connection(auth).await?;
+
+        // Register the peer with SUK and poke a sync round, so certificates
+        // (and any pending grants) start flowing immediately.
+        self.register_keyhive_peer(peer_id).await;
 
         tracing::info!(peer_id = %peer_id, "subduction: dial complete");
         Ok(peer_id)
@@ -602,7 +786,7 @@ impl SyncHandle {
         };
         tracing::info!(
             count = blobs.len(),
-            "sync: reconstructing document from blobs"
+            "sync: reconstructing documents from blobs"
         );
         let mut all_bytes = Vec::new();
         for blob in blobs.iter() {
@@ -611,6 +795,32 @@ impl SyncHandle {
         let doc = Automerge::load(&all_bytes).map_err(|e| anyhow!("Automerge::load error: {e}"))?;
         tracing::info!("sync: document reconstructed");
         Ok(Some(doc))
+    }
+
+    /// [`fetch_document`](Self::fetch_document) with retries (Q5-a:
+    /// convergence is asynchronous — the grant's certificates may still be
+    /// in flight when the first fetch fires).
+    pub async fn fetch_document_with_retry(
+        &self,
+        sed_id: SedimentreeId,
+        attempts: usize,
+        delay: Duration,
+    ) -> Result<Option<Automerge>> {
+        for attempt in 0..attempts {
+            match self.fetch_document(sed_id).await {
+                Ok(Some(doc)) => return Ok(Some(doc)),
+                Ok(None) if attempt + 1 < attempts => {
+                    tracing::info!(
+                        attempt = attempt + 1,
+                        ?sed_id,
+                        "sync: not found yet; retrying after delay (suk may still be converging)"
+                    );
+                    tokio::time::sleep(delay).await;
+                }
+                other => return other,
+            }
+        }
+        Ok(None)
     }
 
     /// Build a connection card from this peer's endpoint address
@@ -653,8 +863,22 @@ impl SyncHandle {
         let auth = result.authenticated.map(MessageTransport::new);
         self.subduction.add_connection(auth).await?;
 
+        // Register the peer with SUK and poke a sync round.
+        self.register_keyhive_peer(peer_id).await;
+
         tracing::info!(peer_id = %peer_id, "subduction: dial complete");
         Ok(peer_id)
+    }
+}
+
+impl SyncHandle {
+    /// Register `peer` with the SUK protocol and request a sync round.
+    async fn register_keyhive_peer(&self, peer_id: PeerId) {
+        self.keyhive.add_peer(peer_id).await;
+        let kh_peer = KeyhivePeerId::from_bytes(*peer_id.as_bytes());
+        if let Err(e) = self.keyhive_protocol.sync_keyhive(Some(&kh_peer)).await {
+            tracing::warn!(error = %e, "suk: sync request after dial failed");
+        }
     }
 }
 

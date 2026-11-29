@@ -3468,6 +3468,7 @@ name = "galvanized-nsh"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-lock",
  "automerge",
  "autosurgeon",
  "beekem",
@@ -3501,6 +3502,7 @@ dependencies = [
  "subduction_core",
  "subduction_crypto",
  "subduction_iroh",
+ "subduction_keyhive",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -10357,9 +10359,7 @@ dependencies = [
 
 [[package]]
 name = "sedimentree_core"
-version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef33f31eda0c04deaf39f2d1188090f98cceb17f644f3358142cc97da4c2560f"
+version = "0.18.0"
 dependencies = [
  "async-lock",
  "bijoux",
@@ -11227,9 +11227,7 @@ dependencies = [
 
 [[package]]
 name = "subduction_core"
-version = "0.21.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fe20b303157ad344d11375e51138db0bddcdfa820c2511cbd2b94042e2a7f3a"
+version = "0.22.0"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -11251,9 +11249,7 @@ dependencies = [
 
 [[package]]
 name = "subduction_crypto"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb086c22f8c31e98306b76e180c0d0d14c73d4d3979e6855a4d58825b6a102d9"
+version = "0.13.0"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "future_form",
@@ -11266,9 +11262,7 @@ dependencies = [
 
 [[package]]
 name = "subduction_iroh"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d141dcdaa9e039f75f08b28f83749f1335e9936ec65833dacad4d5fb7aa76ecb"
+version = "0.14.0"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -11281,6 +11275,32 @@ dependencies = [
  "subduction_crypto",
  "thiserror 2.0.18",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "subduction_keyhive"
+version = "0.14.0"
+dependencies = [
+ "async-lock",
+ "base64 0.22.1",
+ "bijoux",
+ "blake3",
+ "dupe",
+ "future_form",
+ "futures",
+ "keyhive_codec",
+ "keyhive_content",
+ "keyhive_core",
+ "keyhive_crypto",
+ "keyline",
+ "keyline_memory",
+ "nonempty",
+ "rand 0.8.5",
+ "sedimentree_core",
+ "subduction_core",
+ "subduction_crypto",
+ "thiserror 2.0.18",
  "tracing",
 ]
 

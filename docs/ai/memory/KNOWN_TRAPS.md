@@ -7,23 +7,36 @@ new ones; edit in place.
 
 **Evidence:** `fetch_blobs` maps every refusal to `Ok(None)`: the requester's
 own outgoing `authorize_fetch` gate trips **before anything is sent**
-(`subduction_core/src/subduction.rs:2301-2307`, comment: "A sync request
-discloses the document ID and local inventory... gate every outgoing round");
-the server answers `SyncResult::Unauthorized` with empty heads
-(`subduction_core/src/handler/sync.rs:814-838`); per-peer call errors and
-zero-peer rounds are swallowed in the collecting path
-(`subduction_core/src/subduction.rs:3867-3894`); `LoadError::Unavailable` →
-`Ok(None)` (`:1117`, `stored.rs:262-267`). Receiver-side ingest drops items
-silently when its own `authorize_put` denies (`handler/sync.rs:565-596,
-717-748`, ingest.rs). Debug-level trace lines are the only signal:
-`policy rejected outgoing sync` (sending peer), `policy rejected fetch request`
-(serving peer), `peer reports we are unauthorized for sedimentree`.
+(`subduction_core/src/subduction.rs:2376-2382` post-pull, comment: "A sync
+request discloses the document ID and local inventory... gate every outgoing
+round"); the server answers `SyncResult::Unauthorized` with empty heads
+(`subduction_core/src/handler/sync.rs:808-838`); per-peer call errors and
+zero-peer rounds are swallowed in the collecting path; `LoadError::Unavailable`
+→ `Ok(None)` (`subduction.rs:1155-1187`). Receiver-side ingest drops items
+silently when its own `authorize_put` denies. Debug-level trace lines are the
+only signal: `policy rejected outgoing sync` (sending peer),
+`policy rejected fetch request` (serving peer),
+`peer reports we are unauthorized for sedimentree`.
 
 **Fix:** never read `fetch_document`'s `Ok(None)` as "peer missing the doc."
 Check the debug logs to learn which gate refused. Structural consequence: a
 fetching peer whose local Keyhive doesn't know a document can NEVER fetch it —
-keyhive state (delegations/CGKA ops) must reach it via the separate
-`subduction_keyhive` (SUK) event protocol, which `galvanized-nsh` had not
+keyhive state (delegations/CGKA ops) must reach it via the SUK event protocol
+(`subduction_keyhive`), ported into `galvanized-nsh` on 2026-11-28
+(ticket `002-subduction-keyhive-exploration/005`).
+
+## crates.io + path dep for the same crate duplicates types — patch it
+
+**Evidence:** pulling `subduction_*` as path deps (their manifests need
+`keyhive_core 0.12.3` / `keyline 0.4.0` etc. from crates.io) while galvanized
+depends on the *same versions as path deps* builds two copies of each crate.
+Trait impls don't match across copies: `MemoryKeyline<...>: Keyline`,
+`ChangeId: Encode`, `MemorySigner: Signer` all fail.
+**Fix:** `[patch.crates-io]` entries in the workspace `Cargo.toml`
+redirecting each keyhive-stack crate to the local checkout (alongside the
+existing iroh fork patches) — added 2026-11-28, workspace compiles green.
+The same rule applies to any future shared-stack dep: same version from two
+sources means a patch, not a rebuild.
 ported as of `a22483a`.
 
 ## Zed `ActiveTheme` panics under gpui-component

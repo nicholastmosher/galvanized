@@ -563,7 +563,16 @@ fn documents_view(
                                     let sed_id =
                                         sedimentree_core::id::SedimentreeId::new(key_bytes);
                                     tracing::info!(?sed_id, "fetch: fetching document");
-                                    match sh.fetch_document(sed_id).await {
+                                    // Retry a few times: the grant's certificates may still
+                                    // be converging over the SUK keyhive arm (Q5-a).
+                                    match sh
+                                        .fetch_document_with_retry(
+                                            sed_id,
+                                            3,
+                                            std::time::Duration::from_secs(1),
+                                        )
+                                        .await
+                                    {
                                         Ok(Some(doc)) => {
                                             let handle = DocHandle::from_doc(doc);
                                             doc_handles.with(|v| v.push(handle));

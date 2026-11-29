@@ -1,8 +1,9 @@
 # 005 — SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize
 
-**Status:** DRAFT — written 2026-11-28 from the 2026-11-28 pull (subduction
-`9715a47`, keyhive `4fab17b`). Awaiting Nick's ruling on Q1–Q5 before
-implementation.
+**Status:** REFINED — Nick ruled all five decisions (chat, 2026-11-28:
+Q1-A, Q2-A, Q3-A, Q4-A, Q5 "A now, B later"; recorded verbatim in
+`docs/ai/memory/DECISIONS.md`, 2026-11-28 entry). Implementation authorized;
+P0 items are the starting point.
 **Depends on:** 003 (the Iroh handler — landed). Unblocks 004
 (live-document sync: nothing syncs until fetch/put gate open) and 004 UX
 (domain modeling assumed grants propagate). Supersedes nothing.
@@ -171,60 +172,39 @@ Concrete edit surface (all paths `crates/galvanized-nsh/src/`):
 No changes needed to `subduction_iroh` (byte transport) or the Iroh endpoint
 (single ALPN carries both message kinds once schema-tagged).
 
-## Decisions for Nick
+## Decisions for Nick — RULED 2026-11-28
 
-Security- and mechanism-shaped; each with a recommendation, none pre-picked.
+Each question as posed, with the ruling:
 
 - **Q1 — Dependency sourcing.** Options: (a) path deps into
   `../inkandswitch/subduction/*` (precedent: keyhive already is; also allows
   re-probing the `[patch.crates-io]` iroh fork against 0.14), or (b) wait for
-  a crates.io release of subduction 0.22-era + `subduction_keyhive 0.14`
-  (nightly tags are tags, not published releases; publish timing unknown).
-  **Recommend (a)** path deps — matches Nick's pattern, unblocks now, and the
-  `[patch]`/fork probe (ticket 003 Probe A discipline) must be re-run either way.
+  a crates.io release. **RULED: (a) path deps** — "Go with A, path deps."
 
 - **Q2 — Adopt upstream policy semantics (incl. put = requestor ≥ `Relay`).**
-  This *loosens* the put gate from our `Edit｜Admin` to `Relay`, and drops
-  author checking, justified by upstream with convergence + relay/CGKA
-  reasoning; authorship enforcement moves to materialization-at-read-time
-  (certificates + revocation watermarks). Security-adjacent: it means a mere
-  `Relay` connection could push opaque bytes into a tree, but read-time
-  materialization decides what counts. Options: (a) adopt `SubductionKeyhive`
-  wholesale (recommended: one code path, upstream-tested, converges), (b) keep
-  our hand-rolled policy and only relax put ourselves (risk: drift from
-  upstream; breaks CGKA-op relaying that 004/E2EE work needs).
-  **Recommend (a)**, with the relaxation stated in the PR's Public API /
-  Breaking Changes section.
+  Options: (a) adopt `SubductionKeyhive` wholesale, (b) keep our hand-rolled
+  policy and only relax put. **RULED: (a)** — "Go with A." Fetch ≥ Relay;
+  put = requestor ≥ Relay; no author check at the gate; connect permissive.
 
-- **Q3 — Content ref type `T`.** Options: (a) switch `Hive`'s `T` to
-  upstream's `ChangeId` (sedimentree commit id; matches
-  `SendableRuntimeKeyhive`, `RuntimeKeyline`, `SyncHandler`'s defaults, and
-  future `try_encrypt_content`), or (b) keep `[u8;32]` (works — all
-  `subduction_keyhive` types are generic — but nothing else upstream is
-  instantiated that way; no `SendableRuntimeKeyhive`-style reuse).
-  **Recommend (a)**; `ChangeId` bytes are exactly the automerge change hashes
-  we already compute for loose commits (`ChangeId` encodes length-prefixed 32
-  bytes, `change_id.rs:60-81`).
+- **Q3 — Content ref type `T`.** Options: (a) upstream `ChangeId`,
+  (b) keep `[u8;32]`. **RULED: (a)** — "Go with A."
 
-- **Q4 — Keyhive storage.** Options: (a) `MemoryKeyhiveStorage` now, behind
-  the same replace-later seam as `MemorySigner`/`MemoryStorage` (prototype
-  parity with the rest of `galvanized-nsh`), (b) go straight to FS-backed
-  (`FsKeyhiveStorage` exists upstream, or sqlite to match the vault).
-  **Recommend (a)** for this ticket with the seam named; persistence is a
-  follow-on (vault-adjacent, shape-shaped on its own).
+- **Q4 — Keyhive storage.** Options: (a) `MemoryKeyhiveStorage` behind the
+  replace-later seam, (b) FS-backed now. **RULED: (a)** — "Go with A.";
+  persistence is a named follow-on.
 
-- **Q5 — Sync timing & fetch UX.** Convergence is asynchronous
-  (upstream's tests use `eventually`-style polling). The fetch button can
-  fire before B's Hive ingested the grant, indistinguishable from a plain
-  miss. Options: (a) periodic SUK sync/refresh task (CLI precedent: 2s cache
-  refresh + on-demand) + fetch retries a couple times with short backoff + a
-  UI message that distinguishes "still converging / denied / no peers" via
-  logs, (b) push-based only (sync immediately on connect and on grant),
-  no retry. **Recommend (a)** now, (b)'s push-on-grant hook as a fast-follow.
+- **Q5 — Sync timing & fetch UX.** Options: (a) periodic sync task + fetch
+  retry/backoff + gate-distinguishing messages + push-based fast-follow,
+  (b) push-based only. **RULED: "As recommended, A now, B later."**
   Error-visibility rule: at minimum, log which gate refused (the debug lines
   exist: `policy rejected outgoing sync` / `policy rejected fetch request`).
 
 ## Action items (prioritized)
+
+> Progress note (2026-11-28): items 1–6 and part of 9 are implemented
+> (`cargo check --workspace` green; `cargo test -p galvanized-nsh -p
+> plugin-subduction` 13 passed). Items 7–8 need the runtime two-peer
+> smoke run.
 
 Scope letters: S ≈ an hour-scale edit; M ≈ a focused session; L ≈ several.
 Estimates are RELAYED judgments from the code read, not measured.

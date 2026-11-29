@@ -8,20 +8,24 @@
 //!
 //! # Architecture
 //!
-//! The `Keyhive` type is heavily generic (7 type parameters). [`Hive`] is a
+//! The `Keyhive` type is heavily generic (8 type parameters). [`Hive`] is a
 //! type alias that pins all of them to in-memory concrete types, matching
-//! `keyhive_core`'s own `make_simple_keyhive` test helper:
+//! `subduction_keyhive`'s own `SendableRuntimeKeyhive`:
 //!
 //! | Parameter | Concrete type | Role |
 //! |---|---|---|
 //! | `F` | `Sendable` | Futures are `Send` (tokio-compatible) |
 //! | `S` | `MemorySigner` | Ed25519 in-memory signing key |
-//! | `T` | `[u8; 32]` | Content reference (Automerge change hash) |
+//! | `T` | `ChangeId` | Content reference (sedimentree commit id) |
 //! | `P` | `Vec<u8>` | Plaintext type |
 //! | `C` | `MemoryCiphertextStore` | In-memory encrypted content store |
 //! | `L` | `NoListener` | No event listener (prototype) |
 //! | `R` | `OsRng` | System CSPRNG |
 //! | `K` | `MemoryKeyline` | In-memory delegation/revocation store |
+//!
+//! `ChangeId` wraps a sedimentree commit id and encodes as length-prefixed
+//! 32 bytes — byte-identical to the 32-byte automerge change hashes the
+//! document layer uses.
 //!
 //! All operations are async. In NSH, call them from `spawn(async move { … })`
 //! tasks (the engine thread enters a tokio runtime context, so `Sendable`
@@ -40,17 +44,33 @@ use keyhive_crypto::{identifier::Identifier, signer::memory::MemorySigner, verif
 use keyline::power::Power;
 use keyline_memory::MemoryKeyline;
 use rand_0_8_5::rngs::OsRng;
+use sedimentree_core::loose_commit::id::CommitId;
+use subduction_keyhive::change_id::ChangeId;
 
 /// The concrete `Keyhive` type for the prototype.
 pub type Hive = Keyhive<
     Sendable,
     MemorySigner,
-    [u8; 32],
+    ChangeId,
     Vec<u8>,
-    MemoryCiphertextStore<[u8; 32], Vec<u8>>,
+    MemoryCiphertextStore<ChangeId, Vec<u8>>,
     NoListener,
     OsRng,
-    MemoryKeyline<ContentHeads<[u8; 32]>>,
+    MemoryKeyline<ContentHeads<ChangeId>>,
+>;
+
+/// The Subduction storage policy over [`Hive`]: upstream
+/// `subduction_keyhive` semantics (fetch ≥ `Relay`, put = requestor ≥
+/// `Relay`, permissive connect).
+pub type HivePolicy = subduction_keyhive::policy::SubductionKeyhive<
+    Sendable,
+    MemorySigner,
+    ChangeId,
+    Vec<u8>,
+    MemoryCiphertextStore<ChangeId, Vec<u8>>,
+    NoListener,
+    OsRng,
+    MemoryKeyline<ContentHeads<ChangeId>>,
 >;
 
 /// A handle to a Keyhive instance with an active identity.
@@ -148,6 +168,16 @@ impl KeyhiveHandle {
         Ok(hex::encode(&card.to_bytes()))
     }
 
+    /// Generate a contact card for this identity, as raw bytes.
+    ///
+    /// The `KH` frame expected by `KeyhiveProtocol::new`. Each generation
+    /// rotates a prekey; share the produced bytes once per keyhive and keep
+    /// them stable for the protocol's lifetime.
+    pub async fn contact_card_bytes(&self) -> Result<Vec<u8>, SignError> {
+        let card = self.hive.generate_contact_card().await?;
+        Ok(card.to_bytes())
+    }
+
     /// Receive a contact card (hex string) from a remote peer.
     ///
     /// Registers the remote identity and returns their `IndividualId` as hex.
@@ -165,10 +195,11 @@ impl KeyhiveHandle {
     /// Create a new document. Returns the [`DocumentId`] as hex.
     ///
     /// For the prototype, the document starts with a single dummy content
-    /// head (`[0u8; 32]`). In a real implementation, this would be the
-    /// Automerge document's initial change hash.
+    /// head (an all-zero commit id). In a real implementation, this would be
+    /// the Automerge document's initial change hash. The document id itself
+    /// is a fresh random key, so the dummy head causes no collisions.
     pub async fn create_document(&self) -> Result<String, CreateDocError> {
-        let initial_heads = nonempty::NonEmpty::new([0u8; 32]);
+        let initial_heads = nonempty::NonEmpty::new(ChangeId::new(CommitId::new([0u8; 32])));
         let doc_id = self
             .hive
             .generate_doc(vec![], initial_heads)

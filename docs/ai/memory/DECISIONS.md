@@ -211,3 +211,35 @@ The `001` ticket's crate-layout rulings (Nick, chat, 2026-11-01):
 
 Full arc: `docs/ai/tickets/001-willow-automerge-sync/` (INDEX, SPEC,
 BRAINSTORM, tickets 001–008).
+
+## 2026-11-28 — RATIFIED (ticket 005, Q1–Q5)
+Nick's rulings (chat, 2026-11-28) on the SUK keyhive-event sync ticket
+(`002-subduction-keyhive-exploration/005-suk-keyhive-event-sync.md`), each
+quoted verbatim:
+
+1. **Dependency sourcing — path deps.** "Go with A, path deps." The
+   subduction crates (`subduction_core`, `subduction_iroh`,
+   `subduction_crypto`, `subduction_keyhive`, `sedimentree_core`) are
+   path deps into `../inkandswitch/subduction/*`, matching the existing
+   keyhive path-dep precedent. Ticket 003 Probe A discipline applies:
+   re-probe `subduction_iroh 0.14` against the `[patch.crates-io]` iroh fork.
+2. **Adopt upstream policy wholesale.** "Go with A." Fetch ≥ `Relay`;
+   put = **requestor** ≥ `Relay` (`389da7f` semantics), no author check at
+   the transport gate — authorship enforcement moves to read-time
+   materialization. This deliberately relaxes the former
+   `Edit｜Admin`-per-requestor `KeyhivePolicy` gate. Connect stays permissive.
+3. **Content ref — adopt `ChangeId`.** "Go with A." Galvanized's
+   `Hive`/keyhive type params switch to upstream's `ChangeId`
+   (sedimentree commit id) to reuse `SendableRuntimeKeyhive`-shaped
+   concrete types.
+4. **Keyhive storage — MemoryKeyhiveStorage behind the seam.** "Go with A."
+   Prototype-grade in-memory event store now, wired behind the same
+   replace-later seam discipline as `MemorySigner`/`MemoryStorage`;
+   persistence is a follow-on (vault-adjacent, separately shape-shaped).
+5. **Sync timing — periodic + retry now, push-on-grant later.** "As
+   recommended, A now, B later." (a) Periodic SUK sync/cache-refresh task
+   + fetch retries with short backoff + gate-distinguishing messages now;
+   (b) push-on-grant hook as a fast-follow.
+
+These resolve ticket 005's decision list; the ticket moves DRAFT → REFINED
+and implementation is authorized.

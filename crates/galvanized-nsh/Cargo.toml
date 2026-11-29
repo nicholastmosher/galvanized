@@ -32,7 +32,9 @@ iroh.workspace = true
 subduction_core = { workspace = true, features = ["system_time"] }
 subduction_iroh.workspace = true
 subduction_crypto.workspace = true
+subduction_keyhive = { workspace = true, features = ["handler"] }
 sedimentree_core.workspace = true
+async-lock.workspace = true
 futures.workspace = true
 anyhow.workspace = true
 serde.workspace = true
