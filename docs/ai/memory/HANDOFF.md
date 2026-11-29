@@ -3,93 +3,45 @@
 > Refreshed each session. Overwrite old content — this is scratch, not record.
 > Durable decisions go in `DECISIONS.md`; durable traps in `KNOWN_TRAPS.md`.
 
-## Session: 2026-11-28 — KeyhivePolicy access-control failure diagnosis
+## Session: 2026-11-28 — subduction/keyhive access control (005 → done; 006 → implemented)
 
-**Working on:** Root-cause analysis of "grant Admin to a peer, peer fetches the
-document anchor, gets 'document not found on any connected peer'". Read-only
-investigation (no code changed). Full analysis delivered in chat.
+**Working on:** End-to-end access control over Subduction/Keyhive in
+`galvanized-nsh`. 005 (SUK event-sync port) ruled + implemented +
+runtime-verified by Nick's own two-peer smoke. 006 (write-side enforcement,
+Option 1) implemented at compile level; runtime smoke pending.
 
-**Started from:** AGENTS.md, docs/ai/README + ARCHITECTURE, memory tail
-(STATE, DECISIONS, KNOWN_TRAPS), then `galvanized-nsh` source (sync.rs,
-keyhive.rs, ui/mod.rs, lib.rs, onomancy.rs) and a thorough read of the
-`subduction` + `keyhive` repos (subagent reports, spot-verified).
+**Started from:** AGENTS.md, docs/ai, memory tail, `galvanized-nsh` source,
+subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
 
-**Live tree state:**
-- `git log --oneline -5`: `a22483a` Add KeyhivePolicy for access control;
-  `d0d676b` Factor input_field, add DebugExt; `a858742` Move views to ui mod;
-  `4320939` Add access controls to documents; `e9aeba7` Fix nsh patching issue
-- `git status --short`: clean
+**Live tree state:** uncommitted work — Cargo.toml/lock, `galvanized-nsh`
+(sync.rs rewrite: SUK arm + materializer; keyhive.rs ChangeId; ui/mod.rs
+guard + fetch retry), plugin-subduction re-pin, tickets 005/006, memory
+updates.
 
 **In flight:**
-- **Ruled + implemented (compile level)**: ticket 005 Q1–Q5 ruled 2026-11-28
-  (verbatim in `DECISIONS.md`); P0+P1 code items landed the same day:
-  `galvanized/Cargo.toml` (path deps + `[patch.crates-io]` six keyhive
-  crates), `galvanized-nsh/src/{sync,keyhive}.rs` rewrite (wire enum,
-  composite handler, upstream policy, ChangeId, periodic SUK sync, fetch
-  retry), `plugin-subduction/src/protocol.rs` re-pin. PENDING: two-peer
-  runtime smoke (ticket item 7) + grant-event completeness (item 8).
-
-**Verified (2026-11-28, implementation):**
-- EXECUTED: `cargo check --workspace` — green. `cargo test -p
-  galvanized-nsh -p plugin-subduction` — 13 passed, 0 failed. `cargo fmt`
-  on both crates.
-- NOT RUN: the app itself; the two-peer grant→fetch smoke. No claim about
-  runtime behavior yet — static port only.
-
-**The finding (see KNOWN_TRAPS + ticket analysis):**
-Grant lands correctly in A's local Keyhive (keyline delegation, B=Admin), but
-the fetch dies inside **peer B's own outgoing policy gate**
-(`subduction-core subduction.rs:2301-2307`, comment: "A sync request discloses
-the document ID... gate every outgoing round") before a single byte goes on the
-wire. B's hive has never learned the doc exists or that A has access — A's
-`add_member` return value (`AddMemberUpdate`: delegation + cgka ops) is
-discarded, and no keyhive-event sync channel exists in `galvanized-nsh`. The
-upstream reference runs a *third* message arm (`subduction_keyhive` handler +
-`KeyhiveProtocol` event gossip: archives/contact cards/CGKA ops) —
-`subduction_cli/src/handler.rs`, `subduction_keyhive/src/protocol.rs`. All
-refusals collapse to `fetch_blobs` = `Ok(None)` (privacy by design), so the UI
-message is misleading. Nick's flow is correct; not misuse.
-
-**Files touched this session:**
-- `docs/ai/memory/HANDOFF.md` — this file
-- `docs/ai/memory/KNOWN_TRAPS.md` — added the fetch-refusal-collapse + SUK trap
-- `docs/ai/tickets/002-subduction-keyhive-exploration/004-*.md` — (maybe, if
-  ticket 004 file gets the write-up appended; check before relying)
-
-**Handing to next session:**
-- UPSTREAM MOVED under us (pulled 2026-11-28 15:35): subduction c5bde74→9715a47
-  (~25 commits). `subduction_keyhive` is now (1) Keyline-ported (`a89482f`);
-  (2) generic over the `KeyhiveAccess` trait (`access.rs:51-138`) with a ready
-  `Keyhive` impl in `native.rs` (`19cddd1`) — plugging in our `Hive` is near-
-  mechanical, and `add_member` grants automatically become gossiped events
-  (the no more discarded-`AddMemberUpdate` problem is moot in this design);
-  (3) policy changed: fetch ≥ Relay `policy.rs:72`, put checks the **REQUESTOR**
-  ≥ Relay, not author ≥ Edit (`389da7f`, `policy.rs:74-78`) — galvanized's
-  `KeyhivePolicy::authorize_put` requires Edit|Admin per-requestor and would
-  wrongly refuse relayed commits + CGKA ops; must adopt upstream semantics;
-  (4) `DocumentNotFound` variant deleted — pure power query now;
-  (5) NEW e2e tests `subduction_keyhive/tests/e2e.rs` + `test_utils/node.rs`
-  + `subduction_cli/tests/keyhive_e2e.rs` codify the exact two-peer
-  grant→fetch reference flow. Keyhive side: `add_member_to_each` (batched
-  grants, `ad48bc7`), `has_agent`/`has_key_for` (`4da8186`, `85e3b28`).
-- Version deltas: galvanized pins crates.io subduction_core 0.21 / iroh 0.13 /
-  sedimentree_core 0.17; pulled repo is 0.22 / 0.14 / 0.18 + subduction_keyhive
-  0.14 (targets keyhive_core 0.12.3 = same code as galvanized's path deps).
-  Tagged `v0.23.0-nightly.2026-11-28` (nightlies, not releases) — use path deps
-  like keyhive already is, if crates.io lags.
-- Diagnostic to confirm live: run the fetching peer with `RUST_LOG=debug` and
-  look for `policy rejected outgoing sync` (B side) vs `policy rejected fetch
-  request` / `peer reports we are unauthorized` (A side). RELAYED from source
-  reading; not yet EXECUTED.
+- 005 DONE (`DECISIONS.md` 2026-11-28 Q1–Q5; Nick's smoke ✓).
+- 006 IMPLEMENTED (`DECISIONS.md` 2026-11-28 second entry — Option 1).
+- PENDING 006 runtime smoke: grant **Read** → Read peer's edit must NOT
+  render on other peers (expect `sync: dropping item (author holds < Edit...)`
+  warns); grant **Edit** → renders; editor shows read-only below Edit.
+  Note `fetch_document` now uses `load_and_watch` (also registers push
+  subscriptions — first step of ticket 004's live sync).
+- 004 (live sync / change-level commits) is the natural next ticket work;
+  materialization granularity + revocation watermarks are ratified as
+  prototype-grade until then.
 
 **Verified:**
-- EXECUTED: reflog/git-log diffs for the pulls (subduction c5bde74→9715a47,
-  keyhive 2f0f618→4fab17b); reads of post-pull `subduction_keyhive/src/policy.rs`
-  (FETCH/PUT_POWER, requestor put, no DocumentNotFound), `access.rs`, `native.rs`,
-  `tests/e2e.rs`, version tables; confirmed the `subduction_core` outgoing gate
-  still exists (`subduction.rs:2380`).
-- RELAYED (subagent-verified, spot-checked): Keyhive `access_for_doc` =
-  pure local keyline-graph query (returns `Some(grant)` immediately after a
-  successful local `add_member`, no content/CGKA dependency);
-  `generate_doc` IDs are fresh random keys (dummy-heads collision ruled out);
-  contact-card issuer bytes == `hive.id()` bytes.
+- EXECUTED: `cargo check --workspace` green; `cargo test -p galvanized-nsh
+  -p plugin-subduction` 13 passed; `cargo fmt` clean.
+- RELAYED: upstream API survey (subduction post-pull engine redesign:
+  effects `Config`, `build_composed`, `KeyhiveAccess`, `e2e.rs` reference
+  flows).
+
+**Handing to next session:**
+- Run the 006 smoke (two peers, Grant Read vs Edit vs revoke cases).
+- Then 004 (live-document sync): fragment-level commits, watermark-aware
+  materialization; the heads-observer refetch can become a direct
+  `load_and_watch` consumer.
+- Upstream ask candidate (not filed): expose a public collecting loader
+  with authors (`initial_load_complete` is crate-private; our 5s window is
+  the workaround documented in ticket 006).

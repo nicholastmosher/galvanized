@@ -53,6 +53,41 @@ fn input_field(value: Signal<String>) -> Input {
         .on_change(move |v: &str| value.set(v.to_owned()))
 }
 
+/// Recompute whether the local identity may edit the document at `idx` in
+/// its hive (holds at least [`keyline::power::Power::Edit`]). Sets
+/// `can_edit`; false on any unknowns. UX guard only — write enforcement is
+/// the read-time materialization in `SyncHandle::fetch_document`
+/// (ticket 006, Option 1).
+fn recompute_can_edit(
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    doc_anchors: Signal<Vec<String>>,
+    idx: usize,
+    can_edit: Signal<bool>,
+) {
+    let handle = keyhive.with(|kh| kh.clone());
+    let Some(kh) = handle else {
+        can_edit.set(false);
+        return;
+    };
+    let Some(anchor) = doc_anchors.get().get(idx).cloned() else {
+        can_edit.set(false);
+        return;
+    };
+    let Ok(parsed) = onomancy::parse_anchor(&anchor) else {
+        can_edit.set(false);
+        return;
+    };
+    let doc_hex = hex::encode(parsed.verifying_key().to_bytes());
+    let self_hex = kh.identity_hex();
+    spawn_detached(async move {
+        let access = kh.access_for_doc(&self_hex, &doc_hex).await.ok().flatten();
+        let editable = matches!(access, Some(power) if power >= keyline::power::Power::Edit);
+        if can_edit.get() != editable {
+            can_edit.set(editable);
+        }
+    });
+}
+
 /// A titled section with content.
 fn section(title: &'static str, content: View) -> View {
     view()
@@ -188,6 +223,7 @@ pub fn dashboard_view(
     fetch_input: Signal<String>,
     member_input: Signal<String>,
     power_level: Signal<String>,
+    can_edit: Signal<bool>,
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
 ) -> View {
@@ -275,6 +311,24 @@ pub fn dashboard_view(
             move || {
                 let idx = open_doc.get().unwrap_or(0);
                 let handles = doc_handles.with(|v| v.clone());
+
+                // Editor guard (ticket 006): recompute whether the local
+                // identity may edit this document whenever the opened doc or
+                // the doc list changes. UX guard only — enforcement is the
+                // read-time materialization in `SyncHandle::fetch_document`.
+                {
+                    let can_edit = can_edit;
+                    effect(move || {
+                        let idx = open_doc.get();
+                        doc_anchors.get();
+                        if let Some(idx) = idx {
+                            recompute_can_edit(keyhive.clone(), doc_anchors, idx, can_edit);
+                        } else {
+                            can_edit.set(false);
+                        }
+                    });
+                }
+
                 if let Some(handle) = handles.get(idx) {
                     let typed_view = DocView::<DocData>::new(handle.clone());
 
@@ -312,6 +366,7 @@ pub fn dashboard_view(
                         keyhive,
                         member_input,
                         power_level,
+                        can_edit,
                         error_msg,
                     )
                 } else {
@@ -838,6 +893,7 @@ fn typed_editor_view(
     keyhive: Stored<Option<KeyhiveHandle>>,
     member_input: Signal<String>,
     power_level: Signal<String>,
+    can_edit: Signal<bool>,
     error_msg: Signal<Option<String>>,
 ) -> View {
     let data = doc_view.data();
@@ -867,41 +923,76 @@ fn typed_editor_view(
                         .text_color(move || theme().muted_foreground),
                 ),
         )
-        // Title field — bound to DocData.title
+        // Title field — bound to DocData.title. Editable only with Edit
+        // access; otherwise a read-only view (enforcement itself is the
+        // read-time materialization, ticket 006).
         .child(
-            view()
-                .gap_1()
-                .child(
-                    text("Title")
-                        .text_size(px(14.0))
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(
-                    input()
-                        .value(move || data.get().title)
-                        .on_change(move |v: &str| {
-                            title_view.update(|d| d.title = v.to_owned());
-                        })
-                        .placeholder("Document title..."),
-                ),
+            when(
+                move || can_edit.get(),
+                move || {
+                    let title_view = title_view.clone();
+                    view()
+                        .gap_1()
+                        .child(
+                            text("Title")
+                                .text_size(px(14.0))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            input()
+                                .value(move || data.get().title)
+                                .on_change(move |v: &str| {
+                                    title_view.update(|d| d.title = v.to_owned());
+                                })
+                                .placeholder("Document title..."),
+                        )
+                },
+            )
+            .otherwise(move || {
+                view()
+                    .gap_1()
+                    .child(
+                        text("Read-only: your access to this document is below Edit.")
+                            .text_size(px(12.0))
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(
+                        text(move || data.get().title)
+                            .text_size(px(16.0))
+                            .text_color(move || theme().foreground),
+                    )
+            }),
         )
-        // Body field — bound to DocData.body
+        // Body field — same edit gate as the title.
         .child(
-            view()
-                .gap_1()
-                .child(
-                    text("Body")
+            when(
+                move || can_edit.get(),
+                move || {
+                    let body_view = body_view.clone();
+                    view()
+                        .gap_1()
+                        .child(
+                            text("Body")
+                                .text_size(px(14.0))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            input()
+                                .value(move || data.get().body)
+                                .on_change(move |v: &str| {
+                                    body_view.update(|d| d.body = v.to_owned());
+                                })
+                                .placeholder("Document body..."),
+                        )
+                },
+            )
+            .otherwise(move || {
+                view().gap_1().child(
+                    text(move || data.get().body)
                         .text_size(px(14.0))
-                        .text_color(move || theme().muted_foreground),
+                        .text_color(move || theme().foreground),
                 )
-                .child(
-                    input()
-                        .value(move || data.get().body)
-                        .on_change(move |v: &str| {
-                            body_view.update(|d| d.body = v.to_owned());
-                        })
-                        .placeholder("Document body..."),
-                ),
+            }),
         )
         // Permissions section
         .child(
@@ -982,6 +1073,7 @@ fn typed_editor_view(
                     let member_input = member_input;
                     let power_level = power_level;
                     let doc_anchors = doc_anchors;
+                    let can_edit = can_edit;
                     let error_msg = error_msg;
                     action_button(
                         "Grant Access",
@@ -1009,6 +1101,13 @@ fn typed_editor_view(
                                     match kh.add_member(&member, &doc_hex, power).await {
                                         Ok(()) => {
                                             member_input.set(String::new());
+                                            // A self-grant changes the editor guard.
+                                            recompute_can_edit(
+                                                keyhive.clone(),
+                                                doc_anchors,
+                                                idx,
+                                                can_edit,
+                                            );
                                         }
                                         Err(e) => error_msg.set(Some(e.to_string())),
                                     }

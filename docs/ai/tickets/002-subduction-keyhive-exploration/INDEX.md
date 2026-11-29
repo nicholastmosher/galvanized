@@ -39,11 +39,14 @@ to adopt, then asks Nick.
 | 002 | Onomancy name system investigation | DRAFT (blocked: Nick) | 001 (soft — naming sits on Keyhive) |
 | 003 | Iroh `ProtocolHandler` for Subduction: implementation investigation | REFINED (all 8 decisions ruled; probes next) | 001 |
 | 004 | Live-document sync over Subduction: signal-driven reconcile/hydrate | IN_PROGRESS | 003 |
-| 005 | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | REFINED (Nick ruled Q1–Q5, 2026-11-28) | 003; unblocks 004 |
+| 005 | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 003; unblocks 004 |
+| 006 | Write-side access enforcement: Edit-gated materialization + editor guard | IMPLEMENTED (compile level; runtime smoke pending) | 005 |
 
 > Note: `004-domain-modeling.md` (UX & domain-model brainstorm, DRAFT) exists
 > in this folder but is not listed here; numbering currently has two `004`s.
-> Ticket 005 takes the next free number.
+> Ticket 005 takes the next free number; 006 covers the write-side gap found
+> in 005's runtime smoke (Read peers could write), ruled Option 1 on
+> 2026-11-28 (read-time Edit-gated materialization + editor guard).
 
 ## Relationship to other arcs
 

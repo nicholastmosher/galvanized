@@ -73,19 +73,20 @@ now holds the implementation investigation:
   over the tokio runtime. Full `cargo build --workspace` green.
 - **004** (live-document sync) — IN_PROGRESS; blocked until 005 opens
   the fetch/put gates.
-- **005** (`suk-keyhive-event-sync`) — IMPLEMENTED (compile level, same
-  day Nick ruled). Path deps + `[patch.crates-io]` for the keyhive stack;
-  `NshWireMessage` (Sync+SUK multiplexed), composite `NshHandler` via
-  `SubductionBuilder::build_composed`, upstream `HivePolicy`
-  (`SubductionKeyhive`), `ChangeId` content ref, `MemoryKeyhiveStorage`,
-  `KeyhiveHandler::add_peer` on dial AND accept, periodic
-  `sync_keyhive`/`refresh_cache` task (2s), fetch retry (3×/1s).
-  `plugin-subduction` re-pinned to the new engine API (keeps its deny-all
-  policy; it is transport-only).
-  **PENDING: two-peer runtime smoke** (ticket item 7) and grant-event
-  completeness (item 8) — these need the app running with two peers;
-  compile-level only so far. Ruling verbatim in `DECISIONS.md`
-  (2026-11-28 entry).
+- **005** (`suk-keyhive-event-sync`) — DONE: implemented (path deps +
+  patch, wire enum, composite handler, upstream `HivePolicy`, `ChangeId`,
+  periodic SUK sync, fetch retry) and **runtime-verified by Nick's
+  two-peer smoke (2026-11-28)**: connect ✓, contacts ✓, create + grant ✓,
+  fetch works iff granted ✓, fetch refused iff not ✓. The smoke then found
+  the write-side gap → ticket 006.
+- **006** (`write-side-enforcement`) — IMPLEMENTED (compile level,
+  2026-11-28; Option 1 ruled by Nick). Render filter: materialization over
+  `load_and_watch` streams (items carry authors via `VerifiedMeta`),
+  dropping commits whose author holds < Edit; editor read-only below Edit.
+  Transport put gate unchanged (Q2-A). Caveats ratified prototype-grade:
+  whole-doc snapshot granularity (004) + simplified revocation retention.
+  **PENDING runtime smoke** (ticket 006 Verification): Read edit → not
+  rendered everywhere; Edit grant → renders; revoke behavior.
 
 ## Don't (without checking with Nick)
 

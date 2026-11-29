@@ -24,6 +24,7 @@
 //! The accept loop (incoming connections) runs in a detached NSH task.
 //! Dialing is async and called from `spawn_detached`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ use automerge::Automerge;
 use data_encoding::BASE32_NOPAD;
 use future_form::{FutureForm, Sendable};
 use futures::{
-    FutureExt,
+    FutureExt, StreamExt,
     future::{AbortHandle, Abortable, BoxFuture},
 };
 use iroh::{
@@ -40,6 +41,9 @@ use iroh::{
     endpoint::{Incoming, presets::N0},
     protocol::{AcceptError, ProtocolHandler},
 };
+use keyhive_core::principal::document::id::DocumentId;
+use keyhive_crypto::identifier::Identifier;
+use keyline::power::Power;
 use sedimentree_core::codec::{
     decode::Decode,
     encode::Encode,
@@ -66,12 +70,14 @@ use subduction_core::{
     remote_heads::{RemoteHeads, RemoteHeadsNotifier, RemoteHeadsObserver},
     spawn::Spawn,
     storage::memory::MemoryStorage,
+    stored::{StoredEvent, StoredItem},
     subduction::{Subduction, builder::SubductionBuilder, error::ListenError},
     timeout::{TimedOut, call::CallTimeout},
     timestamp::TimestampSeconds,
     transport::message::MessageTransport,
 };
 use subduction_crypto::signer::memory::MemorySigner;
+use subduction_crypto::verified_author::VerifiedAuthor;
 use subduction_iroh::{client, handshake::IrohHandshake, tasks, transport::IrohTransport};
 use subduction_keyhive::{
     KeyhiveMessage, KeyhivePeerId, MemoryKeyhiveStorage,
@@ -402,6 +408,12 @@ const HANDSHAKE_MAX_DRIFT: Duration = Duration::from_secs(60);
 /// the CLI's 2s cache refresh and drive convergence).
 const KEYHIVE_SYNC_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How long `fetch_document` collects commit items before rendering.
+/// `initial_load_complete` on the load stream is crate-private upstream, so
+/// the window is the deadline; peers still finish their rounds later (the
+/// heads observer re-renders on push).
+const MATERIALIZE_COLLECT_WINDOW: Duration = Duration::from_secs(5);
+
 /// Iroh `ProtocolHandler` that accepts Subduction connections.
 struct SubductionHandler {
     subduction: Arc<NshSubduction>,
@@ -579,6 +591,9 @@ pub struct SyncHandle {
     /// SUK protocol + handler, for peer registration and manual sync pokes.
     keyhive_protocol: Arc<NshKeyhiveProtocol>,
     keyhive: NshKeyhiveHandler,
+    /// The local Keyhive, shared with the SUK protocol. Read-time
+    /// materialization consults it for every commit's author (ticket 006).
+    hive: Arc<async_lock::Mutex<Hive>>,
 }
 
 impl SyncHandle {
@@ -615,8 +630,10 @@ impl SyncHandle {
             .await
             .map_err(|e| anyhow!("contact card generation failed: {e}"))?
             .to_bytes();
+        let hive_shared: Arc<async_lock::Mutex<Hive>> =
+            Arc::new(async_lock::Mutex::new(hive.clone()));
         let protocol = Arc::new(NshKeyhiveProtocol::new(
-            Arc::new(async_lock::Mutex::new(hive.clone())),
+            Arc::clone(&hive_shared),
             MemoryKeyhiveStorage::new(),
             kh_peer_id,
             contact_card,
@@ -680,6 +697,7 @@ impl SyncHandle {
                 peer_id,
                 keyhive_protocol: protocol,
                 keyhive: keyhive_handler,
+                hive: hive_shared,
             },
             heads_rx,
         ))
@@ -763,38 +781,139 @@ impl SyncHandle {
         Ok(())
     }
 
-    /// Fetch a document from connected peers and reconstruct it.
+    /// Fetch a document from connected peers and reconstruct it with
+    /// **read-time materialization** (ticket 006, Option 1).
     ///
-    /// Calls `fetch_blobs` to pull from remote peers, then `get_blobs`
-    /// to read the local storage. Concatenates blob bytes and
-    /// loads with `Automerge::load`.
+    /// Replays/syncs the sedimentree via [`Subduction::load_and_watch`]
+    /// (which also registers a push subscription for the document, feeding
+    /// ticket 004's live sync) and renders only the commits whose author
+    /// holds at least [`Power::Edit`] on the local hive. Storage keeps
+    /// everything; all replicas converge on the same filtered set because
+    /// certificates are SUK-synced. Collecting stops once the local scan
+    /// has been checked and a first peer round has completed, or when the
+    /// collect window elapses (`initial_load_complete` is crate-private).
     pub async fn fetch_document(&self, sed_id: SedimentreeId) -> Result<Option<Automerge>> {
-        tracing::info!(?sed_id, "sync: fetching document");
-        self.subduction
-            .clone()
-            .fetch_blobs(sed_id, CallTimeout::Uncapped)
-            .await
-            .map_err(|e| anyhow!("fetch_blobs error: {e}"))?;
-        let blobs = self
-            .subduction
-            .get_blobs(sed_id)
-            .await
-            .map_err(|e| anyhow!("get_blobs error: {e}"))?;
-        let Some(blobs) = blobs else {
-            tracing::info!("sync: no blobs found for document");
-            return Ok(None);
-        };
-        tracing::info!(
-            count = blobs.len(),
-            "sync: reconstructing documents from blobs"
+        tracing::info!(?sed_id, "sync: fetching document (materialized)");
+        let doc_id = DocumentId::from(
+            Identifier::from_bytes(*sed_id.as_bytes())
+                .map_err(|e| anyhow!("sedimentree id is not a keyhive identifier: {e}"))?,
         );
+        let mut updates = self.subduction.load_and_watch(sed_id);
+        let started = std::time::Instant::now();
+        // Dedup by (kind, blob bytes); BTreeMap keeps the concatenation order
+        // deterministic across replicas.
+        let mut blobs: BTreeMap<(u8, Vec<u8>), Blob> = BTreeMap::new();
+        let mut scan_checked = false;
+        let mut peer_round_done = false;
+
+        loop {
+            let remaining = MATERIALIZE_COLLECT_WINDOW.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                tracing::info!(?sed_id, "sync: materialization collect window elapsed");
+                break;
+            }
+            let event = match tokio::time::timeout(remaining, updates.next()).await {
+                Ok(event) => event,
+                Err(_) => {
+                    tracing::info!(?sed_id, "sync: materialization collect window elapsed");
+                    break;
+                }
+            };
+
+            match event {
+                Some(Ok(StoredEvent::Item(StoredItem::Commit(item)))) => {
+                    if let Some(blob) = self
+                        .authorize_render(&item.verified_author(), item.blob(), &doc_id, "commit")
+                        .await
+                    {
+                        blobs.insert((0, blob.as_slice().to_vec()), blob);
+                    }
+                }
+                Some(Ok(StoredEvent::Item(StoredItem::Fragment(item)))) => {
+                    if let Some(blob) = self
+                        .authorize_render(&item.verified_author(), item.blob(), &doc_id, "fragment")
+                        .await
+                    {
+                        blobs.insert((1, blob.as_slice().to_vec()), blob);
+                    }
+                }
+                Some(Ok(StoredEvent::RescanRequired)) => blobs.clear(),
+                Some(Ok(StoredEvent::StorageChecked)) => {
+                    scan_checked = true;
+                    if scan_checked && peer_round_done {
+                        break;
+                    }
+                }
+                Some(Ok(StoredEvent::PeerSynced { .. })) => {
+                    peer_round_done = true;
+                    if scan_checked && peer_round_done {
+                        break;
+                    }
+                }
+                Some(Err(e)) => {
+                    tracing::warn!(error = %e, ?sed_id, "sync: load stream error; rendering what we have");
+                    break;
+                }
+                None => {
+                    tracing::warn!(?sed_id, "sync: stream ended; rendering what we have");
+                    break;
+                }
+            }
+        }
+        drop(updates); // cancels this observation scope; subscriptions persist node-side
+
+        if blobs.is_empty() {
+            tracing::info!(?sed_id, "sync: no authorized commits to render");
+            return Ok(None);
+        }
         let mut all_bytes = Vec::new();
-        for blob in blobs.iter() {
+        for blob in blobs.into_values() {
             all_bytes.extend_from_slice(blob.as_slice());
         }
         let doc = Automerge::load(&all_bytes).map_err(|e| anyhow!("Automerge::load error: {e}"))?;
-        tracing::info!("sync: document reconstructed");
+        tracing::info!(?sed_id, "sync: materialized document rendered");
         Ok(Some(doc))
+    }
+
+    /// Pass a commit/fragment blob through the render filter: the author
+    /// must hold at least [`Power::Edit`] on the local hive. Returns the
+    /// blob to render, or `None` (with a warn) when the author lacks Edit.
+    async fn authorize_render(
+        &self,
+        author: &VerifiedAuthor,
+        blob: &Blob,
+        doc: &DocumentId,
+        kind: &str,
+    ) -> Option<Blob> {
+        let author_id = match Identifier::from_bytes(author.verifying_key().to_bytes()) {
+            Ok(id) => id,
+            Err(e) => {
+                tracing::warn!(error = %e, kind, "sync: dropping item with unusable author key");
+                return None;
+            }
+        };
+        let access = self
+            .hive
+            .lock()
+            .await
+            .access_for_doc(author_id, *doc)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, kind, "sync: access query failed; dropping item");
+                None
+            });
+        if matches!(access, Some(power) if power >= Power::Edit) {
+            Some(blob.clone())
+        } else {
+            tracing::warn!(
+                author = %hex::encode(author.verifying_key().to_bytes()),
+                access = ?access,
+                doc = %hex::encode(doc.as_bytes()),
+                kind,
+                "sync: dropping item (author holds < Edit on the document)"
+            );
+            None
+        }
     }
 
     /// [`fetch_document`](Self::fetch_document) with retries (Q5-a:

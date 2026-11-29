@@ -243,3 +243,24 @@ quoted verbatim:
 
 These resolve ticket 005's decision list; the ticket moves DRAFT → REFINED
 and implementation is authorized.
+
+## 2026-11-28 — RATIFIED (ticket 006 mechanism, from 005's smoke run)
+Nick's ruling (chat, 2026-11-28): "Let's go with Option 1" —
+**Edit-gated read-time materialization + editor guard** for the
+write-side access gap (Read peers could write; their edits synced).
+
+Ratified shape:
+- The transport put gate stays upstream semantics (requestor ≥ `Relay`; Q2-A
+  ruling unchanged). Write enforcement happens when a replica **renders** a
+  document: commits whose **author** holds < `Power::Edit` per the local hive
+  (`access_for_doc(author, doc)`) are dropped at render, never rendered into
+  content. Storage keeps everything (sedimentree only grows; replicas
+  converge on the same filtered set because certificates are SUK-synced).
+- The UI disables the document editor below `Edit` (a UX guard, explicitly
+  not the enforcement).
+- Two ratified-as-prototype caveats: (a) current sync publishes whole-
+  document snapshots (one commit per publish), so a dropped commit drops a
+  whole snapshot — proper per-change granularity is ticket 004's move to
+  change-level commits; (b) revocation retention is simplified (a revoked
+  author's whole history drops at render, vs upstream's `RetentionWatermark`).
+- Implemented the same day in `galvanized-nsh` (ticket 006).

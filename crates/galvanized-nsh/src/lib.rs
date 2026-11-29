@@ -79,6 +79,10 @@ pub fn App() -> impl IntoElement {
     // Access control state.
     let member_input = signal(String::new());
     let power_level = signal("read".to_string());
+    // Editor guard (ticket 006): whether the local identity may edit the
+    // currently-open document. UX only; enforcement is read-time
+    // materialization.
+    let can_edit = signal(false);
 
     // Channel for incoming connection notifications (accept loop → UI).
     let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel::<String>(16);
@@ -202,6 +206,7 @@ pub fn App() -> impl IntoElement {
                             fetch_input,
                             member_input,
                             power_level,
+                            can_edit,
                             error_msg,
                             keyhive,
                         )
