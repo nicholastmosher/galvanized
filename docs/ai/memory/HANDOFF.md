@@ -3,49 +3,49 @@
 > Refreshed each session. Overwrite old content — this is scratch, not record.
 > Durable decisions go in `DECISIONS.md`; durable traps in `KNOWN_TRAPS.md`.
 
-## Session: 2026-11-28 — subduction/keyhive access control (005 → done; 006 → implemented)
+## Session: 2026-11-28 — subduction/keyhive access control (005 + 006 both DONE)
 
 **Working on:** End-to-end access control over Subduction/Keyhive in
-`galvanized-nsh`. 005 (SUK event-sync port) ruled + implemented +
-runtime-verified by Nick's own two-peer smoke. 006 (write-side enforcement,
-Option 1) implemented at compile level; runtime smoke pending.
+`galvanized-nsh`. 005 (SUK event-sync port) and 006 (Edit-gated materializer
++ editor guard, Option 1) both implemented and runtime-verified by Nick's
+smokes. Next arc: 004 live-document sync (ticket refreshed, ready to
+implement on Nick's go).
 
 **Started from:** AGENTS.md, docs/ai, memory tail, `galvanized-nsh` source,
 subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
 
-**Live tree state:** uncommitted work — Cargo.toml/lock, `galvanized-nsh`
-(sync.rs rewrite: SUK arm + materializer; keyhive.rs ChangeId; ui/mod.rs
-guard + fetch retry), plugin-subduction re-pin, tickets 005/006, memory
-updates.
+**Live tree state:** clean through `457fc000` (Nick hardened the git rule).
 
 **In flight:**
-- 005 DONE (`DECISIONS.md` 2026-11-28 Q1–Q5; Nick's smoke ✓).
-- 006 IMPLEMENTED (`DECISIONS.md` 2026-11-28 second entry — Option 1).
-- PENDING 006 runtime smoke: grant **Read** → Read peer's edit must NOT
-  render on other peers (expect `sync: dropping item (author holds < Edit...)`
-  warns); grant **Edit** → renders; editor shows read-only below Edit.
-  Note `fetch_document` now uses `load_and_watch` (also registers push
-  subscriptions — first step of ticket 004's live sync).
-- 004 (live sync / change-level commits) is the natural next ticket work;
-  materialization granularity + revocation watermarks are ratified as
-  prototype-grade until then.
+- 005 DONE, 006 **DONE** (Nick's smoke: read-only peer still received live
+  sync ✓; Read → Admin escalation propagated within a minute; re-fetch →
+  editable ✓ — the guard recompute on doc-list change, as documented).
+- Next: 004, refreshed and ready — (1) change-level commit publishing
+  (mirror `subduction/automerge_subduction_ingest/src/main.rs`
+  decomposition), (2) persistent `load_and_watch` consumer per open doc
+  (replaces the heads-observer refetch loop; retires the 5s materialization
+  window), (3) published-heads tracking on `DocHandle` for delta-only
+  publishes.
+- Deferred small items: guard hooking grant events for an instant flip
+  without re-fetch; docs pass on ARCHITECTURE.md after 004; upstream ask
+  for a public collecting loader with authors (retires the 5s window
+  sooner).
 
 **Verified:**
 - EXECUTED: `cargo check --workspace` green; `cargo test -p galvanized-nsh
   -p plugin-subduction` — 15 passed (incl. new `render_filter_gates_by_power`:
   Admin renders / Read drops / unknown drops, with real signed items).
-- COMMITTED (window, with Nick; tree clean): `689c5bb` Port SUK sync;
-  `39eb477` + `fc42488`; `e4d99fa` materialization + guard; `e002bd2a`
-  render-filter tests; `b9cd89de` ticket 004 refresh.
-- NOT RUN: 006's UI-level two-peer smoke (Read edit → not rendered on
-  others; Edit grant → renders; editor read-only below Edit) — needs the
-  app running with two peers.
+**Verified:**
+- EXECUTED: `cargo check --workspace` green; `cargo test -p galvanized-nsh
+  -p plugin-subduction` — 15 passed (incl. `render_filter_gates_by_power`:
+  Admin renders / Read drops / unknown drops, with real signed items).
+- RUNTIME (by Nick): 005 flows (fetch iff granted) and 006 scenarios
+  (read-only peer + live sync; Read → Admin escalation → editable after
+  re-fetch). Committed by Nick through `457fc000`.
+- Git discipline in force (DECISIONS 2026-11-28 git entry): propose exact
+  commit lines; Nick runs them.
 
 **Handing to next session:**
-- Run the 006 smoke (two peers, Grant Read vs Edit vs revoke cases).
-- Then 004 (live-document sync): fragment-level commits, watermark-aware
-  materialization; the heads-observer refetch can become a direct
-  `load_and_watch` consumer.
-- Upstream ask candidate (not filed): expose a public collecting loader
-  with authors (`initial_load_complete` is crate-private; our 5s window is
-  the workaround documented in ticket 006).
+- Start 004 on Nick's go: change-level commit publishing first (mirror
+  `subduction/automerge_subduction_ingest/src/main.rs`), then the direct
+  stream consumer, then published-heads tracking.

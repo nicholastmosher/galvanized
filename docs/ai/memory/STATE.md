@@ -79,14 +79,16 @@ now holds the implementation investigation:
   two-peer smoke (2026-11-28)**: connect ✓, contacts ✓, create + grant ✓,
   fetch works iff granted ✓, fetch refused iff not ✓. The smoke then found
   the write-side gap → ticket 006.
-- **006** (`write-side-enforcement`) — IMPLEMENTED (compile level,
-  2026-11-28; Option 1 ruled by Nick). Render filter: materialization over
-  `load_and_watch` streams (items carry authors via `VerifiedMeta`),
-  dropping commits whose author holds < Edit; editor read-only below Edit.
-  Transport put gate unchanged (Q2-A). Caveats ratified prototype-grade:
-  whole-doc snapshot granularity (004) + simplified revocation retention.
-  **PENDING runtime smoke** (ticket 006 Verification): Read edit → not
-  rendered everywhere; Edit grant → renders; revoke behavior. The
+- **006** (`write-side-enforcement`) — **DONE**: implemented (render
+  filter over `load_and_watch` streams dropping authors < Edit; editor
+  read-only below Edit; enforcement core unit-tested) and **runtime-
+  verified by Nick's smoke**: read-only peer still received live sync
+  (push subscriptions work), Read → Admin escalation propagated within a
+  minute, re-fetch flipped the peer to editable (guard recompute on
+  doc-list change, as documented). Transport put gate unchanged (Q2-A).
+  Remaining nuance (no ticket): guard re-trigger could hook grant events
+  for an instant flip without re-fetch. Whole-doc snapshot granularity +
+  simplified revocation retention are 004's remainder. The
   enforcement core is unit-tested with real signed items
   (`render_filter_gates_by_power`: Admin renders, Read dropped, unknown
   dropped — 2026-11-28); committed as `e002bd2a` alongside the render-

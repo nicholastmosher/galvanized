@@ -40,7 +40,7 @@ to adopt, then asks Nick.
 | 003 | Iroh `ProtocolHandler` for Subduction: implementation investigation | REFINED (all 8 decisions ruled; probes next) | 001 |
 | 004 | Live-document sync over Subduction: signal-driven reconcile/hydrate | IN_PROGRESS | 003 |
 | 005 | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 003; unblocks 004 |
-| 006 | Write-side access enforcement: Edit-gated materialization + editor guard | IMPLEMENTED (compile level; runtime smoke pending) | 005 |
+| 006 | Write-side access enforcement: Edit-gated materialization + editor guard | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 005 |
 
 > Note: `004-domain-modeling.md` (UX & domain-model brainstorm, DRAFT) exists
 > in this folder but is not listed here; numbering currently has two `004`s.

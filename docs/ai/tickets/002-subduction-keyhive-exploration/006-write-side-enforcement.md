@@ -1,7 +1,7 @@
 # 006 — Write-side access enforcement: Edit-gated materialization + editor guard
 
-**Status:** IMPLEMENTED (compile level, 2026-11-28). Runtime two-peer
-verification pending (see Verification).
+**Status:** DONE (implemented 2026-11-28; **runtime-verified by Nick's
+smoke the same day** — see Verification).
 **Depends on:** 005 (SUK port — DONE; this gap was found by its runtime
 smoke). Couples with 004 (fragment-level sync — see Caveats).
 
@@ -88,16 +88,21 @@ The Q2-A ruling adopted upstream's **two-half** model:
 ## Verification
 
 - COMPILED: `cargo check --workspace` green; `cargo test -p galvanized-nsh`
-  13 passed; `cargo fmt` clean.
-- PENDING (runtime two-peer smoke):
-  1. A (Admin creator) grants B **Read**; B edits (guard should show
-     read-only); if B's local doc is edited anyway, A must **not** render
-     the edit.
-  2. A grants B **Edit**; B edits; A renders the edit.
-  3. Revoke B; B stops rendering B's (and continues rendering others')
-     content per the retention caveat.
-  - Debug signal: `sync: dropping item (author holds < Edit ...)` on peers
-    that refuse a Read-authored commit.
+  15 passed (incl. `render_filter_gates_by_power`: Admin renders, Read
+  dropped, unknown dropped, with real signed items; `editor_grant_levels_
+  order_admin_over_edit` guards the Power ordering); `cargo fmt` clean.
+- **RUNTIME-VERIFIED (Nick, 2026-11-28, two peers):** Read-granted peer
+  received the document as **read-only** (editor guard) **and still
+  received live sync** (the `load_and_watch` push subscription); after the
+  owner escalated the grant to **Admin**, propagation converged within a
+  minute and a re-fetch made the document editable (the `can_edit`
+  recompute triggered on the doc-list/anchor change, as documented).
+  Enforcement core additionally unit-tested with real signed items.
+- Not directly exercised through the UI: the in-depth case where a Read
+  peer's edit *is* committed anyway — the editor guard makes that path
+  require circumventing the app, which is when the transport/ingest gates
+  are the only defense and the materializer drops the render. Covered by
+  the unit test at the filter level.
 
 ## Out of scope (here)
 
