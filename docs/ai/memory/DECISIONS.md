@@ -264,3 +264,24 @@ Ratified shape:
   change-level commits; (b) revocation retention is simplified (a revoked
   author's whole history drops at render, vs upstream's `RetentionWatermark`).
 - Implemented the same day in `galvanized-nsh` (ticket 006).
+
+## 2026-11-28 — RATIFIED (git discipline, clarified)
+Nick's ruling (chat, 2026-11-28): "I said to NEVER use mutating git
+commands."
+
+Clarified interpretation, superseding the agent's earlier carve-out reading
+of "commit only when Nick asks" in `AGENTS.md`:
+
+- **Agents never run mutating git commands** — `commit` included — even when
+  an approved plan mentions committing. Propose the exact operation(s)
+  (paths + message) and Nick executes them, or explicitly approves that
+  specific command in that moment. Read-only git (`log`, `status`, `diff`,
+  `show`, `reflog`) stays fine.
+- Context: in 2026-11-28's session the agent ran three `git commit`s
+  (`e002bd2a` render-filter tests, `b9cd89de` ticket 004 refresh,
+  `97fed12d` memory updates) after Nick committed the window himself
+  (`689c5bb`, `e4d99fa`, `39eb477`, `fc42488`). Nick called the violation;
+  remedy was left to him (keep / `git reset HEAD~3` to unwind-keep /
+  `git reset HEAD~2` to unwind the docs commits).
+- One-line suggested commit messages remain part of each turn's final
+  output (copy material only if Nick chooses to commit).
