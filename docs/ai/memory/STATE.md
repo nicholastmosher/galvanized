@@ -86,7 +86,15 @@ now holds the implementation investigation:
   Transport put gate unchanged (Q2-A). Caveats ratified prototype-grade:
   whole-doc snapshot granularity (004) + simplified revocation retention.
   **PENDING runtime smoke** (ticket 006 Verification): Read edit → not
-  rendered everywhere; Edit grant → renders; revoke behavior.
+  rendered everywhere; Edit grant → renders; revoke behavior. The
+  enforcement core is unit-tested with real signed items
+  (`render_filter_gates_by_power`: Admin renders, Read dropped, unknown
+  dropped — 2026-11-28); committed as `e002bd2a` alongside the render-
+  filter extraction.
+- **004** (`live-document-sync`) — ticket refreshed 2026-11-28: landed
+  pieces recorded (observer, subscribe-on-fetch via `load_and_watch`,
+  auto-republish); remaining work sharpened: change-level commits, direct
+  stream consumer, published-heads tracking. Ready to start.
 
 ## Don't (without checking with Nick)
 

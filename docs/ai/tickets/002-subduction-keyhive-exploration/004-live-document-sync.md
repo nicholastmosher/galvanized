@@ -4,6 +4,29 @@
 
 IN_PROGRESS
 
+> **2026-11-28 status refresh** (after tickets 005/006): most of this
+> ticket's plan landed with the NSH app work and the SUK port —
+> `NshRemoteHeadsObserver` exists and drives re-renders; the engine is
+> event-driven (no polling); editing auto-republishes on version bumps;
+> and (from 006) **every fetch now subscribes** via
+> `Subduction::load_and_watch(doc)`, so push subscriptions are already
+> registered. The remaining work, sharpened by 006's caveats:
+>
+> 1. **Change-level commits.** Publishing currently ships one whole-
+>    document `doc.save()` blob per publish. Move to fragment/change-level
+>    commits (upstream's `automerge_subduction_ingest` CLI implements the
+>    decomposition — port or mirror it). This makes the 006 render filter
+>    per-change precise instead of per-snapshot, makes revocation retention
+>    watermarks (`RetentionWatermark = ContentHeads<ChangeId>`) meaningful,
+>    and stops re-sending whole documents.
+> 2. **Direct stream consumer.** Replace the heads-observer refetch loop
+>    with a persistent `load_and_watch` consumer per open document (the
+>    stream already yields per-item data; it is the subscription + update
+>    channel in one).
+> 3. **Track published heads per document** so each edit publishes only
+>    the delta since the last published version (requires the DocHandle
+>    to remember its last-published automerge heads).
+
 ## Depends on
 
 - 001 (Subduction + Keyhive adoption — DECIDED)

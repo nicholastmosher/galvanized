@@ -32,10 +32,14 @@ updates.
 
 **Verified:**
 - EXECUTED: `cargo check --workspace` green; `cargo test -p galvanized-nsh
-  -p plugin-subduction` 13 passed; `cargo fmt` clean.
-- RELAYED: upstream API survey (subduction post-pull engine redesign:
-  effects `Config`, `build_composed`, `KeyhiveAccess`, `e2e.rs` reference
-  flows).
+  -p plugin-subduction` — 15 passed (incl. new `render_filter_gates_by_power`:
+  Admin renders / Read drops / unknown drops, with real signed items).
+- COMMITTED (window, with Nick; tree clean): `689c5bb` Port SUK sync;
+  `39eb477` + `fc42488`; `e4d99fa` materialization + guard; `e002bd2a`
+  render-filter tests; `b9cd89de` ticket 004 refresh.
+- NOT RUN: 006's UI-level two-peer smoke (Read edit → not rendered on
+  others; Edit grant → renders; editor read-only below Edit) — needs the
+  app running with two peers.
 
 **Handing to next session:**
 - Run the 006 smoke (two peers, Grant Read vs Edit vs revoke cases).
