@@ -885,35 +885,7 @@ impl SyncHandle {
         doc: &DocumentId,
         kind: &str,
     ) -> Option<Blob> {
-        let author_id = match Identifier::from_bytes(author.verifying_key().to_bytes()) {
-            Ok(id) => id,
-            Err(e) => {
-                tracing::warn!(error = %e, kind, "sync: dropping item with unusable author key");
-                return None;
-            }
-        };
-        let access = self
-            .hive
-            .lock()
-            .await
-            .access_for_doc(author_id, *doc)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, kind, "sync: access query failed; dropping item");
-                None
-            });
-        if matches!(access, Some(power) if power >= Power::Edit) {
-            Some(blob.clone())
-        } else {
-            tracing::warn!(
-                author = %hex::encode(author.verifying_key().to_bytes()),
-                access = ?access,
-                doc = %hex::encode(doc.as_bytes()),
-                kind,
-                "sync: dropping item (author holds < Edit on the document)"
-            );
-            None
-        }
+        render_filter(&*self.hive.lock().await, author, blob, doc, kind).await
     }
 
     /// [`fetch_document`](Self::fetch_document) with retries (Q5-a:
@@ -1001,6 +973,45 @@ impl SyncHandle {
     }
 }
 
+/// The render filter (ticket 006, Option 1): the item's author must hold
+/// at least [`Power::Edit`] on `doc` in `hive`, else the blob is dropped
+/// (logged). Storage keeps everything; every replica applies the same
+/// filter because certificates are SUK-synced.
+async fn render_filter(
+    hive: &Hive,
+    author: &VerifiedAuthor,
+    blob: &Blob,
+    doc: &DocumentId,
+    kind: &str,
+) -> Option<Blob> {
+    let author_id = match Identifier::from_bytes(author.verifying_key().to_bytes()) {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(error = %e, kind, "sync: dropping item with unusable author key");
+            return None;
+        }
+    };
+    let access = hive
+        .access_for_doc(author_id, *doc)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, kind, "sync: access query failed; dropping item");
+            None
+        });
+    if matches!(access, Some(power) if power >= Power::Edit) {
+        Some(blob.clone())
+    } else {
+        tracing::warn!(
+            author = %hex::encode(author.verifying_key().to_bytes()),
+            access = ?access,
+            doc = %hex::encode(doc.as_bytes()),
+            kind,
+            "sync: dropping item (author holds < Edit on the document)"
+        );
+        None
+    }
+}
+
 /// Convert a hex-encoded 32-byte document ID to a [`SedimentreeId`].
 #[must_use]
 pub fn hex_to_sed_id(hex_id: &str) -> SedimentreeId {
@@ -1041,4 +1052,134 @@ async fn handle_incoming(incoming: Incoming, handler: Arc<SubductionHandler>) ->
     })?;
     tracing::info!("subduction: incoming connection fully handled");
     Ok(())
+}
+
+#[cfg(test)]
+mod materialize_tests {
+    use super::*;
+    use crate::keyhive::KeyhiveHandle;
+    use subduction_crypto::{
+        signed::Signed, verified_meta::VerifiedMeta, verified_signature::VerifiedSignature,
+    };
+
+    /// Sign a `LooseCommit` payload as `signer_bytes` and pair it with
+    /// `blob`, producing a verified item like the ones the load stream
+    /// yields (author extracted from a verified signature).
+    async fn signed_item(
+        signer_bytes: &[u8; 32],
+        sed_id: SedimentreeId,
+        blob: Blob,
+    ) -> VerifiedMeta<LooseCommit> {
+        let signer = MemorySigner::from_bytes(signer_bytes);
+        let meta = BlobMeta::new(&blob);
+        // Use a hash of the blob as the commit ID (same as publish_document).
+        let hash = blake3::hash(blob.as_slice());
+        let mut commit_bytes = [0u8; 32];
+        commit_bytes.copy_from_slice(hash.as_bytes());
+        let commit_id = CommitId::new(commit_bytes);
+        let loose = LooseCommit::new(sed_id, commit_id, std::collections::BTreeSet::new(), meta)
+            .expect("loose commit is valid");
+        let verified = Signed::seal::<Sendable, _>(&signer, loose).await;
+        VerifiedMeta::new(verified, blob).expect("blob matches metadata")
+    }
+
+    #[test]
+    fn render_filter_gates_by_power() {
+        let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
+        runtime.block_on(async {
+            // The document owner's hive.
+            let (owner, _) = KeyhiveHandle::create().await.expect("owner keyhive");
+            // Authors: an Admin-granted peer, a Read-granted peer, and an
+            // unknown peer (no contact card exchanged).
+            let (admin, admin_signer_bytes) = KeyhiveHandle::create().await.expect("admin");
+            let (reader, reader_signer_bytes) = KeyhiveHandle::create().await.expect("reader");
+            let (outsider, outsider_signer_bytes) =
+                KeyhiveHandle::create().await.expect("outsider");
+
+            let doc_hex = owner.create_document().await.expect("create document");
+            let sed_id = hex_to_sed_id(&doc_hex);
+            let doc = DocumentId::from(
+                Identifier::from_bytes(*sed_id.as_bytes()).expect("doc id is an identifier"),
+            );
+
+            // The owner learns the authors' identities via contact cards.
+            let admin_card = admin.generate_contact_card().await.expect("admin card");
+            let reader_card = reader.generate_contact_card().await.expect("reader card");
+            owner
+                .receive_contact_card(&admin_card)
+                .await
+                .expect("admin known");
+            owner
+                .receive_contact_card(&reader_card)
+                .await
+                .expect("reader known");
+            // Grants: Admin for one, Read for the other.
+            owner
+                .add_member(
+                    &admin.identity_hex(),
+                    &doc_hex,
+                    keyline::power::Power::Admin,
+                )
+                .await
+                .expect("admin grant");
+            owner
+                .add_member(
+                    &reader.identity_hex(),
+                    &doc_hex,
+                    keyline::power::Power::Read,
+                )
+                .await
+                .expect("read grant");
+
+            let blob = Blob::new(b"snapshot bytes".to_vec());
+            let admin_item = signed_item(&admin_signer_bytes, sed_id, blob.clone()).await;
+            let reader_item = signed_item(&reader_signer_bytes, sed_id, blob.clone()).await;
+            let outsider_item = signed_item(&outsider_signer_bytes, sed_id, blob).await;
+
+            let hive = owner.hive();
+            // Admin ≥ Edit renders.
+            let rendered = render_filter(
+                &hive,
+                &admin_item.verified_author(),
+                admin_item.blob(),
+                &doc,
+                "commit",
+            )
+            .await;
+            assert!(rendered.is_some(), "an Admin author renders");
+            // Read < Edit is dropped at render.
+            let dropped = render_filter(
+                &hive,
+                &reader_item.verified_author(),
+                reader_item.blob(),
+                &doc,
+                "commit",
+            )
+            .await;
+            assert!(dropped.is_none(), "a Read author is dropped");
+            // An unknown author is dropped.
+            let unknown = render_filter(
+                &hive,
+                &outsider_item.verified_author(),
+                outsider_item.blob(),
+                &doc,
+                "commit",
+            )
+            .await;
+            assert!(unknown.is_none(), "an unknown author is dropped");
+
+            // Sanity: the author extracted from the verified signature is the
+            // same identity the hive granted (the shared-signer mapping).
+            let _ = outsider; // silence unused for readability
+        });
+    }
+
+    #[test]
+    fn editor_grant_levels_order_admin_over_edit() {
+        // The filter keys on Power::Edit; Admin implies Edit. Guard the
+        // ordering against upstream changes.
+        assert!(keyline::power::Power::Admin >= keyline::power::Power::Edit);
+        assert!(keyline::power::Power::Edit >= keyline::power::Power::Read);
+        assert!(keyline::power::Power::Read >= keyline::power::Power::Relay);
+    }
 }
