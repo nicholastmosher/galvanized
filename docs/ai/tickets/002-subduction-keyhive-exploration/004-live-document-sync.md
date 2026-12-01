@@ -10,22 +10,34 @@ IN_PROGRESS
 > event-driven (no polling); editing auto-republishes on version bumps;
 > and (from 006) **every fetch now subscribes** via
 > `Subduction::load_and_watch(doc)`, so push subscriptions are already
-> registered. The remaining work, sharpened by 006's caveats:
+> registered.
 >
-> 1. **Change-level commits.** Publishing currently ships one whole-
->    document `doc.save()` blob per publish. Move to fragment/change-level
->    commits (upstream's `automerge_subduction_ingest` CLI implements the
->    decomposition — port or mirror it). This makes the 006 render filter
->    per-change precise instead of per-snapshot, makes revocation retention
->    watermarks (`RetentionWatermark = ContentHeads<ChangeId>`) meaningful,
->    and stops re-sending whole documents.
-> 2. **Direct stream consumer.** Replace the heads-observer refetch loop
->    with a persistent `load_and_watch` consumer per open document (the
->    stream already yields per-item data; it is the subscription + update
->    channel in one).
-> 3. **Track published heads per document** so each edit publishes only
->    the delta since the last published version (requires the DocHandle
->    to remember its last-published automerge heads).
+> **Item 1 (change-level commits) LANDED 2026-11-28** (`decompose.rs`,
+> mirroring upstream `automerge_subduction_ingest`): `publish_document`
+> now maps the document's fragment tree onto the sedimentree — one
+> `LooseCommit` + change-chunk blob per automerge change, plus level-1
+> bundle fragments for sync-bandwidth dedup — and `fetch_document`
+> renders from authorized change chunks topologically (Kahn order; a
+> chunk whose parent was dropped stalls with its causal future).
+> Consequences: the 006 render filter is now per-change precise;
+> revocation retention approximates upstream's watermark semantics
+> (causal reachability of authorized chunks); unchanged chunks are not
+> re-transferred (fingerprint diffing). Round-trip unit-tested
+> byte-identically; ordering and stall semantics unit-tested.
+>
+> Remaining:
+>
+> 2. **Published-heads tracking per DocHandle** — each edit currently
+>    decomposes the *whole* document (correct: chunks dedup and the
+>    fingerprint diff keeps the wire delta small, but decomposition is
+>    O(history) per keystroke). Track the last-published automerge heads
+>    on the `DocHandle` and publish only the delta.
+> 3. **Optional:** a persistent `load_and_watch` consumer per open doc
+>    (the heads-observer refetch loop works today; a consumer would avoid
+>    re-collecting on every heads event).
+> 4. **Optional:** render from level-1 bundle fragments when level-0
+>    chunks are missing (currently: bundles dedup bandwidth only; two
+>    galvanized peers always publish level-0).
 
 ## Depends on
 

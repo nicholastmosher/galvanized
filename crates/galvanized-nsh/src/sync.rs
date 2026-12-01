@@ -24,7 +24,6 @@
 //! The accept loop (incoming connections) runs in a detached NSH task.
 //! Dialing is async and called from `spawn_detached`.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,18 +43,14 @@ use iroh::{
 use keyhive_core::principal::document::id::DocumentId;
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
+use sedimentree_core::blob::Blob;
 use sedimentree_core::codec::{
     decode::Decode,
     encode::Encode,
     error::{DecodeError, InvalidSchema},
 };
 use sedimentree_core::depth::CountLeadingZeroBytes;
-use sedimentree_core::{
-    blob::{Blob, BlobMeta},
-    id::SedimentreeId,
-    loose_commit::{LooseCommit, id::CommitId},
-    sedimentree::Sedimentree,
-};
+use sedimentree_core::id::SedimentreeId;
 use serde::{Deserialize, Serialize};
 use subduction_core::{
     authenticated::Authenticated,
@@ -85,6 +80,7 @@ use subduction_keyhive::{
     wire::KEYHIVE_SCHEMA,
 };
 
+use crate::decompose;
 use crate::keyhive::{Hive, HivePolicy};
 
 // ============================================================================
@@ -754,25 +750,18 @@ impl SyncHandle {
         Ok(peer_id)
     }
 
-    /// Publish an Automerge document to connected peers via subduction.
-    ///
-    /// Saves the doc as a single blob in a sedimentree and calls
-    /// `add_sedimentree`. Connected peers receive it through the
-    /// subduction sync engine.
+    /// Publish an Automerge document to connected peers via subduction
+    /// as **change-level commits** (ticket 004 item 1): [`decompose`]
+    /// maps the document's fragment tree onto a sedimentree — one
+    /// [`LooseCommit`] + change-chunk blob per automerge change, plus
+    /// level-1 bundle fragments for dedup — and `add_sedimentree` signs
+    /// each item with this peer's signer, then syncs to all peers. The
+    /// sync engine's fingerprint diffing means unchanged chunks are not
+    /// re-transferred.
     pub async fn publish_document(&self, doc: &Automerge, sed_id: SedimentreeId) -> Result<()> {
-        tracing::info!(?sed_id, "sync: publishing document");
-        let doc_bytes = doc.save();
-        let blob = Blob::new(doc_bytes);
-        let meta = BlobMeta::new(&blob);
-        // Use a hash of the blob as the commit ID.
-        let hash = blake3::hash(blob.as_slice());
-        let mut commit_bytes = [0u8; 32];
-        commit_bytes.copy_from_slice(hash.as_bytes());
-        let commit_id = CommitId::new(commit_bytes);
-        let loose = LooseCommit::new(sed_id, commit_id, std::collections::BTreeSet::new(), meta)
-            .map_err(|e| anyhow!("loose commit error: {e}"))?;
-        let sedimentree = Sedimentree::new(vec![], vec![loose]);
-        let blobs = vec![blob];
+        tracing::info!(?sed_id, "sync: publishing document (change-level)");
+        let (sedimentree, blobs) =
+            decompose::decompose(doc, sed_id).map_err(|e| anyhow!("decompose error: {e}"))?;
         self.subduction
             .add_sedimentree(sed_id, sedimentree, blobs, CallTimeout::Uncapped)
             .await
@@ -800,9 +789,9 @@ impl SyncHandle {
         );
         let mut updates = self.subduction.load_and_watch(sed_id);
         let started = std::time::Instant::now();
-        // Dedup by (kind, blob bytes); BTreeMap keeps the concatenation order
-        // deterministic across replicas.
-        let mut blobs: BTreeMap<(u8, Vec<u8>), Blob> = BTreeMap::new();
+        // Authorize each verified item (ticket 006), then render
+        // causally (ticket 004 item 1).
+        let mut items: Vec<decompose::RenderItem> = Vec::new();
         let mut scan_checked = false;
         let mut peer_round_done = false;
 
@@ -822,22 +811,28 @@ impl SyncHandle {
 
             match event {
                 Some(Ok(StoredEvent::Item(StoredItem::Commit(item)))) => {
+                    // Level-0: one automerge change per item — the unit the
+                    // render filter and the topological renderer work on.
                     if let Some(blob) = self
                         .authorize_render(&item.verified_author(), item.blob(), &doc_id, "commit")
                         .await
                     {
-                        blobs.insert((0, blob.as_slice().to_vec()), blob);
+                        items.push(decompose::RenderItem {
+                            blob,
+                            head: item.payload().head(),
+                            parents: item.payload().parents().clone(),
+                        });
                     }
                 }
                 Some(Ok(StoredEvent::Item(StoredItem::Fragment(item)))) => {
-                    if let Some(blob) = self
-                        .authorize_render(&item.verified_author(), item.blob(), &doc_id, "fragment")
-                        .await
-                    {
-                        blobs.insert((1, blob.as_slice().to_vec()), blob);
-                    }
+                    // Level-1+: bundled spans. Kept in sync for bandwidth
+                    // dedup; rendering reads change-level (level-0) items.
+                    tracing::debug!(
+                        head = ?item.payload().head(),
+                        "sync: received bundle fragment (not used for rendering)"
+                    );
                 }
-                Some(Ok(StoredEvent::RescanRequired)) => blobs.clear(),
+                Some(Ok(StoredEvent::RescanRequired)) => items.clear(),
                 Some(Ok(StoredEvent::StorageChecked)) => {
                     scan_checked = true;
                     if scan_checked && peer_round_done {
@@ -862,15 +857,17 @@ impl SyncHandle {
         }
         drop(updates); // cancels this observation scope; subscriptions persist node-side
 
-        if blobs.is_empty() {
+        if items.is_empty() {
             tracing::info!(?sed_id, "sync: no authorized commits to render");
             return Ok(None);
         }
-        let mut all_bytes = Vec::new();
-        for blob in blobs.into_values() {
-            all_bytes.extend_from_slice(blob.as_slice());
-        }
-        let doc = Automerge::load(&all_bytes).map_err(|e| anyhow!("Automerge::load error: {e}"))?;
+        let Some(doc) = decompose::render(&items) else {
+            tracing::info!(
+                ?sed_id,
+                "sync: authorized set rendered nothing (all stalls)"
+            );
+            return Ok(None);
+        };
         tracing::info!(?sed_id, "sync: materialized document rendered");
         Ok(Some(doc))
     }
@@ -1058,9 +1055,11 @@ async fn handle_incoming(incoming: Incoming, handler: Arc<SubductionHandler>) ->
 mod materialize_tests {
     use super::*;
     use crate::keyhive::KeyhiveHandle;
-    use subduction_crypto::{
-        signed::Signed, verified_meta::VerifiedMeta, verified_signature::VerifiedSignature,
+    use sedimentree_core::{
+        blob::BlobMeta,
+        loose_commit::{LooseCommit, id::CommitId},
     };
+    use subduction_crypto::{signed::Signed, verified_meta::VerifiedMeta};
 
     /// Sign a `LooseCommit` payload as `signer_bytes` and pair it with
     /// `blob`, producing a verified item like the ones the load stream

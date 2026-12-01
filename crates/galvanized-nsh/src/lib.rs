@@ -7,6 +7,7 @@
 //!   user generate a contact card, paste a remote contact card to register
 //!   a contact, and create documents with petnames (Onomancy name system).
 
+mod decompose;
 mod doc_binding;
 mod keyhive;
 mod onomancy;

@@ -73,7 +73,7 @@ now holds the implementation investigation:
   over the tokio runtime. Full `cargo build --workspace` green.
 - **004** (live-document sync) — IN_PROGRESS; blocked until 005 opens
   the fetch/put gates.
-- **005** (`suk-keyhive-event-sync`) — DONE: implemented (path deps +
+- **005** (`suk-keyhive-event-sync`) — **DONE**: implemented (path deps +
   patch, wire enum, composite handler, upstream `HivePolicy`, `ChangeId`,
   periodic SUK sync, fetch retry) and **runtime-verified by Nick's
   two-peer smoke (2026-11-28)**: connect ✓, contacts ✓, create + grant ✓,
@@ -88,7 +88,16 @@ now holds the implementation investigation:
   doc-list change, as documented). Transport put gate unchanged (Q2-A).
   Remaining nuance (no ticket): guard re-trigger could hook grant events
   for an instant flip without re-fetch. Whole-doc snapshot granularity +
-  simplified revocation retention are 004's remainder. The
+  simplified revocation retention were 004's remainder — now addressed by
+  the 004 item-1 landing below.
+- **004** (`live-document-sync`) — item 1 LANDED (2026-11-28):
+  change-level publishing via `decompose.rs` (upstream-compatible fragment
+  decomposition; one LooseCommit + change chunk per automerge change;
+  level-1 bundles for dedup) and causal rendering (topological; dropped
+  authors stall their causal future — watermark-approximate).
+  Byte-identical round-trip + ordering + stall tests. Remaining:
+  published-heads tracking (delta-only publish), optional persistent
+  stream consumer, optional level-1 rendering. The
   enforcement core is unit-tested with real signed items
   (`render_filter_gates_by_power`: Admin renders, Read dropped, unknown
   dropped — 2026-11-28); committed as `e002bd2a` alongside the render-
