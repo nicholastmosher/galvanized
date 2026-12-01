@@ -97,9 +97,14 @@ now holds the implementation investigation:
   their causal future — watermark-approximate); (2) delta-only publish:
   `DocHandle.published_heads` + `publish_document(doc, sed, since)` +
   empty-snapshot anchor for never-edited docs (preserves fetch-before-
-  first-edit). Byte-identical round-trip, ordering, stall, delta, and
-  anchor tests — 20 green. Remaining (optional): persistent stream
-  consumer; level-1 rendering. Next verification: two-peer delta smoke. The
+  first-edit). **Also 2026-11-28: typing-jitter fix** — remote updates now
+  CRDT-merge (`DocHandle::merge_remote`, heads-diff gating) instead of
+  `replace_doc` (the echo of our own publish was clobbering in-flight
+  keystrokes; see KNOWN_TRAPS); heads notifications coalesced per batch
+  and refetch is per-document. Byte-identical round-trip, ordering,
+  stall, delta, anchor, echo-no-op, and keystroke-survival tests — 22
+  green. Remaining (optional): persistent stream consumer; level-1
+  rendering. The
   enforcement core is unit-tested with real signed items
   (`render_filter_gates_by_power`: Admin renders, Read dropped, unknown
   dropped — 2026-11-28); committed as `e002bd2a` alongside the render-

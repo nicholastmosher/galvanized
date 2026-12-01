@@ -25,6 +25,22 @@ keyhive state (delegations/CGKA ops) must reach it via the SUK event protocol
 (`subduction_keyhive`), ported into `galvanized-nsh` on 2026-11-28
 (ticket `002-subduction-keyhive-exploration/005`).
 
+## Remote doc updates must CRDT-merge, never `replace_doc`
+
+**Evidence:** Fast typing jittered and occasionally undid keystrokes.
+Root cause: every heads notification — **including the echo of our own
+publish** (the responder's heads ride our outgoing sync response) — drove
+`fetch_document` → `replace_doc` in the live-sync loop. A keystroke typed
+during the collect window is absent from storage, so the replace clobbered
+it; it also reset `published_heads`, causing full-history republish churn.
+**Fix:** `DocHandle::merge_remote` (CRDT `Automerge::merge`, heads-diff
+detected — automerge's `merge` returns post-merge heads, NOT the added
+changes); the live-sync loop coalesces heads notifications (drain 
+channel per batch), refetches only the doc the notification names, and
+merges; `replace_doc` remains only for initial materialization of a fetched
+doc into an empty handle. (2026-11-28, 22 tests incl.
+`merge_remote_preserves_in_flight_local_edits`.)
+
 ## crates.io + path dep for the same crate duplicates types — patch it
 
 **Evidence:** pulling `subduction_*` as path deps (their manifests need

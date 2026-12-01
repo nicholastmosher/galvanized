@@ -107,6 +107,14 @@ impl DocHandle {
     /// Replace the internal Automerge doc with a new one (e.g. fetched
     /// from a remote peer). Bumps the version so all views
     /// re-hydrate.
+    /// Replace the internal Automerge doc with a new one (used for the
+    /// INITIAL materialization of a fetched document, when the local doc is
+    /// empty). Bumps the version so all views re-hydrate.
+    ///
+    /// For subsequent remote updates, use [`merge_remote`](Self::merge_remote)
+    /// instead: `replace_doc` wholesale-clobbers, so any write that landed
+    /// while the fetch was in flight would be lost (the "undoes a
+    /// keystroke" bug).
     pub fn replace_doc(&self, doc: Automerge) {
         {
             let mut old_doc = self.doc.lock().expect("doc mutex");
@@ -118,6 +126,37 @@ impl DocHandle {
         // local edit publishes the full history under our signature
         // (publisher-authorized per the 006 materializer model).
         self.published_heads.set(Vec::new());
+    }
+
+    /// Merge a fetched document into the local doc with CRDT semantics —
+    /// never a clobber. Returns `true` when the merge **added** changes,
+    /// and only then bumps the remote version so views re-hydrate. Our own
+    /// publish echo (the responder's heads of our own push) therefore
+    /// merges as a no-op and does not disturb in-flight keystrokes.
+    ///
+    /// Leaves `published_heads` alone: the pointer still describes what we
+    /// published, independent of what we merged.
+    pub fn merge_remote(&self, remote: Automerge) -> bool {
+        let mut remote = remote;
+        let added = {
+            let mut doc = self.doc.lock().expect("doc mutex");
+            let before = doc.get_heads();
+            // automerge's `merge` returns the post-merge heads, not the
+            // added changes — detect the change by heads diff.
+            let after = match doc.merge(&mut remote) {
+                Ok(heads) => heads,
+                Err(e) => {
+                    tracing::warn!(error = %e, "merge_remote failed; keeping local doc");
+                    return false;
+                }
+            };
+            after != before
+        };
+        if !added {
+            return false;
+        }
+        self.remote_version.update(|v| *v += 1);
+        true
     }
 
     /// Read from the doc (no notification).
@@ -541,6 +580,86 @@ mod tests {
 
             view.update(|d| d.title = "Hello".to_string());
             assert_eq!(view.data().get_untracked().title, "Hello");
+        });
+    }
+
+    #[test]
+    fn merge_remote_applies_changes_and_bumps_remote_version() {
+        with_runtime(|| {
+            let local = DocHandle::new();
+            let remote_doc = {
+                let mut remote = Automerge::new();
+                let mut tx = remote.transaction();
+                let _ = tx.put(automerge::ROOT, "title", "from peer");
+                tx.commit();
+                remote
+            };
+            let remote_before = local.remote_version().get_untracked();
+
+            let changed = local.merge_remote(remote_doc.clone());
+            assert!(changed, "first merge adds changes");
+            assert!(
+                local.remote_version().get_untracked() > remote_before,
+                "views re-hydrate after a real merge"
+            );
+            local.read(|am| {
+                // The change is present in the local doc.
+                assert!(!am.get_heads().is_empty());
+            });
+
+            // Merging the same data again is a no-op: no version bump, no
+            // re-hydrate (the publish-echo case).
+            let remote_after_1 = local.remote_version().get_untracked();
+            let changed_again = local.merge_remote(remote_doc);
+            assert!(!changed_again, "an echo merge adds nothing");
+            assert_eq!(
+                local.remote_version().get_untracked(),
+                remote_after_1,
+                "no re-hydrate on the echo"
+            );
+        });
+    }
+
+    #[test]
+    fn merge_remote_preserves_in_flight_local_edits() {
+        with_runtime(|| {
+            let local = DocHandle::new();
+            // Simulate: the user typed while a fetch was in flight.
+            local.write(|am| {
+                let mut tx = am.transaction();
+                let _ = tx.put(automerge::ROOT, "title", "local keystroke");
+                tx.commit();
+            });
+            // The fetched render predates the keystroke.
+            let stale_remote = {
+                let mut remote = Automerge::new();
+                let mut tx = remote.transaction();
+                let _ = tx.put(automerge::ROOT, "body", "from peer");
+                tx.commit();
+                remote
+            };
+
+            assert!(local.merge_remote(stale_remote), "remote change merges");
+            local.read(|am| {
+                let (value, _) = am
+                    .get(automerge::ROOT, "title")
+                    .expect("get succeeds")
+                    .expect("local title exists");
+                assert_eq!(
+                    value,
+                    automerge::Value::from("local keystroke"),
+                    "the in-flight keystroke survived the merge"
+                );
+                let (value, _) = am
+                    .get(automerge::ROOT, "body")
+                    .expect("get succeeds")
+                    .expect("remote body exists");
+                assert_eq!(
+                    value,
+                    automerge::Value::from("from peer"),
+                    "the remote change merged in"
+                );
+            });
         });
     }
 

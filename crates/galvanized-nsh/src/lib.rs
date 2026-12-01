@@ -144,29 +144,63 @@ pub fn App() -> impl IntoElement {
                                                         let doc_anchors = doc_anchors;
                                                         spawn_detached(async move {
                                                             let mut heads_rx = heads_rx;
-                                                            while let Some((_sed_id, _heads)) = heads_rx.recv().await {
-                                                                tracing::info!("live-sync: remote heads update received");
-                                                                let sh = sync_handle.with(|s| s.clone());
-                                                                let handles = doc_handles.with(|v| v.clone());
+                                                            while let Some((sed_id, _heads)) =
+                                                                heads_rx.recv().await
+                                                            {
+                                                                // Coalesce: sync answers arrive in
+                                                                // bursts (a publish echoes on every
+                                                                // connection), so drain the channel and
+                                                                // fetch each touched doc once per batch.
+                                                                let mut ids = vec![sed_id];
+                                                                while let Ok((id, _)) =
+                                                                    heads_rx.try_recv()
+                                                                {
+                                                                    ids.push(id);
+                                                                }
+                                                                ids.sort();
+                                                                ids.dedup();
+
+                                                                tracing::info!(
+                                                                    count = ids.len(),
+                                                                    "live-sync: remote heads update received"
+                                                                );
+                                                                let sh =
+                                                                    sync_handle.with(|s| s.clone());
+                                                                let handles = doc_handles
+                                                                    .with(|v| v.clone());
                                                                 let anchors = doc_anchors.get();
                                                                 if let Some(sh) = sh {
-                                                                    for (_i, handle) in handles.iter().enumerate() {
-                                                                        if let Some(anchor_str) = anchors.get(_i) {
-                                                                            if let Ok(anchor) = onomancy::parse_anchor(anchor_str) {
-                                                                                let sed_id = sedimentree_core::id::SedimentreeId::new(
-                                                                                    anchor.verifying_key().to_bytes(),
-                                                                                );
-                                                                                let handle = handle.clone();
-                                                                                let sh = sh.clone();
-                                                                                spawn_detached(async move {
-                                                                                    match sh.fetch_document(sed_id).await {
-                                                                                        Ok(Some(new_doc)) => handle.replace_doc(new_doc),
-                                                                                        Ok(None) => {}
-                                                                                        Err(e) => tracing::warn!(?e, "live-sync fetch failed"),
+                                                                    for id in ids {
+                                                                        // Refetch only the doc the
+                                                                        // notification is about.
+                                                                        let handle = handles
+                                                                            .iter()
+                                                                            .enumerate()
+                                                                            .find_map(|(i, h)| {
+                                                                                anchors.get(i).and_then(|a| {
+                                                                                    match onomancy::parse_anchor(a) {
+                                                                                        Ok(anchor) if anchor.verifying_key().to_bytes() == *id.as_bytes() => Some(h.clone()),
+                                                                                        _ => None,
                                                                                     }
-                                                                                });
+                                                                                })
+                                                                            });
+                                                                        let Some(handle) = handle else {
+                                                                            continue;
+                                                                        };
+                                                                        let sh = sh.clone();
+                                                                        spawn_detached(async move {
+                                                                            match sh.fetch_document(id).await {
+                                                                                Ok(Some(new_doc)) => {
+                                                                                    // CRDT merge, never a clobber
+                                                                                    // (local keystrokes survive).
+                                                                                    if handle.merge_remote(new_doc) {
+                                                                                        tracing::info!("live-sync: merged remote changes");
+                                                                                    }
+                                                                                }
+                                                                                Ok(None) => {}
+                                                                                Err(e) => tracing::warn!(?e, "live-sync fetch failed"),
                                                                             }
-                                                                        }
+                                                                        });
                                                                     }
                                                                 }
                                                             }

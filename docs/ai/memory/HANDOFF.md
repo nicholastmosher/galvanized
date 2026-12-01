@@ -17,13 +17,12 @@ subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
 **Live tree state:** clean through `457fc000` (Nick hardened the git rule).
 
 **In flight:**
-- 005 DONE, 006 DONE (Nick's smokes). **004 items 1+2 landed 2026-11-28**:
-  `decompose.rs` (change-level decomposition + causal render) and
-  **delta-only publishing** (`DocHandle.published_heads`,
-  `publish_document(doc, sed, since)`, empty-snapshot anchor for never-
-  edited docs preserving fetch-before-first-edit). 20 crate tests green.
+- 005 DONE, 006 DONE (Nick's smokes). **004 items 1+2 landed 2026-11-28**,
+  plus the typing-jitter fix (merge-never-replace + heads-batch coalescing
+  + per-doc refetch — KNOWN_TRAPS entry). 22 crate tests green.
   004 remainder is optional polish: persistent `load_and_watch` consumer;
   level-1 fragment rendering.
+- Pending: Nick re-smokes typing feel + delta-only wire behavior.
 - Deferred smalls: guard hook on grant events; ARCHITECTURE.md docs pass;
   upstream ask for a public collecting loader with authors.
 
@@ -33,11 +32,10 @@ subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
   Admin renders / Read drops / unknown drops, with real signed items).
 **Verified:**
 - EXECUTED: `cargo check --workspace` green; `cargo test -p galvanized-nsh
-  -p plugin-subduction` — 20 passed (new: delta-decompose, empty-anchor
-  render; existing: round trip, ordering, stall, power filter).
-- RUNTIME (by Nick): 005 + 006 scenarios. The 004 delta path (two peers:
-  edit → delta-only wire; shared fresh doc → fetchable) is the next
-  smoke.
+  -p plugin-subduction` — 22 passed (new: echo-merge no-op, in-flight
+  keystroke survives stale merge).
+- RUNTIME (by Nick): 005 + 006 scenarios; typing jitters reported and
+  root-caused to replace-on-echo (fix pending Nick's re-smoke).
 - Git discipline in force (DECISIONS 2026-11-28 git entry): propose exact
   commit lines; Nick runs them.
 
