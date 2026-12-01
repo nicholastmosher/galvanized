@@ -25,19 +25,31 @@ IN_PROGRESS
 > re-transferred (fingerprint diffing). Round-trip unit-tested
 > byte-identically; ordering and stall semantics unit-tested.
 >
-> Remaining:
+> **Item 2 (published-heads tracking) LANDED 2026-11-28** (delta-only
+> publish):
+> - `DocHandle` tracks `published_heads` (the automerge heads at the last
+>   successful publish; reset by `replace_doc` — a fetched doc is a
+>   different history, so the next local edit re-publishes its full
+>   history under the local publisher's signature, which the 006
+>   materializer accepts).
+> - `publish_document(doc, sed_id, since)` publishes only
+>   `get_changes(since)`: one `LooseCommit` per new change (deps as
+>   parents, change chunk as blob); no-op when nothing is new.
+> - The never-edited case keeps UI parity with the pre-change-level
+>   smoke: `publish_document` on a zero-change document emits an
+>   **empty-snapshot anchor** (`empty_anchor`: current `save()` bytes as
+>   one loose commit, head = blake3 of the blob) which the causal renderer
+>   accepts as a zero-op applied item — so a shared new document is
+>   fetchable and live-syncing before the first edit.
+> - `dashboard_view`'s auto-republish effect skips when already current and
+>   advances `published_heads` only after `Ok` (failed publishes retry
+>   their delta on the next version bump).
 >
-> 2. **Published-heads tracking per DocHandle** — each edit currently
->    decomposes the *whole* document (correct: chunks dedup and the
->    fingerprint diff keeps the wire delta small, but decomposition is
->    O(history) per keystroke). Track the last-published automerge heads
->    on the `DocHandle` and publish only the delta.
-> 3. **Optional:** a persistent `load_and_watch` consumer per open doc
->    (the heads-observer refetch loop works today; a consumer would avoid
->    re-collecting on every heads event).
-> 4. **Optional:** render from level-1 bundle fragments when level-0
->    chunks are missing (currently: bundles dedup bandwidth only; two
->    galvanized peers always publish level-0).
+> Remaining (optional): a persistent `load_and_watch` consumer per open
+> doc (the heads-observer refetch loop works today); rendering from
+> level-1 bundle fragments when level-0 chunks are missing. Runtime
+> smoke for the delta path (two peers: edit → delta-only wire traffic;
+> shared-fresh-doc → fetchable) is the next verification step.
 
 ## Depends on
 

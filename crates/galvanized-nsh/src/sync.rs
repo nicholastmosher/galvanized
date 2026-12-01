@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use automerge::Automerge;
+use automerge::{Automerge, ChangeHash};
 use data_encoding::BASE32_NOPAD;
 use future_form::{FutureForm, Sendable};
 use futures::{
@@ -750,18 +750,43 @@ impl SyncHandle {
         Ok(peer_id)
     }
 
-    /// Publish an Automerge document to connected peers via subduction
-    /// as **change-level commits** (ticket 004 item 1): [`decompose`]
-    /// maps the document's fragment tree onto a sedimentree — one
-    /// [`LooseCommit`] + change-chunk blob per automerge change, plus
-    /// level-1 bundle fragments for dedup — and `add_sedimentree` signs
-    /// each item with this peer's signer, then syncs to all peers. The
-    /// sync engine's fingerprint diffing means unchanged chunks are not
-    /// re-transferred.
-    pub async fn publish_document(&self, doc: &Automerge, sed_id: SedimentreeId) -> Result<()> {
-        tracing::info!(?sed_id, "sync: publishing document (change-level)");
-        let (sedimentree, blobs) =
-            decompose::decompose(doc, sed_id).map_err(|e| anyhow!("decompose error: {e}"))?;
+    /// Publish an Automerge document to connected peers via subduction as
+    /// **change-level commits, delta-only** (ticket 004 items 1+2):
+    ///
+    /// - `since` empty (fresh doc): full [`decompose::decompose`] — one
+    ///   [`LooseCommit`] + change-chunk blob per automerge change, plus
+    ///   level-1 bundle fragments for dedup; if the document has zero
+    ///   changes, publish the [`decompose::empty_anchor`] instead so peers
+    ///   can fetch the document before the first edit.
+    /// - `since` = the publisher's last-published heads: only the changes
+    ///   after them (nothing new → no-op).
+    ///
+    /// `add_sedimentree` signs each item with this peer's signer and syncs
+    /// to all peers; fingerprint diffing keeps unchanged chunks off the
+    /// wire.
+    pub async fn publish_document(
+        &self,
+        doc: &Automerge,
+        sed_id: SedimentreeId,
+        since: &[ChangeHash],
+    ) -> Result<()> {
+        tracing::info!(?sed_id, "sync: publishing document (delta-only)");
+        let (sedimentree, blobs) = if since.is_empty() {
+            if doc.get_changes_meta(&[]).is_empty() {
+                // Fresh, never-edited document: the empty-snapshot anchor.
+                decompose::empty_anchor(doc, sed_id)
+                    .map_err(|e| anyhow!("empty anchor error: {e}"))?
+            } else {
+                decompose::decompose(doc, sed_id).map_err(|e| anyhow!("decompose error: {e}"))?
+            }
+        } else {
+            decompose::decompose_delta(doc, sed_id, since)
+                .map_err(|e| anyhow!("delta decompose error: {e}"))?
+        };
+        if blobs.is_empty() {
+            tracing::info!(?sed_id, "sync: nothing new since last publish");
+            return Ok(());
+        }
         self.subduction
             .add_sedimentree(sed_id, sedimentree, blobs, CallTimeout::Uncapped)
             .await

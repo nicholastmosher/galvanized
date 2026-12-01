@@ -349,9 +349,22 @@ pub fn dashboard_view(
                                 let h = rep_handle.clone();
                                 let s = rep_sh.clone();
                                 spawn_detached(async move {
+                                    // Delta-only publish (ticket 004 item 2):
+                                    // changes since the last successful
+                                    // publish; skip when already current.
+                                    let since = h.published_heads();
+                                    let heads_now = h.read(|am| am.get_heads());
+                                    if since == heads_now {
+                                        return;
+                                    }
                                     let doc = h.read(|am| am.clone());
-                                    if let Err(e) = s.publish_document(&doc, sed_id).await {
-                                        tracing::warn!(?e, "auto-republish failed");
+                                    match s.publish_document(&doc, sed_id, &since).await {
+                                        Ok(()) => {
+                                            h.set_published_heads(heads_now);
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(?e, "auto-republish failed");
+                                        }
                                     }
                                 });
                             });
@@ -509,18 +522,24 @@ fn documents_view(
                                             doc_anchors
                                                 .update(|v| v.push(format!("automerge:{a}")));
                                             let doc_handle = DocHandle::new();
-                                            // Publish the empty Automerge doc to subduction.
+                                            // Publish the empty-snapshot anchor
+                                            // so peers can fetch before the
+                                            // first edit, then track heads.
                                             let sh = sync_handle.with(|s| s.clone());
                                             if let Some(sh) = sh {
                                                 let sed_id =
                                                     crate::sync::hex_to_sed_id(&doc_id_hex);
                                                 let doc = doc_handle.read(|am| am.clone());
                                                 if let Err(e) =
-                                                    sh.publish_document(&doc, sed_id).await
+                                                    sh.publish_document(&doc, sed_id, &[]).await
                                                 {
                                                     tracing::warn!(
                                                         ?e,
                                                         "failed to publish document"
+                                                    );
+                                                } else {
+                                                    doc_handle.set_published_heads(
+                                                        doc_handle.read(|am| am.get_heads()),
                                                     );
                                                 }
                                             }

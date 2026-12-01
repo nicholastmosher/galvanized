@@ -52,6 +52,10 @@ pub struct DocHandle {
     /// [`DocView`] watches this instead of `version` so local writes
     /// don't trigger a re-hydrate (which would clobber the user's caret).
     remote_version: Signal<u64>,
+    /// The automerge heads as of the last successful publish (delta-only
+    /// publishing, ticket 004 item 2). Empty until the first publish, and
+    /// reset by `replace_doc` (a fetched doc is a different history).
+    published_heads: Signal<Vec<automerge::ChangeHash>>,
 }
 
 impl DocHandle {
@@ -68,6 +72,7 @@ impl DocHandle {
             doc: Arc::new(Mutex::new(doc)),
             version: signal(0_u64),
             remote_version: signal(0_u64),
+            published_heads: signal(Vec::new()),
         }
     }
 
@@ -77,12 +82,26 @@ impl DocHandle {
         self.version
     }
 
-    /// The remote version signal — bumped only by [`replace_doc`](Self::replace_doc).
+    /// The remote version signal — bumped only by [`replace_doc`]( Self::replace_doc).
     /// [`DocView`] watches this to re-hydrate on remote changes
     /// without clobbering local edits.
     #[must_use]
     pub fn remote_version(&self) -> Signal<u64> {
         self.remote_version
+    }
+
+    /// The automerge heads as of the last successful publish. Empty when
+    /// nothing has been published yet (fresh handle).
+    #[must_use]
+    pub fn published_heads(&self) -> Vec<automerge::ChangeHash> {
+        self.published_heads.get()
+    }
+
+    /// Record that this document's current heads were published. Call only
+    /// after a successful publish; on failure the pointer must stay put so
+    /// the next publish retries the same delta.
+    pub fn set_published_heads(&self, heads: Vec<automerge::ChangeHash>) {
+        self.published_heads.set(heads);
     }
 
     /// Replace the internal Automerge doc with a new one (e.g. fetched
@@ -94,6 +113,11 @@ impl DocHandle {
             *old_doc = doc;
         }
         self.remote_version.update(|v| *v += 1);
+        // The replaced doc is a different history (the remote's); our
+        // publish bookkeeping no longer describes it. Reset so the next
+        // local edit publishes the full history under our signature
+        // (publisher-authorized per the 006 materializer model).
+        self.published_heads.set(Vec::new());
     }
 
     /// Read from the doc (no notification).

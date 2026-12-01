@@ -90,14 +90,16 @@ now holds the implementation investigation:
   for an instant flip without re-fetch. Whole-doc snapshot granularity +
   simplified revocation retention were 004's remainder — now addressed by
   the 004 item-1 landing below.
-- **004** (`live-document-sync`) — item 1 LANDED (2026-11-28):
-  change-level publishing via `decompose.rs` (upstream-compatible fragment
-  decomposition; one LooseCommit + change chunk per automerge change;
-  level-1 bundles for dedup) and causal rendering (topological; dropped
-  authors stall their causal future — watermark-approximate).
-  Byte-identical round-trip + ordering + stall tests. Remaining:
-  published-heads tracking (delta-only publish), optional persistent
-  stream consumer, optional level-1 rendering. The
+- **004** (`live-document-sync`) — items 1+2 LANDED (2026-11-28):
+  (1) change-level publishing via `decompose.rs` (upstream-compatible;
+  one LooseCommit + change chunk per automerge change; level-1 bundles
+  for dedup) and causal rendering (topological; dropped authors stall
+  their causal future — watermark-approximate); (2) delta-only publish:
+  `DocHandle.published_heads` + `publish_document(doc, sed, since)` +
+  empty-snapshot anchor for never-edited docs (preserves fetch-before-
+  first-edit). Byte-identical round-trip, ordering, stall, delta, and
+  anchor tests — 20 green. Remaining (optional): persistent stream
+  consumer; level-1 rendering. Next verification: two-peer delta smoke. The
   enforcement core is unit-tested with real signed items
   (`render_filter_gates_by_power`: Admin renders, Read dropped, unknown
   dropped — 2026-11-28); committed as `e002bd2a` alongside the render-

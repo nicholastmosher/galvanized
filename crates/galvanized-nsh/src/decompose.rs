@@ -19,7 +19,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use automerge::Automerge;
+use automerge::{Automerge, ChangeHash};
+use blake3::hash;
 use sedimentree_core::{
     blob::{Blob, BlobMeta},
     fragment::Fragment,
@@ -108,6 +109,55 @@ pub fn decompose(
     Ok((Sedimentree::new(fragments, loose_commits), blobs))
 }
 
+/// The empty-snapshot anchor: the document's current bytes as a single
+/// loose commit, published when a document has zero automerge changes
+/// (freshly created, never edited). Without it, a peer sharing a newly
+/// created document would have nothing to fetch until the first edit.
+/// The head is the blake3 hash of the blob — there is no change hash for a
+/// zero-change document — and `render` accepts the chunk's zero-op load as
+/// `applied`, so the anchor materializes an empty document.
+pub fn empty_anchor(
+    doc: &Automerge,
+    sedimentree_id: SedimentreeId,
+) -> Result<(Sedimentree, Vec<Blob>), DecomposeError> {
+    let blob = Blob::new(doc.save());
+    let meta = BlobMeta::new(&blob);
+    let head = CommitId::new(*hash(blob.as_slice()).as_bytes());
+    let commit = LooseCommit::new(sedimentree_id, head, BTreeSet::new(), meta)?;
+    Ok((Sedimentree::new(vec![], vec![commit]), vec![blob]))
+}
+
+/// Decompose only the changes after `since` (the publisher's
+/// last-published heads; delta-only publishing, ticket 004 item 2).
+/// One [`LooseCommit`] per new change; no level-1 bundles (they only make
+/// sense at full-history scale — [`decompose`]).
+///
+/// # Errors
+///
+/// Errors if any loose commit fails wire-format validation.
+pub fn decompose_delta(
+    doc: &Automerge,
+    sedimentree_id: SedimentreeId,
+    since: &[ChangeHash],
+) -> Result<(Sedimentree, Vec<Blob>), DecomposeError> {
+    let mut commits = Vec::new();
+    let mut blobs = Vec::new();
+    for mut change in doc.get_changes(since) {
+        let blob = Blob::new(change.bytes().to_vec());
+        let m = BlobMeta::new(&blob);
+        let parents: BTreeSet<CommitId> =
+            change.deps().iter().map(|h| CommitId::new(h.0)).collect();
+        commits.push(LooseCommit::new(
+            sedimentree_id,
+            CommitId::new(change.hash().0),
+            parents,
+            m,
+        )?);
+        blobs.push(blob);
+    }
+    Ok((Sedimentree::new(vec![], commits), blobs))
+}
+
 /// Materialize authorized [`RenderItem`]s into an [`Automerge`].
 ///
 /// Applies change chunks in topological order (Kahn's algorithm; among the
@@ -136,15 +186,10 @@ pub fn render(items: &[RenderItem]) -> Option<Automerge> {
         };
         let item = pending.remove(&head).expect("head came from pending");
         match doc.load_incremental(item.blob.as_slice()) {
-            // A real change chunk applies at least one op.
-            Ok(n) if n > 0 => {
-                applied.insert(item.head);
-            }
+            // Any successful load counts, including the zero-op empty-
+            // snapshot anchor (an anchor materializes an empty doc).
             Ok(_) => {
-                tracing::warn!(
-                    head = ?item.head,
-                    "render: chunk applied zero ops; dropping it and everything causally after it"
-                );
+                applied.insert(item.head);
             }
             Err(e) => {
                 tracing::warn!(
@@ -259,5 +304,102 @@ mod tests {
 
         let rendered = render(&[item]);
         assert!(rendered.is_none(), "nothing renders without the parent");
+    }
+
+    #[test]
+    fn empty_anchor_materializes_an_empty_document() {
+        let doc = Automerge::new();
+        assert!(doc.get_changes_meta(&[]).is_empty());
+        let sed_id = SedimentreeId::new([7u8; 32]);
+
+        let (sedimentree, blobs) = empty_anchor(&doc, sed_id).expect("anchor");
+        assert_eq!(blobs.len(), 1);
+
+        let items: Vec<RenderItem> = sedimentree
+            .loose_commits()
+            .map(|c| {
+                let blob = blobs
+                    .iter()
+                    .find(|b| b.meta() == *c.blob_meta())
+                    .cloned()
+                    .expect("anchor blob");
+                RenderItem {
+                    blob,
+                    head: c.head(),
+                    parents: c.parents().clone(),
+                }
+            })
+            .collect();
+
+        // The anchor applies zero ops but still materializes the document —
+        // this is what lets a peer fetch a freshly created (never-edited)
+        // document before the first edit.
+        let rendered = render(&items).expect("the anchor renders an empty document");
+        assert!(rendered.get_heads().is_empty(), "empty doc has no heads");
+    }
+
+    #[test]
+    fn decompose_delta_yields_only_changes_after_since() {
+        let (doc, hashes) = sample_doc();
+        let sed_id = SedimentreeId::new([7u8; 32]);
+
+        // Delta since the first two changes: exactly the third.
+        let (delta, delta_blobs) = decompose_delta(&doc, sed_id, &hashes[..2]).expect("delta");
+        let commits: Vec<_> = delta.loose_commits().collect();
+        assert_eq!(commits.len(), 1, "one new change");
+        assert_eq!(commits[0].head(), CommitId::new(hashes[2].0));
+        assert_eq!(
+            commits[0].parents(),
+            &BTreeSet::from([CommitId::new(hashes[1].0)])
+        );
+        assert_eq!(delta_blobs.len(), 1);
+
+        // Full history + delta renders the original document.
+        let (base, base_blobs) = decompose_since_first_two(&doc, sed_id, &hashes);
+        let mut items = pair_loose(&base, &base_blobs);
+        items.extend(pair_loose(&delta, &delta_blobs));
+        let rendered = render(&items).expect("history plus delta renders");
+        assert_eq!(rendered.get_heads(), doc.get_heads());
+        assert_eq!(rendered.save(), doc.save());
+    }
+
+    /// A partial-history decomposition: only the changes in `keep`.
+    /// Stands in for a remote peer's already-synced prefix.
+    fn decompose_since_first_two(
+        doc: &Automerge,
+        sed_id: SedimentreeId,
+        hashes: &[automerge::ChangeHash],
+    ) -> (Sedimentree, Vec<Blob>) {
+        let (full, blobs) = decompose(doc, sed_id).expect("decompose");
+        let keep: BTreeSet<CommitId> = hashes[..2].iter().map(|h| CommitId::new(h.0)).collect();
+        let commits: Vec<LooseCommit> = full
+            .loose_commits()
+            .filter(|c| keep.contains(&c.head()))
+            .cloned()
+            .collect();
+        let kept: Vec<Blob> = blobs
+            .into_iter()
+            .filter(|b| commits.iter().any(|c| c.blob_meta() == &b.meta()))
+            .collect();
+        (Sedimentree::new(vec![], commits), kept)
+    }
+
+    /// Pair each loose commit with its blob by metadata.
+    fn pair_loose(sedimentree: &Sedimentree, blobs: &[Blob]) -> Vec<RenderItem> {
+        sedimentree
+            .loose_commits()
+            .map(|c| {
+                let blob = blobs
+                    .iter()
+                    .find(|b| b.meta() == *c.blob_meta())
+                    .cloned()
+                    .expect("every loose commit has its blob");
+                RenderItem {
+                    blob,
+                    head: c.head(),
+                    parents: c.parents().clone(),
+                }
+            })
+            .collect()
     }
 }
