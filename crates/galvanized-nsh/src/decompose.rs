@@ -246,6 +246,40 @@ mod tests {
     }
 
     #[test]
+    fn decompose_large_document_stays_change_level() {
+        // 64 sequential edits. Documented automerge behavior (2026-11-28):
+        // the fragment cache is call-order dependent — `fragments(0..=0)`
+        // first COMPACTS (56 changes bundled into one level-1 fragment,
+        // leaving 8 loose), while `fragments(1..)` first yields no cache at
+        // all. Our decompose probes `1..` first, so it stays fully per-change.
+        let mut doc = Automerge::new();
+        for i in 0..64 {
+            let mut tx = doc.transaction();
+            let _ = tx.put(automerge::ROOT, format!("k{i}"), i);
+            tx.commit();
+        }
+        let sed_id = SedimentreeId::new([7u8; 32]);
+
+        let (sedimentree, blobs) = decompose(&doc, sed_id).expect("decompose");
+        assert_eq!(
+            sedimentree.loose_commits().count(),
+            64,
+            "every change is a level-0 commit"
+        );
+        assert_eq!(
+            sedimentree.fragments().count(),
+            0,
+            "no bundles under our call order"
+        );
+        assert_eq!(blobs.len(), 64);
+
+        let items = pair_loose(&sedimentree, &blobs);
+        let rendered = render(&items).expect("full history renders");
+        assert_eq!(rendered.get_heads(), doc.get_heads());
+        assert_eq!(rendered.save(), doc.save());
+    }
+
+    #[test]
     fn decompose_render_round_trip() {
         let (doc, _hashes) = sample_doc();
         let sed_id = SedimentreeId::new([7u8; 32]);

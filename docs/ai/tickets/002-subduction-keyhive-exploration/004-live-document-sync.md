@@ -1,8 +1,10 @@
 # 004 — Live-document sync over Subduction: signal-driven reconcile/hydrate
 
-## Status
-
-IN_PROGRESS
+**Status:** DONE — all items implemented and runtime-verified (Nick's
+smokes: pairing, grant-based doc sharing, read-only + live-sync, escalation,
+delta-only typing). 2026-11-28.
+**Depends on:** 003 (handler — landed), 005 (SUK port — DONE), 006
+(Edit-gated materializer — DONE).
 
 > **2026-11-28 status refresh** (after tickets 005/006): most of this
 > ticket's plan landed with the NSH app work and the SUK port —
@@ -45,11 +47,66 @@ IN_PROGRESS
 >   advances `published_heads` only after `Ok` (failed publishes retry
 >   their delta on the next version bump).
 >
-> Remaining (optional): a persistent `load_and_watch` consumer per open
-> doc (the heads-observer refetch loop works today); rendering from
-> level-1 bundle fragments when level-0 chunks are missing. Runtime
-> smoke for the delta path (two peers: edit → delta-only wire traffic;
-> shared-fresh-doc → fetchable) is the next verification step.
+> **Item 1+2 landed; optional items declined with findings, ticket closed**.
+>
+> **Item 1 (change-level commits) LANDED 2026-11-28** (`decompose.rs`,
+> mirroring upstream `automerge_subduction_ingest`): `publish_document`
+> maps the document's fragment tree onto the sedimentree — one
+> `LooseCommit` + change-chunk blob per automerge change — and
+> `fetch_document` renders from authorized change chunks topologically
+> (Kahn order; a chunk whose parent was dropped stalls with its causal
+> future). The 006 render filter is now per-change precise; revocation
+> retention approximates upstream's watermark semantics (causal
+> reachability of authorized chunks); unchanged chunks are not
+> re-transferred (fingerprint diffing). Round-trip unit-tested
+> byte-identically; ordering and stall semantics unit-tested.
+>
+> **Item 2 (published-heads tracking) LANDED 2026-11-28** (delta-only
+> publish):
+> - `DocHandle` tracks `published_heads` (automerge heads at the last
+>   successful publish; reset by `replace_doc` — a fetched doc is a
+>   different history, so the next local edit re-publishes its full
+>   history under the local publisher's signature, which the 006
+>   materializer accepts).
+> - `publish_document(doc, sed_id, since)` publishes only
+>   `get_changes(since)`; no-op when nothing is new.
+> - The never-edited case keeps UI parity with the early smokes:
+>   `publish_document` on a zero-change document emits an
+>   **empty-snapshot anchor** (`empty_anchor`: current `save()` bytes as
+>   one loose commit, head = blake3 of the blob) which the causal renderer
+>   accepts as a zero-op applied item — so a shared new document is
+>   fetchable and live-syncing before the first edit.
+> - `dashboard_view`'s auto-republish effect skips when already current and
+>   advances `published_heads` only after `Ok` (failed publishes retry
+>   their delta on the next version bump).
+>
+> **Typing-jitter fix LANDED 2026-11-28** (from Nick's smoke feedback:
+> fast typing undid keystrokes): the live-sync loop now **CRDT-merges**
+> remote updates (`DocHandle::merge_remote`, heads-diff gating — automerge's
+> `merge` returns post-merge heads, not added changes) instead of
+> `replace_doc`, coalesces heads notifications per batch, and refetches
+> only the doc a notification names. The echo of our own publish merges
+> as a no-op. See KNOWN_TRAPS.
+>
+> **Optional items — both declined with findings**:
+>
+> - **Level-1 bundle rendering — declined.** Empirical finding (pinned by
+>   `decompose_large_document_stays_change_level`): automerge's fragment
+>   cache is call-order dependent — `fragments(0..=0)` first COMPACTS (56
+>   of 64 changes bundled), `fragments(1..)` first yields no cache. Our
+>   decompose probes `1..` first, so the sedimentree stays fully
+>   per-change (64 loose commits, zero bundles). Level-0 covers every
+>   change; bundles have no role between galvanized peers. Revisit only
+>   for interop with peers publishing pre-compacted bundles.
+> - **Persistent `load_and_watch` consumer — declined for now.** The
+>   heads-driven coalesced loop is runtime-verified; the 5s collect
+>   window is a cap, not the common path (early break at
+>   `StorageChecked` + first `PeerSynced`). Stream-push semantics of a
+>   persistent consumer could not be verified headlessly. Revisit on
+>   latency regression.
+>
+> Runtime-verified (Nick, 2026-11-28): pairing + doc sharing, read-only
+> + live sync, Read → Admin escalation, delta-only typing (smoke success).
 
 ## Depends on
 

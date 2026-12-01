@@ -90,21 +90,20 @@ now holds the implementation investigation:
   for an instant flip without re-fetch. Whole-doc snapshot granularity +
   simplified revocation retention were 004's remainder — now addressed by
   the 004 item-1 landing below.
-- **004** (`live-document-sync`) — items 1+2 LANDED (2026-11-28):
-  (1) change-level publishing via `decompose.rs` (upstream-compatible;
-  one LooseCommit + change chunk per automerge change; level-1 bundles
-  for dedup) and causal rendering (topological; dropped authors stall
-  their causal future — watermark-approximate); (2) delta-only publish:
-  `DocHandle.published_heads` + `publish_document(doc, sed, since)` +
-  empty-snapshot anchor for never-edited docs (preserves fetch-before-
-  first-edit). **Also 2026-11-28: typing-jitter fix** — remote updates now
-  CRDT-merge (`DocHandle::merge_remote`, heads-diff gating) instead of
-  `replace_doc` (the echo of our own publish was clobbering in-flight
-  keystrokes; see KNOWN_TRAPS); heads notifications coalesced per batch
-  and refetch is per-document. Byte-identical round-trip, ordering,
-  stall, delta, anchor, echo-no-op, and keystroke-survival tests — 22
-  green. Remaining (optional): persistent stream consumer; level-1
-  rendering. The
+- **004** (`live-document-sync`) — **DONE** (2026-11-28): items 1 (change-
+  level commits, `decompose.rs`) + 2 (delta-only publish,
+  `DocHandle.published_heads` + empty-snapshot anchor) landed and
+  runtime-verified (Nick's smokes incl. delta typing + reading live on
+  read-only peers); typing-jitter fix (CRDT-merge never replace;
+  coalesced heads batches; per-doc refetch — see KNOWN_TRAPS). Optional
+  items declined with findings (level-1 rendering: automerge cache is
+  call-order dependent — pinned by
+  `decompose_large_document_stays_change_level`; persistent consumer:
+  stream-push semantics unverifiable headlessly). 23 crate tests green.
+  **The exploration arc's sync/auth substrate is complete.**
+- Next arc (proposed, Nick's call): **ticket 007 — E2EE content**
+  (investigation + decision list first), then persistence seams,
+  Onomancy 002 scope ruling, domain-modeling UX. The
   enforcement core is unit-tested with real signed items
   (`render_filter_gates_by_power`: Admin renders, Read dropped, unknown
   dropped — 2026-11-28); committed as `e002bd2a` alongside the render-

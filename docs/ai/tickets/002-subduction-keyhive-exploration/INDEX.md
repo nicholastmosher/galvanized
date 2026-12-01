@@ -38,7 +38,7 @@ to adopt, then asks Nick.
 | 001 | Subduction + Keyhive exploration & adoption decision | DECIDED (Nick ruled "use the stack") | — |
 | 002 | Onomancy name system investigation | DRAFT (blocked: Nick) | 001 (soft — naming sits on Keyhive) |
 | 003 | Iroh `ProtocolHandler` for Subduction: implementation investigation | REFINED (all 8 decisions ruled; probes next) | 001 |
-| 004 | Live-document sync over Subduction: signal-driven reconcile/hydrate | IN_PROGRESS | 003 |
+| 004 | Live-document sync over Subduction: signal-driven reconcile/hydrate | DONE (items 1+2 landed + jitter fix; optionals declined w/ findings) | 003; pairs with 005/006 |
 | 005 | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 003; unblocks 004 |
 | 006 | Write-side access enforcement: Edit-gated materialization + editor guard | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 005 |
 
