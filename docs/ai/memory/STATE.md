@@ -102,16 +102,17 @@ now holds the implementation investigation:
   stream-push semantics unverifiable headlessly). 23 crate tests green.
   **The exploration arc's sync/auth substrate is complete.**
 - Next arc (proposed, Nick's call): **ticket 007 — E2EE content**
-  (investigation + decision list first), then persistence seams,
-  Onomancy 002 scope ruling, domain-modeling UX. The
-  enforcement core is unit-tested with real signed items
-  (`render_filter_gates_by_power`: Admin renders, Read dropped, unknown
-  dropped — 2026-11-28); committed as `e002bd2a` alongside the render-
-  filter extraction.
-- **004** (`live-document-sync`) — ticket refreshed 2026-11-28: landed
-  pieces recorded (observer, subscribe-on-fetch via `load_and_watch`,
-  auto-republish); remaining work sharpened: change-level commits, direct
-  stream consumer, published-heads tracking. Ready to start.
+  — **DRAFT written 2026-11-28** awaiting Nick's rulings on Q1–Q5:
+  ① per-change block sealing (`try_encrypt_content`, one block per
+  automerge change — upstream's intended granularity); ② `CommitId` stays
+  the automerge change hash (content ref = plaintext identity; ciphertext
+  digest is separate — REQUIRED by upstream); ③ real content heads
+  replace the `[0u8;32]` placeholder (needed for revocation watermarks);
+  ④ CGKA reader availability at grant time (prekey held via contact
+  cards); ⑤ enforcement split post-E2EE (BeKEM does not enforce Edit —
+  transport + 006 filter remain; Relay holds no content keys — confirmed;
+  no retro-revoke). Implementation plan P0–P2 in the ticket.
+  Then: persistence seams, Onomancy 002 scope ruling, domain-modeling UX.
 
 ## Don't (without checking with Nick)
 

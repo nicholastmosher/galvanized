@@ -19,11 +19,15 @@ subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
 **In flight:**
 - **Arc closed: 004 + 005 + 006 all DONE** (Nick's smokes: pairing/sharing,
   read-only + live sync, escalation, delta typing, smooth typing). 23
-  crate tests green (round-trip, ordering, stall, delta, anchor, echo
-  no-op, power filter, automerge-cache pin).
-- Proposed next arc (awaiting Nick): **ticket 007 — E2EE content**
-  (investigation + decision list, same shape as 005), then persistence
-  seams, Onomancy 002 scope ruling, domain-modeling UX.
+  crate tests green.
+- **Ticket 007 (E2EE) DRAFTED** — investigation done (subagent-mapped
+  keyhive content layer: `try_encrypt_content`/`try_decrypt_content`,
+  `EncryptedContent`/`Envelope`, `CiphertextStore` = arrival buffer with
+  deleting `mark_decrypted`, content ref = plaintext identity so
+  `CommitId` stays the automerge change hash, CGKA ops already flow via
+  SUK, Relay members hold no content keys, Read members CAN encrypt —
+  Edit stays a transport/materializer enforcement). Awaiting Nick on
+  Q1–Q5, then implement P0–P2.
 - Deferred smalls: guard hook on grant events (instant editable flip);
   ARCHITECTURE.md docs pass; upstream ask for a public collecting loader
   with authors.
@@ -34,20 +38,20 @@ subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
   Admin renders / Read drops / unknown drops, with real signed items).
 **Verified:**
 - EXECUTED: `cargo check --workspace` green; `cargo test -p galvanized-nsh
-  -p plugin-subduction` — 23 passed (incl. 004's suite: round trip,
-  ordering, stall, delta, anchor, echo no-op, keystroke survival,
-  automerge-cache pin, power filter).
-- RUNTIME (by Nick): 005 + 006 + 004 scenarios (final smoke: delta typing
-  smooth). Committed by Nick through the 004 window.
+  -p plugin-subduction` — 23 passed.
+- RELAYED: keyhive content-layer investigation (subagent report, cited in
+  ticket 007) — keyhive types/APIs (`try_encrypt_content`,
+  `EncryptedContent`, `CiphertextStore` semantics) and upstream e2e
+  evidence (`readers_get_cgka_state_through_a_relay`,
+  `late_reader_decrypts_after_membership_churn`).
 - Git discipline in force (DECISIONS 2026-11-28 git entry): propose exact
   commit lines; Nick runs them.
 
 **Handing to next session:**
-- On Nick's go: draft ticket 007 (E2EE content) — decision list mirrors
-  005's shape: what gets encrypted, ciphertext-store placement,
-  materializer/filter interplay.
-- Close-out candidates regardless of arc: ARCHITECTURE.md refresh,
-  Willow-era OPEN_QUESTIONS consolidation (needs one ruling).
+- Nick rules 007 Q1–Q5 → implement P0–P2 (seal-at-publish, decrypt-at-
+  render, arrival-buffer semantics, real content heads, error surfacing).
+- Close-out candidates alongside: ARCHITECTURE.md refresh, Willow-era
+  OPEN_QUESTIONS consolidation (needs one ruling).
 - Start 004 on Nick's go: change-level commit publishing first (mirror
   `subduction/automerge_subduction_ingest/src/main.rs`), then the direct
   stream consumer, then published-heads tracking.
