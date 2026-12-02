@@ -649,12 +649,14 @@ fn documents_view(
                                     let sed_id =
                                         sedimentree_core::id::SedimentreeId::new(key_bytes);
                                     tracing::info!(?sed_id, "fetch: fetching document");
-                                    // Retry a few times: the grant's certificates may still
-                                    // be converging over the SUK keyhive arm (Q5-a).
+                                    // Retry a few times: the grant's certificates and the
+                                    // CGKA invitation may still be converging over the SUK
+                                    // keyhive arm (007); each attempt re-pokes the event
+                                    // sync before collecting.
                                     match sh
                                         .fetch_document_with_retry(
                                             sed_id,
-                                            3,
+                                            5,
                                             std::time::Duration::from_secs(1),
                                         )
                                         .await
@@ -1045,6 +1047,24 @@ fn typed_editor_view(
                         .flex_row()
                         .gap_2()
                         .child(action_button(
+                            "Relay",
+                            move || {
+                                if power_level.get() == "relay" {
+                                    theme().primary
+                                } else {
+                                    theme().muted
+                                }
+                            },
+                            move || {
+                                if power_level.get() == "relay" {
+                                    theme().primary_foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            },
+                            move || power_level.set("relay".to_string()),
+                        ))
+                        .child(action_button(
                             "Read",
                             move || {
                                 if power_level.get() == "read" {
@@ -1118,6 +1138,7 @@ fn typed_editor_view(
                             let power = match power_level.get_untracked().as_str() {
                                 "admin" => keyline::power::Power::Admin,
                                 "edit" => keyline::power::Power::Edit,
+                                "relay" => keyline::power::Power::Relay,
                                 _ => keyline::power::Power::Read,
                             };
                             let anchor_str =

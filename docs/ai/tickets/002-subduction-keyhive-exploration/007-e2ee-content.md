@@ -286,8 +286,11 @@ Q3, Q4 — elaborations delivered below.**
    change hash, pred_refs = deps, bytes = change chunk)`; the blob is the
    ciphertext's KHE encoding; commit head/parents stay in the automerge
    domain (Q2); rotation `update_op`s are recorded in the hive and gossip
-   via SUK automatically; `set_content_heads` advances on success. The
-   never-edited anchor remains the single unsealed blob.
+   via SUK automatically; `set_content_heads` advances on success.
+   *Correction from the smoke (2026-11-28): the anchor is **sealed** like
+   every other blob now — an unsealed plaintext anchor failed
+   `EncryptedContent` decode at render and broke never-edited fetches.
+   `seal_anchor` replaces `empty_anchor` (removed).*
 3. **P0 (M) — Decrypt at render.** LANDED: `fetch_document` decodes each
    verified blob as `EncryptedContent`, decrypts via the hive
    (`try_decrypt_content`) into the plaintext change chunk, then runs the
@@ -313,14 +316,34 @@ Q3, Q4 — elaborations delivered below.**
 
 ## Verification
 
-- Headless unit probes (Hive-level, in-crate): the seal/open round trip,
-  CGKA-op travel via `KeyhiveAccess::event` APIs, Relay exclusion,
-  revocation window.
-- Runtime smoke (two peers): Read-granted peer decrypts + renders live;
-  Relay-granted peer syncs ciphertext but cannot render (decrypt error
-  lines); a post-grant edit round-trips after escalation. Revoke → new
-  content undecryptable to the revoked peer; pre-revocation content still
-  present (documented stance).
+- Headless unit probes (in-crate): `e2ee_seal_travels_via_events_and_reader_decrypts`
+  (seal → cross-replica op ingest → decrypt both eras; Relay excluded;
+  revocation window); `render_accepts_zero_op_anchor_chunks`.
+- **Runtime smoke script (three peers A/B/C + optional D), post-fixes:**
+  1. A: create keyhive; copy connection card. B: paste A's card, connect
+     (cards arrive with the connection card ✓). C: paste A's card, connect.
+  2. A: generate document, then **edit it** (type title/body) — every
+     keystroke seals + publishes a change block.
+  3. A: open the doc, grant C **Edit** (paste C's identity hex),
+     then **type one more keystroke** — the write admits C to the CGKA
+     group (grants alone don't; see KNOWN_TRAPS). Watch for
+     `sync: seal rotated the CGKA key` possibly.
+  4. **C: fetch the document** — expect success within the 5×1s retries:
+     doc appears **editable** (can_edit true), content = A's edits.
+  5. A: grant B **Relay**; type one more keystroke (re-key; B is not
+     admitted — excluded by design).
+  6. **B: fetch** — expect the UI error "document not found..." **by
+     design**: B holds no content keys, every block parks. Proof lives in
+     logs: `fetch: ciphertext parked; decryption keys not available yet`
+     per block — B is a functioning relay (carries ciphertext it cannot
+     read).
+  7. (Optional, exploratory) True-relay hop: fourth peer D dials **B
+     only**; A grants D Edit and types once; D fetches from B and should
+     decrypt. If B's policy view of D converges late, also connect D↔A.
+  8. Revocation window: A revokes C, edits once more; C keeps the last
+     decrypted content, new edits stay undecryptable (Q5 posture).
+- Headless suite: 24 tests green (incl. the 007 crypto story and the
+  anchor-materialization pin; workspace clean).
 
 ## Out of scope
 

@@ -18,12 +18,15 @@ subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
 
 **In flight:**
 - **Arc: 004–006 DONE. 007 (E2EE) IMPLEMENTED** — all five decisions
-  ruled (see DECISIONS 2026-11-28); seal-at-publish, decrypt-at-render
-  with parked-ciphertext retry over SUK, real content heads (Q3 two-phase
-  seeding), `e2ee_seal_travels_via_events_and_reader_decrypts` headless
-  test. 24 crate tests green. **Pending: Nick's two-peer E2EE smoke**
-  (Read grant → decrypts live; Relay → ciphertext-syncs-but-no-render;
-  revoke → future undecryptable).
+  ruled; seal-at-publish (incl. the now-SEALED anchor), decrypt-at-render
+  with parked-ciphertext retry + SUK poke at fetch + 5×1s retries, real
+  content heads (Q3 two-phase seeding), Relay grant button added.
+  Headless `e2ee_seal_travels_via_events_and_reader_decrypts` test; 24
+  crate tests green. **Pending: Nick's three-peer E2EE smoke** (script in
+  ticket 007 Verification): Read/Edit grant → C decrypts + edits; Relay →
+  parks ciphertext, no render (by design); revoke → future
+  undecryptable. Key trap recorded: grants alone don't admit to CGKA —
+  publisher must seal an edit after granting.
 - Deferred smalls: guard hook on grant events (instant editable flip);
   ARCHITECTURE.md docs pass; upstream ask for a public collecting loader
   with authors; ciphertext durability moves to the persistence arc.

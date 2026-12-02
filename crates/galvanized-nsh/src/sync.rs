@@ -770,9 +770,10 @@ impl SyncHandle {
     /// - `since` empty (fresh doc): full history — one sealed block per
     ///   automerge change (`try_encrypt_content`, content ref = the change
     ///   hash, `pred_refs` = its deps); if the document has zero changes,
-    ///   publish the [`decompose::empty_anchor`] instead so peers can fetch
-    ///   the document before the first edit. The anchor is the only
-    ///   unsealed blob (it carries no content).
+    ///   publish the **sealed anchor** instead (Q3: the anchor commit is
+    ///   the document's seeded content head) so peers can fetch the
+    ///   document before the first edit. Every published blob is
+    ///   ciphertext; nothing is unsealed.
     /// - `since` = the publisher's last-published heads: only the changes
     ///   after them (nothing new → no-op), sealed identically.
     ///
@@ -796,9 +797,9 @@ impl SyncHandle {
         );
         let (sedimentree, blobs) = if since.is_empty() {
             if doc.get_changes_meta(&[]).is_empty() {
-                // Fresh, never-edited document: the unsealed empty anchor.
-                decompose::empty_anchor(doc, sed_id)
-                    .map_err(|e| anyhow!("empty anchor error: {e}"))?
+                // Fresh, never-edited document: the SEALED anchor — every
+                // published blob is ciphertext, including this one (007).
+                self.seal_anchor(doc, sed_id).await?
             } else {
                 self.decompose_sealed(doc, sed_id, doc_id, &[]).await?
             }
@@ -815,23 +816,57 @@ impl SyncHandle {
             .map_err(|e| anyhow!("add_sedimentree error: {e}"))?;
 
         // Q3: record real content heads after success, so revocation
-        // watermarks name actual commits. An empty set (anchor-only doc)
-        // means "none known" upstream and is legal.
-        let heads = doc.get_heads();
-        if let Err(e) = self
-            .hive
-            .lock()
-            .await
-            .set_content_heads(
-                doc_id,
-                heads.iter().map(|h| ChangeId::new(CommitId::new(h.0))),
-            )
-            .await
-        {
-            tracing::warn!(error = %e, ?sed_id, "sync: set_content_heads failed");
+        // watermarks name actual commits. Skip when the publish was the
+        // sealed ANCHOR: the document's seeded watermark (the anchor commit)
+        // stands, and an empty set here would wipe it.
+        let is_anchor_only = since.is_empty() && doc.get_changes_meta(&[]).is_empty();
+        if !is_anchor_only {
+            let heads = doc.get_heads();
+            if let Err(e) = self
+                .hive
+                .lock()
+                .await
+                .set_content_heads(
+                    doc_id,
+                    heads.iter().map(|h| ChangeId::new(CommitId::new(h.0))),
+                )
+                .await
+            {
+                tracing::warn!(error = %e, ?sed_id, "sync: set_content_heads failed");
+            }
         }
         tracing::info!("sync: document published");
         Ok(())
+    }
+
+    /// Seal the **empty-snapshot anchor**: the fresh document's `save()`
+    /// bytes sealed under the document's CGKA group, with the content ref =
+    /// the anchor commit id (blake3 of those same plaintext bytes — the id
+    /// the create-flow seeded as the document's initial content head). This
+    /// keeps "every published blob is ciphertext" uniform (007) while
+    /// preserving the fetch-before-first-edit flow.
+    async fn seal_anchor(
+        &self,
+        doc: &Automerge,
+        sed_id: SedimentreeId,
+    ) -> Result<(Sedimentree, Vec<Blob>)> {
+        let doc_id = DocumentId::from(
+            Identifier::from_bytes(*sed_id.as_bytes())
+                .map_err(|e| anyhow!("sedimentree id is not a keyhive identifier: {e}"))?,
+        );
+        let plaintext = doc.save();
+        let head = CommitId::new(*blake3::hash(&plaintext).as_bytes());
+        let sealed = {
+            let hive = self.hive.lock().await;
+            hive.try_encrypt_content(doc_id, &ChangeId::new(head), &[], &plaintext)
+                .await
+                .map_err(|e| anyhow!("seal anchor failed: {e}"))?
+        };
+        let blob = Blob::new(KcEncode::encode(sealed.encrypted_content()).into_bytes());
+        let meta = BlobMeta::new(&blob);
+        let commit = LooseCommit::new(sed_id, head, BTreeSet::new(), meta)
+            .map_err(|e| anyhow!("anchor loose commit error: {e}"))?;
+        Ok((Sedimentree::new(vec![], vec![commit]), vec![blob]))
     }
 
     /// Seal each change after `since` into one encrypted block per change,
@@ -908,6 +943,13 @@ impl SyncHandle {
     /// stalled chunk takes its causal future with it).
     pub async fn fetch_document(&self, sed_id: SedimentreeId) -> Result<Option<Automerge>> {
         tracing::info!(?sed_id, "sync: fetching document (materialized)");
+        // Poke the keyhive event sync first: grants (and the CGKA ops they
+        // imply) that landed moments ago must be in the local keyline for
+        // decrypt/render to work. Best-effort; the periodic sync task also
+        // runs.
+        if let Err(e) = self.keyhive_protocol.sync_keyhive(None).await {
+            tracing::warn!(error = %e, "sync: keyhive event poke failed; continuing");
+        }
         let doc_id = DocumentId::from(
             Identifier::from_bytes(*sed_id.as_bytes())
                 .map_err(|e| anyhow!("sedimentree id is not a keyhive identifier: {e}"))?,

@@ -3,6 +3,22 @@
 Gotchas with evidence. Read before touching the relevant area. Add as you hit
 new ones; edit in place.
 
+## Grants alone don't admit members to the CGKA group — publish an edit after
+
+**Evidence:** Three-peer smoke: B (Relay) and C (Edit) both failed to fetch
+A's freshly created document. Two mechanisms: (1) a Relay member is excluded
+from the CGKA group by design — its collected ciphertexts park
+(`fetch: ciphertext parked; decryption keys not available yet`) and render
+nothing, so a Relay fetch "failing" in the UI is correct; (2) an
+Edit/Read member is admitted to the CGKA group only when the grantor's next
+WRITE runs (`issue_implied_cgka_ops` at seal time) — a grant followed by no
+edit never issues the Add op, so the member parks everything too. Also: the
+anchor blob post-007 must be SEALED like every other blob (an unsealed
+plaintext anchor fails `EncryptedContent` decode and gets dropped at
+render). **Fix/flow:** publisher seals an edit AFTER each new grant;
+anchors are sealed (all published blobs are ciphertext); fetch pokes the
+SUK event sync and retries 5×1s. (2026-11-28.)
+
 ## Subduction fetch failures are indistinguishable — denied/absent/no-peers all surface as `Ok(None)`
 
 **Evidence:** `fetch_blobs` maps every refusal to `Ok(None)`: the requester's
