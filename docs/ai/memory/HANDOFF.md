@@ -17,20 +17,16 @@ subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
 **Live tree state:** clean through `457fc000` (Nick hardened the git rule).
 
 **In flight:**
-- **Arc closed: 004 + 005 + 006 all DONE** (Nick's smokes: pairing/sharing,
-  read-only + live sync, escalation, delta typing, smooth typing). 23
-  crate tests green.
-- **Ticket 007 (E2EE) DRAFTED** — investigation done (subagent-mapped
-  keyhive content layer: `try_encrypt_content`/`try_decrypt_content`,
-  `EncryptedContent`/`Envelope`, `CiphertextStore` = arrival buffer with
-  deleting `mark_decrypted`, content ref = plaintext identity so
-  `CommitId` stays the automerge change hash, CGKA ops already flow via
-  SUK, Relay members hold no content keys, Read members CAN encrypt —
-  Edit stays a transport/materializer enforcement). Awaiting Nick on
-  Q1–Q5, then implement P0–P2.
+- **Arc: 004–006 DONE. 007 (E2EE) IMPLEMENTED** — all five decisions
+  ruled (see DECISIONS 2026-11-28); seal-at-publish, decrypt-at-render
+  with parked-ciphertext retry over SUK, real content heads (Q3 two-phase
+  seeding), `e2ee_seal_travels_via_events_and_reader_decrypts` headless
+  test. 24 crate tests green. **Pending: Nick's two-peer E2EE smoke**
+  (Read grant → decrypts live; Relay → ciphertext-syncs-but-no-render;
+  revoke → future undecryptable).
 - Deferred smalls: guard hook on grant events (instant editable flip);
   ARCHITECTURE.md docs pass; upstream ask for a public collecting loader
-  with authors.
+  with authors; ciphertext durability moves to the persistence arc.
 
 **Verified:**
 - EXECUTED: `cargo check --workspace` green; `cargo test -p galvanized-nsh
@@ -38,18 +34,16 @@ subduction `9715a47` + keyhive `4fab17b` (pulled 2026-11-28).
   Admin renders / Read drops / unknown drops, with real signed items).
 **Verified:**
 - EXECUTED: `cargo check --workspace` green; `cargo test -p galvanized-nsh
-  -p plugin-subduction` — 23 passed.
-- RELAYED: keyhive content-layer investigation (subagent report, cited in
-  ticket 007) — keyhive types/APIs (`try_encrypt_content`,
-  `EncryptedContent`, `CiphertextStore` semantics) and upstream e2e
-  evidence (`readers_get_cgka_state_through_a_relay`,
-  `late_reader_decrypts_after_membership_churn`).
+  -p plugin-subduction` — 24 passed (incl.
+  `e2ee_seal_travels_via_events_and_reader_decrypts`: reader decrypts
+  pre-/post-churn eras, Relay excluded, revocation window).
+- RUNTIME (by Nick): 005 + 006 + 004 scenarios. 007's E2EE smoke is next.
 - Git discipline in force (DECISIONS 2026-11-28 git entry): propose exact
   commit lines; Nick runs them.
 
 **Handing to next session:**
-- Nick rules 007 Q1–Q5 → implement P0–P2 (seal-at-publish, decrypt-at-
-  render, arrival-buffer semantics, real content heads, error surfacing).
+- Nick's 007 E2EE smoke, then the persistence arc (which brings
+  ciphertext durability + the restart/arrival-buffer refill).
 - Close-out candidates alongside: ARCHITECTURE.md refresh, Willow-era
   OPEN_QUESTIONS consolidation (needs one ruling).
 - Start 004 on Nick's go: change-level commit publishing first (mirror

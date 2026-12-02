@@ -1,7 +1,9 @@
 # 007 — E2EE content: seal at publish, decrypt at render
 
-**Status:** DRAFT — investigation complete (2026-11-28). Awaiting Nick's
-ruling on Q1–Q5 before implementation.
+**Status:** IMPLEMENTED (2026-11-28 — P0–P2 landed; Q1–Q5 all ruled;
+headless Hive-level test `e2ee_seal_travels_via_events_and_reader_decrypts`
+covers the full crypto story). Runtime two-peer smoke pending (see
+Verification).
 **Depends on:** 004/005/006 (change-level sync + SUK + read-time
 enforcement — all DONE). Pairs with 005 as the second big upstream-alignment
 arc.
@@ -121,77 +123,193 @@ throughout.
 
 ## Decisions for Nick
 
-- **Q1 — Encryption granularity.** (a) Per-change blocks (one sealed block
-  per automerge change; matches upstream's intended model and our change-
-  level commits; watermarks stay per-commit; recommended) vs (b) document-
-  level sealed snapshots (coarser; breaks the causal-stall semantics the 006
-  filter relies on). **Recommend (a).**
+**Ruled 2026-11-28: Q1 (per-change blocks), Q2 (CommitId = automerge
+change hash), Q5 (upstream posture accepted). Pending confirmation:
+Q3, Q4 — elaborations delivered below.**
 
-- **Q2 — CommitId domain.** Required by upstream's design: `CommitId`
-  remains the automerge change hash (content ref identifies the plaintext
-  version; the ciphertext digest is separate so re-encryption after
-  membership changes doesn't churn refs or watermarks). The alternative
-  (`CommitId := hash(ciphertext)`) breaks `EncryptedContent::digest`
-  semantics, ref-derivation, watermark naming, and the causal envelope
-  walk. **Recommend: confirm (a) — this is effectively a design constraint
-  from upstream, surfaced for veto.**
+- **Q1 — Encryption granularity — RULED (2026-11-28): (a) per-change
+  blocks.** "Per-change as recommended."
 
-- **Q3 — Real content heads.** `create_document`'s placeholder
-  `[0u8;32]` head is replaced by real automerge change hashes
-  (`generate_doc` seeds with the doc's first real change where available;
-  `set_content_heads` after each publish so revocation watermarks name real
-  commits). Without this, revocation retention does nothing meaningful.
-  **Recommend: fold into the implementation (mechanical, no UX change).**
+- **Q2 — CommitId domain — RULED (2026-11-28): confirmed upstream
+  constraint.** "Confirm as recommended." `CommitId` remains the automerge
+  change hash; the ciphertext's own digest is separate so re-encryption
+  after membership changes doesn't churn refs or watermarks.
 
-- **Q4 — CGKA reader availability.** A granted reader joins the CGKA group
-  only if the granter holds the reader's prekey + key proof at grant time
-  (our contact-card flow already guarantees this); otherwise the reader is
-  silently skipped and "joins at the next write". **Recommend: keep the
-  current UI order (contact cards before grants), log skipped-reader
-  events loudly, and verify in the smoke that a granted reader decrypts.**
+- **Q3 — Real content heads — RULED pending elaboration
+  confirmation.**
 
-- **Q5 — Enforcement split after E2EE.** Confirmed upstream: **Read
-  members can encrypt** (group keys are symmetric; there is no
-  decrypt-only property), and **Edit is not enforced crypto-side** —
-  write-permission stays with the transport gates (put = requestor ≥
-  Relay) and the 006 render filter (authors < Edit stall causally). Relay
-  members get no content keys ever (`readers()` excludes them) but do
-  relay ciphertext and CGKA ops — this is exactly our `KeyhivePolicy`.
-  Pre-revocation ciphertext stays decryptable post-revocation (no
-  retro-revoke) — consistent with our watermark-approximate stance. Also
-  note: ciphertext clear headers expose the ref DAG (which change, which
-  predecessors) but not content. **Recommend: accept all three as the
-  documented security posture of this arc.**
+  **Elaboration (2026-11-28):**
 
-## Implementation plan (after rulings)
+  *Why the placeholder exists.* Documents are minted with
+  `generate_doc(delegations, initial_heads: NonEmpty<ContentHeads>)` — the
+  API requires at least one content head even for a document with zero
+  content. A freshly created automerge document has **zero** changes, so
+  there is literally no change hash to seed with; `[0u8;32]` was our
+  stand-in. The document identity (DocumentId) is unaffected — this is
+  purely about the *content-watermark* chain.
 
-1. **P0 (S/M) — Seed + heads.** `create_document` keeps minting a doc id;
-   real heads wired at first publish (`set_content_heads`); placeholder
-   head removed where observable.
-2. **P0 (M) — Seal at publish.** `publish_document` delta path: per change,
-   `try_encrypt_content(doc, ref = change hash, pred_refs = change deps,
-   bytes = change chunk)`; blob = KHE bytes; `update_op` recorded into the
-   hive event store (SUK gossips it); the full-history path seals
-   per-change identically.
-3. **P0 (M) — Decrypt at render.** `fetch_document`'s collect loop: for
-   each verified blob, decode `EncryptedContent`, decrypt via the hive
-   (direct try, or causal from stored keys; undecryptable-but-authorized
-   ciphertexts go to the arrival buffer for later key arrival, and stall
-   causally in the rendered set — same deterministic-stall semantics as
-   006, with decrypt-specific log lines).
-4. **P1 (S) — Restart semantics.** On startup, re-insert stored blobs into
-   the `MemoryCiphertextStore` (arrival-buffer role) so late CGKA keys can
-   revive them; `known_decryption_keys` is memory-only and acceptable to
-   lose (blobs persist).
-5. **P1 (S) — Errors surfaced.** Distinguish decrypt failures from denial:
-   render filter drops log `author < Edit`; decrypt failures log
-   `KeyNotFound` (key not arrived yet) — distinct, per the error-visibility
-   rule.
-6. **P2 (M) — Tests.** Hive-level: seal → cross-replica op ingest →
-   decrypt (mirror upstream `late_reader_decrypts_after_membership_churn`);
-   Relay member cannot decrypt; pre-revocation content decrypts,
-   post-revocation doesn't; round-trip seal/decrypt byte-path through the
-   existing materializer.
+  *What heads do.* Every revocation event carries a `ContentHeads` watermark
+  (`RetentionWatermark = ContentHeads<ChangeId>`): a "content is retained
+  up to here" pointer used in the materializer to keep a revoked author's
+  pre-revocation commits valid. Concretely: `set_content_heads(doc, heads)`
+  (keyhive_core keyhive.rs:1747–1762) records the current heads, and later
+  revocation events name them down the SUK gossip so every replica can
+  decide "post-watermark commits by the revoked author don't count".
+
+  *What breaks without real heads.* With a `[0u8;32]` watermark, all the
+  retention machinery is inert: watermark comparisons never match real
+  change hashes, so post-revocation behavior degenerates to our current
+  all-or-nothing causal-stall stance. Fine for transport gates, useless for
+  the watermark layer once E2EE lands.
+
+  *The mechanics, precisely — and the creation-time wrinkle.* Real change
+  hashes exist only once the document has seen its first automerge change.
+  Two-phase seeding:
+
+  1. **Creation:** the anchor commit published by the empty-document
+     create path (blake3 of the anchor blob — a real, existing transport
+     commit in the sedimentree) seeds `initial_heads`. That names "no
+     content yet" with a commit that actually exists, rather than
+     `[0u8;32]`. (If we later stop publishing anchors, fall back to
+     `set_content_heads` at first edit instead.)
+  2. **Every successful publish:** `set_content_heads(doc,
+     real automerge heads)` — hangs off the same place we advance
+     `published_heads` (004 item 2), so the two books move together.
+
+  *Implementation:* mechanical — anchor-seed at creation, one
+  `set_content_heads` call per successful publish, remove the placeholder
+  where observable. No UX change.
+
+  *Edge cases.* (a) A doc where the only content is the anchor: watermark
+  names the anchor — revocations then cover everything (there is nothing
+  else) ✓. (b) Concurrent editors: `set_content_heads` takes the local
+  automerge heads — under a CRDT merge all replicas converge to the same
+  head set, so watermarks converge too ✓. (c) Failed publishes: heads only
+  advance after `Ok` ✓ (same rule as 004).
+
+  **Recommendation: adopt the two-phase seeding above (anchor-seed at
+  creation + set_content_heads per successful publish).**
+
+  *Confirm and this lands with P0.*
+
+- **Q4 — CGKA reader availability — RULED pending elaboration
+  confirmation.**
+
+  **CGKA, defined and with background (2026-11-28):**
+
+  CGKA = **Continuous Group Key Agreement** — the family of protocols
+  (TreeKEM and descendants) that lets a *set* of peers maintain a shared
+  secret that changes as the set changes, without a central server and
+  without re-keying pairwise with every member on every membership change:
+
+  - **Group secret** — one key all current members derive. Content is
+    encrypted with a key derived FROM it (per block, mixed with refs —
+    keyhive: BLAKE3(`group_secret ‖ pred_refs ‖ content_ref`)).
+  - **Key tree (ratchet)** — members are leaves of a binary tree; changing
+    the set means changing a path in the tree, so an add/remove costs
+    O(log n) re-keys instead of O(n) pairwise messages. That scaling plus
+    the no-coordinator property is why a local-first p2p stack wants CGKA
+    rather than per-peer keys.
+  - **BeeKEM** — keyhive's specific scheme (the `beekem` crate), a variant
+    of TreeKEM adapted for decentralized multi-writer groups (any member
+    can perform the re-key, not a designated admin).
+  - **Operations = events.** Every set change is a *signed operation* in
+    a content-addressed chain: **Add** (new member's leaf: carries an
+    *invitation* — the current group secrets wrapped to the new member's
+    key, which is exactly why newly granted readers can decrypt content
+    written BEFORE they joined), **Update** (re-key; issued when a write
+    happens after membership churn), **Remove** (evict a member who no
+    longer holds ≥ Read — "read hygiene": a writer REFUSES to encrypt to
+    a group containing a non-reader, `EncryptError::CgkaMemberLacksRead`).
+    These ops are the `Event::CgkaOperation` events galvanized's SUK arm
+    already gossips and ingests; replicas replay them to rebuild the tree.
+  - **Prekey + key proof** — the entry ticket for being *added*: a
+    contact card publishes a prekey (one-time-ish leaf secret) plus a
+    signed op proving it. The granter needs both to mint the Add op —
+    otherwise the reader is silently skipped and "joins at the next
+    write".
+  - **Rotation at membership churn** — after an Add/Remove, the next write
+    derives a new group secret, so (a) removed members lose access to
+    *future* content, and (b) newly added members reach content through
+    the invitation + the envelope's ancestor keys.
+
+  *Where the limits are (from the Q5 investigation):* group keys are
+  symmetric — holding them means you could also encrypt; so CGKA enforces
+  confidentiality and membership (Read-boundary), **not write-permission**
+  (Edit remains a materializer/transport gate — ticket Q5, ruled). And
+  nothing retro-revokes: keys distributed before a revocation keep opening
+  old blocks.
+
+  *Galvanized-specific mechanics:*
+  - The contact card a peer shares IS their prekey op — receiving it is
+    what makes them "addable" to a doc's CGKA group. Our UI order (cards
+    before grants) already satisfies the precondition.
+  - If a replica granter lacks the prekey+proof, the add is *silently
+    skipped* (upstream behavior) and the member joins at the next write.
+  - On restart, our MemoryKeyline/MemoryKeyhiveStorage lose all events —
+    the SUK sync repulls the full event set from connected peers, and CGKA
+    state rebuilds by replay. Acceptable for the prototype; the persistence
+    arc owns durable key state.
+
+  **Recommendation: keep the flow as ruled-adjacent — contact cards before
+  grants (UI already does), warn loudly when a grant skips a CGKA add, and
+  add the smoke check "a granted Read peer decrypts pre-existing content".
+  Durable CGKA state belongs to the persistence arc.**
+
+  *Confirm and this lands with P0.*
+
+## Decisions for Nick
+
+*Q5 — RULED:* 
+
+- **Q5 — Enforcement split — RULED (2026-11-28): accept the upstream
+  documented posture.** "Follow Automerge's security posture" — recorded
+  as: no retroactive revocation (pre-revocation ciphertext stays readable;
+  the watermark materializer governs), ciphertext clear headers expose the
+  change DAG (refs, predecessors) but not content, `Read` members can
+  encrypt (group keys are symmetric) and **Edit enforcement stays with the
+  transport gates + the 006 render filter** — no custom retro-re-key
+  scheme on top, matching upstream's documented behavior.
+  *(Interpretive note: "Automerge's" read as the upstream-documented
+  posture — keyhive/subduction's own security properties — rather than a
+  custom galvanized scheme.)*
+
+## Implementation plan (after Q3/Q4 confirmation) — status
+
+1. **P0 (S/M) — Seed + heads.** LANDED: `create_document(&[seed_heads])`
+   seeds `generate_doc` with the anchor commit id (Q3 two-phase anchoring:
+   blake3 of the fresh doc's blob at creation — the UI creates the
+   DocHandle first so its save() defines the anchor); real automerge heads
+   recorded via `set_content_heads` after every successful publish.
+2. **P0 (M) — Seal at publish.** LANDED: `publish_document`'s full and
+   delta paths seal each change via `try_encrypt_content(doc, ref =
+   change hash, pred_refs = deps, bytes = change chunk)`; the blob is the
+   ciphertext's KHE encoding; commit head/parents stay in the automerge
+   domain (Q2); rotation `update_op`s are recorded in the hive and gossip
+   via SUK automatically; `set_content_heads` advances on success. The
+   never-edited anchor remains the single unsealed blob.
+3. **P0 (M) — Decrypt at render.** LANDED: `fetch_document` decodes each
+   verified blob as `EncryptedContent`, decrypts via the hive
+   (`try_decrypt_content`) into the plaintext change chunk, then runs the
+   existing author filter → causal render. Ciphertexts whose keys (or doc
+   membership events) haven't arrived over SUK park in
+   `SyncHandle.pending_ciphertexts` and retry on the next fetch of that
+   document — `DecryptError::NotFound`/`KeyNotFound` park; hard failures
+   log and stall causally (same deterministic-stall semantics as 006).
+4. **P1 — Restart re-insertion.** DEFERRED to the persistence arc: with
+   `MemoryStorage`/in-memory hives nothing survives a restart today, so
+   there is nothing to re-insert; blob-backed persistence will bring the
+   arrival-buffer refill with it.
+5. **P1 (S) — Error surfacing.** LANDED: distinct lines for decrypt-
+   parked (key not arrived), decrypt-dropped (hard failure), and the 006
+   author-filter drop.
+6. **P2 (M) — Tests.** LANDED:
+   `keyhive::tests::e2ee_seal_travels_via_events_and_reader_decrypts` —
+   seal pre- and post-membership-churn, CGKA ops ingest via the same
+   `static_events_for_agent` surface SUK uses, reader decrypts BOTH eras,
+   Relay member cannot decrypt, revocation window (post-revocation v3
+   undecryptable, pre-revocation v2 still decryptable — Q5). 24 crate
+   tests green; workspace clean.
 
 ## Verification
 

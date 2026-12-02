@@ -44,7 +44,6 @@ use keyhive_crypto::{identifier::Identifier, signer::memory::MemorySigner, verif
 use keyline::power::Power;
 use keyline_memory::MemoryKeyline;
 use rand_0_8_5::rngs::OsRng;
-use sedimentree_core::loose_commit::id::CommitId;
 use subduction_keyhive::change_id::ChangeId;
 
 /// The concrete `Keyhive` type for the prototype.
@@ -194,12 +193,22 @@ impl KeyhiveHandle {
 
     /// Create a new document. Returns the [`DocumentId`] as hex.
     ///
-    /// For the prototype, the document starts with a single dummy content
-    /// head (an all-zero commit id). In a real implementation, this would be
-    /// the Automerge document's initial change hash. The document id itself
-    /// is a fresh random key, so the dummy head causes no collisions.
-    pub async fn create_document(&self) -> Result<String, CreateDocError> {
-        let initial_heads = nonempty::NonEmpty::new(ChangeId::new(CommitId::new([0u8; 32])));
+    /// `seed_heads` are the initial content heads (Q3, two-phase seeding
+    /// 007): the create-flow passes the anchor commit's id — the blake3 of
+    /// the empty document's blob — so the revocation-watermark chain names
+    /// a real transport commit from day one; real automerge change hashes
+    /// are recorded via `set_content_heads` at each successful publish.
+    ///
+    /// # Errors
+    ///
+    /// Errors if the seed-head slice is empty (use the anchor commit id) or
+    /// keyhive fails to mint the document.
+    pub async fn create_document(&self, seed_heads: &[ChangeId]) -> Result<String, CreateDocError> {
+        let initial_heads = nonempty::NonEmpty::from_vec(seed_heads.to_vec()).ok_or_else(|| {
+            CreateDocError(
+                "seed heads must contain at least one id (the anchor commit)".to_string(),
+            )
+        })?;
         let doc_id = self
             .hive
             .generate_doc(vec![], initial_heads)
@@ -257,6 +266,17 @@ impl KeyhiveHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use automerge::Automerge;
+    use automerge::transaction::Transactable;
+    use sedimentree_core::loose_commit::id::CommitId;
+
+    /// One automerge edit on `doc`; returns the new change hash.
+    fn edit(doc: &mut Automerge, key: &str, value: &str) -> automerge::ChangeHash {
+        let mut tx = doc.transaction();
+        let _ = tx.put(automerge::ROOT, key, value);
+        let (hash, _) = tx.commit();
+        hash.expect("a put always produces a change")
+    }
 
     #[test]
     fn create_generates_identity() {
@@ -300,8 +320,185 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
         runtime.block_on(async {
             let (handle, _) = KeyhiveHandle::create().await.expect("create keyhive");
-            let doc_id = handle.create_document().await.expect("create document");
+            // A realistic seed: the anchor commit id of a fresh document.
+            let seed = ChangeId::new(CommitId::new([7u8; 32]));
+            let doc_id = handle
+                .create_document(&[seed])
+                .await
+                .expect("create document");
             assert_eq!(doc_id.len(), 64, "doc id hex is 64 chars (32 bytes)");
+        });
+    }
+
+    /// Pull every event the owner holds that concerns `who`, in the same
+    /// role the SUK protocol's event sync plays (ticket 005).
+    async fn deliver_events(owner: &KeyhiveHandle, who: &KeyhiveHandle) {
+        let reader_id = Identifier::from_bytes(
+            hex::decode(who.identity_hex())
+                .expect("valid hex")
+                .as_slice()
+                .try_into()
+                .expect("32 bytes"),
+        )
+        .expect("identity is an identifier");
+        let events: Vec<_> = owner
+            .hive()
+            .static_events_for_agent(reader_id)
+            .await
+            .expect("event query")
+            .into_values()
+            .collect();
+        who.hive().ingest_unsorted_static_events(events).await;
+    }
+
+    #[test]
+    fn e2ee_seal_travels_via_events_and_reader_decrypts() {
+        // The upstream shape (`late_reader_decrypts_after_membership_churn`):
+        // seal before and after membership churn; the reader learns the
+        // group through SUK events (invitation + envelope ancestors) and
+        // decrypts BOTH eras; a Relay learns ops but cannot decrypt.
+        let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
+        runtime.block_on(async {
+            let (owner, _) = KeyhiveHandle::create().await.expect("owner");
+            let (reader, _) = KeyhiveHandle::create().await.expect("reader");
+            let (relay, _) = KeyhiveHandle::create().await.expect("relay");
+
+            // A real automerge change whose hash seeds the document.
+            let mut doc = Automerge::new();
+            let h1 = edit(&mut doc, "body", "v1");
+            let seed = ChangeId::new(CommitId::new(h1.0));
+            let doc_hex = owner.create_document(&[seed]).await.expect("create");
+            let doc_id = DocumentId::from(
+                Identifier::from_bytes(
+                    hex::decode(&doc_hex)
+                        .expect("hex")
+                        .as_slice()
+                        .try_into()
+                        .expect("32 bytes"),
+                )
+                .expect("doc id"),
+            );
+
+            // Cards before grants (prekey + key proof must be held).
+            owner
+                .receive_contact_card(&reader.generate_contact_card().await.expect("card"))
+                .await
+                .expect("reader known");
+            owner
+                .receive_contact_card(&relay.generate_contact_card().await.expect("card"))
+                .await
+                .expect("relay known");
+            owner
+                .add_member(
+                    &reader.identity_hex(),
+                    &doc_hex,
+                    keyline::power::Power::Read,
+                )
+                .await
+                .expect("reader grant");
+            owner
+                .add_member(
+                    &relay.identity_hex(),
+                    &doc_hex,
+                    keyline::power::Power::Relay,
+                )
+                .await
+                .expect("relay grant");
+
+            // Seal v1 (pre-membership-churn era).
+            let sealed_v1 = {
+                let hive = owner.hive();
+                hive.try_encrypt_content(
+                    doc_id,
+                    &ChangeId::new(CommitId::new(h1.0)),
+                    &[],
+                    b"v1 plaintext",
+                )
+                .await
+                .expect("seal v1")
+            };
+
+            // Seal v2 AFTER membership churn: the write issues the CGKA
+            // Add/rotation ops whose invitation lets the reader reach v1.
+            let h2 = edit(&mut doc, "body", "v2");
+            let sealed_v2 = {
+                let hive = owner.hive();
+                hive.try_encrypt_content(
+                    doc_id,
+                    &ChangeId::new(CommitId::new(h2.0)),
+                    &[ChangeId::new(CommitId::new(h1.0))],
+                    b"v2 plaintext",
+                )
+                .await
+                .expect("seal v2")
+            };
+
+            // Deliver the owner's events for the reader and the relay (SUK).
+            deliver_events(&owner, &reader).await;
+            deliver_events(&owner, &relay).await;
+
+            // The reader decrypts the newest block and walks back to v1.
+            let opened_v2 = {
+                let hive = reader.hive();
+                hive.try_decrypt_content(doc_id, sealed_v2.encrypted_content())
+                    .await
+                    .expect("reader decrypts v2")
+            };
+            assert_eq!(opened_v2.plaintext, b"v2 plaintext");
+            let opened_v1 = {
+                let hive = reader.hive();
+                hive.try_decrypt_content(doc_id, sealed_v1.encrypted_content())
+                    .await
+                    .expect("reader decrypts v1")
+            };
+            assert_eq!(opened_v1.plaintext, b"v1 plaintext");
+
+            // The relay holds ops but no content keys.
+            let relay_try = {
+                let hive = relay.hive();
+                hive.try_decrypt_content(doc_id, sealed_v2.encrypted_content())
+                    .await
+            };
+            assert!(relay_try.is_err(), "a Relay member cannot decrypt");
+
+            // Revocation window: revoke the reader, then seal v3. The reader
+            // loses the future; pre-revocation content stays decryptable
+            // (the Q5-ruled upstream posture).
+            owner
+                .revoke_member(&reader.identity_hex(), &doc_hex)
+                .await
+                .expect("revoke");
+            let h3 = edit(&mut doc, "body", "v3");
+            let sealed_v3 = {
+                let hive = owner.hive();
+                hive.try_encrypt_content(
+                    doc_id,
+                    &ChangeId::new(CommitId::new(h3.0)),
+                    &[ChangeId::new(CommitId::new(h2.0))],
+                    b"v3 plaintext",
+                )
+                .await
+                .expect("seal v3")
+            };
+            deliver_events(&owner, &reader).await;
+            let read_v3 = {
+                let hive = reader.hive();
+                hive.try_decrypt_content(doc_id, sealed_v3.encrypted_content())
+                    .await
+            };
+            assert!(
+                read_v3.is_err(),
+                "revoked member cannot decrypt new content"
+            );
+            let read_v2_again = {
+                let hive = reader.hive();
+                hive.try_decrypt_content(doc_id, sealed_v2.encrypted_content())
+                    .await
+            };
+            assert!(
+                read_v2_again.is_ok(),
+                "pre-revocation content stays decryptable (upstream posture)"
+            );
         });
     }
 }

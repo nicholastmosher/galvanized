@@ -24,6 +24,7 @@
 //! The accept loop (incoming connections) runs in a detached NSH task.
 //! Dialing is async and called from `spawn_detached`.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,17 +41,23 @@ use iroh::{
     endpoint::{Incoming, presets::N0},
     protocol::{AcceptError, ProtocolHandler},
 };
-use keyhive_core::principal::document::id::DocumentId;
+use keyhive_codec::traits::{Decode as KcDecode, Encode as KcEncode};
+use keyhive_content::encrypted::EncryptedContent;
+use keyhive_core::principal::document::{DecryptError, id::DocumentId};
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
-use sedimentree_core::blob::Blob;
-use sedimentree_core::codec::{
-    decode::Decode,
-    encode::Encode,
-    error::{DecodeError, InvalidSchema},
+use sedimentree_core::{
+    blob::{Blob, BlobMeta},
+    codec::{
+        decode::Decode,
+        encode::Encode,
+        error::{DecodeError, InvalidSchema},
+    },
+    depth::CountLeadingZeroBytes,
+    id::SedimentreeId,
+    loose_commit::{LooseCommit, id::CommitId},
+    sedimentree::Sedimentree,
 };
-use sedimentree_core::depth::CountLeadingZeroBytes;
-use sedimentree_core::id::SedimentreeId;
 use serde::{Deserialize, Serialize};
 use subduction_core::{
     authenticated::Authenticated,
@@ -76,6 +83,7 @@ use subduction_crypto::verified_author::VerifiedAuthor;
 use subduction_iroh::{client, handshake::IrohHandshake, tasks, transport::IrohTransport};
 use subduction_keyhive::{
     KeyhiveMessage, KeyhivePeerId, MemoryKeyhiveStorage,
+    change_id::ChangeId,
     handler::{KeyhiveHandler, PeerConnections},
     wire::KEYHIVE_SCHEMA,
 };
@@ -588,8 +596,13 @@ pub struct SyncHandle {
     keyhive_protocol: Arc<NshKeyhiveProtocol>,
     keyhive: NshKeyhiveHandler,
     /// The local Keyhive, shared with the SUK protocol. Read-time
-    /// materialization consults it for every commit's author (ticket 006).
+    /// materialization consults it for every commit's author (ticket 006)
+    /// and for sealing/decrypting content (ticket 007).
     hive: Arc<async_lock::Mutex<Hive>>,
+    /// Ciphertext commits whose keys hadn't arrived when collected (007).
+    /// Parked by sedimentree id and retried on every subsequent fetch of
+    /// that document — a later SUK key-arrival revives them.
+    pending_ciphertexts: Arc<std::sync::Mutex<HashMap<SedimentreeId, Vec<decompose::RenderItem>>>>,
 }
 
 impl SyncHandle {
@@ -694,6 +707,7 @@ impl SyncHandle {
                 keyhive_protocol: protocol,
                 keyhive: keyhive_handler,
                 hive: hive_shared,
+                pending_ciphertexts: Arc::new(std::sync::Mutex::new(HashMap::new())),
             },
             heads_rx,
         ))
@@ -751,37 +765,45 @@ impl SyncHandle {
     }
 
     /// Publish an Automerge document to connected peers via subduction as
-    /// **change-level commits, delta-only** (ticket 004 items 1+2):
+    /// **change-level commits, delta-only, E2EE-sealed** (tickets 004 + 007):
     ///
-    /// - `since` empty (fresh doc): full [`decompose::decompose`] — one
-    ///   [`LooseCommit`] + change-chunk blob per automerge change, plus
-    ///   level-1 bundle fragments for dedup; if the document has zero
-    ///   changes, publish the [`decompose::empty_anchor`] instead so peers
-    ///   can fetch the document before the first edit.
+    /// - `since` empty (fresh doc): full history — one sealed block per
+    ///   automerge change (`try_encrypt_content`, content ref = the change
+    ///   hash, `pred_refs` = its deps); if the document has zero changes,
+    ///   publish the [`decompose::empty_anchor`] instead so peers can fetch
+    ///   the document before the first edit. The anchor is the only
+    ///   unsealed blob (it carries no content).
     /// - `since` = the publisher's last-published heads: only the changes
-    ///   after them (nothing new → no-op).
+    ///   after them (nothing new → no-op), sealed identically.
     ///
-    /// `add_sedimentree` signs each item with this peer's signer and syncs
-    /// to all peers; fingerprint diffing keeps unchanged chunks off the
-    /// wire.
+    /// The `EncryptedContent` KHE bytes are the commit's blob; the commit
+    /// head stays the automerge change hash (Q2 — refs name the plaintext
+    /// version and are stable across re-encryption). On success, real
+    /// content heads are recorded via `set_content_heads` (Q3) so
+    /// revocation watermarks name actual commits. Publish-issued key
+    /// rotation ops are recorded in the hive and gossip via SUK
+    /// automatically.
     pub async fn publish_document(
         &self,
         doc: &Automerge,
         sed_id: SedimentreeId,
         since: &[ChangeHash],
     ) -> Result<()> {
-        tracing::info!(?sed_id, "sync: publishing document (delta-only)");
+        tracing::info!(?sed_id, "sync: publishing document (delta-only, sealed)");
+        let doc_id = DocumentId::from(
+            Identifier::from_bytes(*sed_id.as_bytes())
+                .map_err(|e| anyhow!("sedimentree id is not a keyhive identifier: {e}"))?,
+        );
         let (sedimentree, blobs) = if since.is_empty() {
             if doc.get_changes_meta(&[]).is_empty() {
-                // Fresh, never-edited document: the empty-snapshot anchor.
+                // Fresh, never-edited document: the unsealed empty anchor.
                 decompose::empty_anchor(doc, sed_id)
                     .map_err(|e| anyhow!("empty anchor error: {e}"))?
             } else {
-                decompose::decompose(doc, sed_id).map_err(|e| anyhow!("decompose error: {e}"))?
+                self.decompose_sealed(doc, sed_id, doc_id, &[]).await?
             }
         } else {
-            decompose::decompose_delta(doc, sed_id, since)
-                .map_err(|e| anyhow!("delta decompose error: {e}"))?
+            self.decompose_sealed(doc, sed_id, doc_id, since).await?
         };
         if blobs.is_empty() {
             tracing::info!(?sed_id, "sync: nothing new since last publish");
@@ -791,21 +813,99 @@ impl SyncHandle {
             .add_sedimentree(sed_id, sedimentree, blobs, CallTimeout::Uncapped)
             .await
             .map_err(|e| anyhow!("add_sedimentree error: {e}"))?;
+
+        // Q3: record real content heads after success, so revocation
+        // watermarks name actual commits. An empty set (anchor-only doc)
+        // means "none known" upstream and is legal.
+        let heads = doc.get_heads();
+        if let Err(e) = self
+            .hive
+            .lock()
+            .await
+            .set_content_heads(
+                doc_id,
+                heads.iter().map(|h| ChangeId::new(CommitId::new(h.0))),
+            )
+            .await
+        {
+            tracing::warn!(error = %e, ?sed_id, "sync: set_content_heads failed");
+        }
         tracing::info!("sync: document published");
         Ok(())
     }
 
+    /// Seal each change after `since` into one encrypted block per change,
+    /// producing the delta sedimentree. The blob is the ciphertext's KHE
+    /// encoding; the commit head stays the automerge change hash (Q2).
+    async fn decompose_sealed(
+        &self,
+        doc: &Automerge,
+        sed_id: SedimentreeId,
+        doc_id: DocumentId,
+        since: &[ChangeHash],
+    ) -> Result<(Sedimentree, Vec<Blob>)> {
+        let mut commits = Vec::new();
+        let mut blobs = Vec::new();
+        for mut change in doc.get_changes(since) {
+            let (commit, blob) = self.seal_change(doc_id, sed_id, &mut change).await?;
+            commits.push(commit);
+            blobs.push(blob);
+        }
+        Ok((Sedimentree::new(vec![], commits), blobs))
+    }
+
+    /// Seal ONE automerge change: content ref = the change hash, `pred_refs`
+    /// = the change's deps, payload = the raw change chunk. The commit head
+    /// and parents stay in the automerge domain (Q2). Key-rotation ops (if
+    /// the write required one) are already recorded in the hive and gossip
+    /// via SUK.
+    async fn seal_change(
+        &self,
+        doc_id: DocumentId,
+        sed_id: SedimentreeId,
+        change: &mut automerge::Change,
+    ) -> Result<(LooseCommit, Blob)> {
+        let hash = change.hash();
+        let pred_refs: Vec<ChangeId> = change
+            .deps()
+            .iter()
+            .map(|h| ChangeId::new(CommitId::new(h.0)))
+            .collect();
+        let payload = change.bytes().to_vec();
+        let sealed = {
+            let hive = self.hive.lock().await;
+            hive.try_encrypt_content(
+                doc_id,
+                &ChangeId::new(CommitId::new(hash.0)),
+                &pred_refs,
+                &payload,
+            )
+            .await
+            .map_err(|e| anyhow!("seal failed for change {:?}: {e}", hash.0))?
+        };
+        if sealed.update_op().is_some() {
+            tracing::info!(
+                head = ?hash.0,
+                "sync: seal rotated the CGKA key; rotation op rides SUK events"
+            );
+        }
+        let encrypted = sealed.encrypted_content();
+        let blob = Blob::new(KcEncode::encode(encrypted).into_bytes());
+        let meta = BlobMeta::new(&blob);
+        let parents: BTreeSet<CommitId> =
+            change.deps().iter().map(|h| CommitId::new(h.0)).collect();
+        let commit = LooseCommit::new(sed_id, CommitId::new(hash.0), parents, meta)
+            .map_err(|e| anyhow!("loose commit error: {e}"))?;
+        Ok((commit, blob))
+    }
+
     /// Fetch a document from connected peers and reconstruct it with
-    /// **read-time materialization** (ticket 006, Option 1).
-    ///
-    /// Replays/syncs the sedimentree via [`Subduction::load_and_watch`]
-    /// (which also registers a push subscription for the document, feeding
-    /// ticket 004's live sync) and renders only the commits whose author
-    /// holds at least [`Power::Edit`] on the local hive. Storage keeps
-    /// everything; all replicas converge on the same filtered set because
-    /// certificates are SUK-synced. Collecting stops once the local scan
-    /// has been checked and a first peer round has completed, or when the
-    /// collect window elapses (`initial_load_complete` is crate-private).
+    /// **read-time materialization** (tickets 006 + 007). Each stored item
+    /// carries a SEALED change chunk: the transport filter (publisher ≥
+    /// Edit) drops unauthorized ciphertext, then the local hive decrypts —
+    /// ciphertext whose keys haven't arrived over SUK parks and retries on
+    /// the next fetch. Decrypted chunks render causally (Kahn order; a
+    /// stalled chunk takes its causal future with it).
     pub async fn fetch_document(&self, sed_id: SedimentreeId) -> Result<Option<Automerge>> {
         tracing::info!(?sed_id, "sync: fetching document (materialized)");
         let doc_id = DocumentId::from(
@@ -814,11 +914,23 @@ impl SyncHandle {
         );
         let mut updates = self.subduction.load_and_watch(sed_id);
         let started = std::time::Instant::now();
-        // Authorize each verified item (ticket 006), then render
-        // causally (ticket 004 item 1).
         let mut items: Vec<decompose::RenderItem> = Vec::new();
         let mut scan_checked = false;
         let mut peer_round_done = false;
+
+        // Retry parked ciphertexts first: keys may have arrived over SUK
+        // since the last fetch.
+        let parked = self
+            .pending_ciphertexts
+            .lock()
+            .expect("pending ciphertexts mutex")
+            .remove(&sed_id)
+            .unwrap_or_default();
+        for ciphertext in parked {
+            if let Some(render_item) = self.decrypt_render_item(&doc_id, sed_id, ciphertext).await {
+                items.push(render_item);
+            }
+        }
 
         loop {
             let remaining = MATERIALIZE_COLLECT_WINDOW.saturating_sub(started.elapsed());
@@ -836,17 +948,25 @@ impl SyncHandle {
 
             match event {
                 Some(Ok(StoredEvent::Item(StoredItem::Commit(item)))) => {
-                    // Level-0: one automerge change per item — the unit the
-                    // render filter and the topological renderer work on.
-                    if let Some(blob) = self
+                    // Level-0: one SEALED automerge change per item (007).
+                    // Transport filter (006) first, then decrypt; a
+                    // ciphertext whose keys haven't arrived parks for retry.
+                    if self
                         .authorize_render(&item.verified_author(), item.blob(), &doc_id, "commit")
                         .await
+                        .is_none()
                     {
-                        items.push(decompose::RenderItem {
-                            blob,
-                            head: item.payload().head(),
-                            parents: item.payload().parents().clone(),
-                        });
+                        continue;
+                    }
+                    let ciphertext = decompose::RenderItem {
+                        blob: item.blob().clone(),
+                        head: item.payload().head(),
+                        parents: item.payload().parents().clone(),
+                    };
+                    if let Some(render_item) =
+                        self.decrypt_render_item(&doc_id, sed_id, ciphertext).await
+                    {
+                        items.push(render_item);
                     }
                 }
                 Some(Ok(StoredEvent::Item(StoredItem::Fragment(item)))) => {
@@ -1034,6 +1154,71 @@ async fn render_filter(
     }
 }
 
+impl SyncHandle {
+    /// Decrypt one parked-or-streamed **ciphertext** `RenderItem` into a
+    /// plaintext one (same head/parents, blob = the raw automerge change
+    /// chunk), via the local hive (007).
+    ///
+    /// Ciphertext whose decryption key material hasn't arrived over SUK yet
+    /// (`NotFound` — the doc's events aren't ingested — or `KeyNotFound`)
+    /// is parked under the document's `SedimentreeId` and retried on the
+    /// next fetch of that document. All other failures are logged and
+    /// dropped (the causal renderer stalls the chunk and its future).
+    async fn decrypt_render_item(
+        &self,
+        doc_id: &DocumentId,
+        sed_id: SedimentreeId,
+        ciphertext: decompose::RenderItem,
+    ) -> Option<decompose::RenderItem> {
+        let encrypted = match KcDecode::decode(ciphertext.blob.as_slice()) {
+            Ok(encrypted) => encrypted,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    head = ?ciphertext.head,
+                    "fetch: undecodable ciphertext blob; dropping"
+                );
+                return None;
+            }
+        };
+        let decrypted = {
+            let hive = self.hive.lock().await;
+            hive.try_decrypt_content(doc_id.clone(), &encrypted).await
+        };
+        match decrypted {
+            Ok(envelope) => Some(decompose::RenderItem {
+                blob: Blob::new(envelope.plaintext),
+                head: ciphertext.head,
+                parents: ciphertext.parents,
+            }),
+            Err(DecryptError::NotFound(_)) | Err(DecryptError::KeyNotFound) => {
+                // Key material (or the doc's membership events) haven't
+                // arrived over SUK yet. Park and retry on the next fetch.
+                tracing::info!(
+                    head = ?ciphertext.head,
+                    ?sed_id,
+                    "fetch: ciphertext parked; decryption keys not available yet"
+                );
+                self.pending_ciphertexts
+                    .lock()
+                    .expect("pending ciphertexts mutex")
+                    .entry(sed_id)
+                    .or_default()
+                    .push(ciphertext);
+                None
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    head = ?ciphertext.head,
+                    "fetch: decrypt failed; dropping (its causal future stalls)"
+                );
+                None
+            }
+        }
+    }
+}
+
 /// Convert a hex-encoded 32-byte document ID to a [`SedimentreeId`].
 #[must_use]
 pub fn hex_to_sed_id(hex_id: &str) -> SedimentreeId {
@@ -1082,9 +1267,11 @@ mod materialize_tests {
     use crate::keyhive::KeyhiveHandle;
     use sedimentree_core::{
         blob::BlobMeta,
+        id::SedimentreeId,
         loose_commit::{LooseCommit, id::CommitId},
     };
     use subduction_crypto::{signed::Signed, verified_meta::VerifiedMeta};
+    use subduction_keyhive::change_id::ChangeId;
 
     /// Sign a `LooseCommit` payload as `signer_bytes` and pair it with
     /// `blob`, producing a verified item like the ones the load stream
@@ -1120,7 +1307,10 @@ mod materialize_tests {
             let (outsider, outsider_signer_bytes) =
                 KeyhiveHandle::create().await.expect("outsider");
 
-            let doc_hex = owner.create_document().await.expect("create document");
+            let doc_hex = owner
+                .create_document(&[ChangeId::new(CommitId::new([7u8; 32]))])
+                .await
+                .expect("create document");
             let sed_id = hex_to_sed_id(&doc_hex);
             let doc = DocumentId::from(
                 Identifier::from_bytes(*sed_id.as_bytes()).expect("doc id is an identifier"),

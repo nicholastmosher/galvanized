@@ -515,16 +515,28 @@ fn documents_view(
                     let handle = keyhive.with(|kh| kh.clone());
                     if let Some(h) = handle {
                         spawn_detached(async move {
-                            match h.create_document().await {
+                            // Q3 two-phase seeding: the anchor commit (blake3 of
+                            // the fresh empty doc's blob) seeds the document's
+                            // initial content heads, then the anchor is published.
+                            let doc_handle = DocHandle::new();
+                            let anchor_bytes = doc_handle.read(|am| am.save());
+                            let digest = blake3::hash(&anchor_bytes);
+                            let seed = subduction_keyhive::change_id::ChangeId::new(
+                                sedimentree_core::loose_commit::id::CommitId::new(
+                                    *digest.as_bytes(),
+                                ),
+                            );
+                            match h.create_document(&[seed]).await {
                                 Ok(doc_id_hex) => {
                                     match onomancy::hex_to_doc_anchor(&doc_id_hex) {
                                         Ok(a) => {
                                             doc_anchors
                                                 .update(|v| v.push(format!("automerge:{a}")));
-                                            let doc_handle = DocHandle::new();
                                             // Publish the empty-snapshot anchor
                                             // so peers can fetch before the
                                             // first edit, then track heads.
+                                            // (doc_handle was built first above:
+                                            // its save() seeded the keyhive doc.)
                                             let sh = sync_handle.with(|s| s.clone());
                                             if let Some(sh) = sh {
                                                 let sed_id =

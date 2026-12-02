@@ -285,3 +285,32 @@ of "commit only when Nick asks" in `AGENTS.md`:
   `git reset HEAD~2` to unwind the docs commits).
 - One-line suggested commit messages remain part of each turn's final
   output (copy material only if Nick chooses to commit).
+
+## 2026-11-28 — RATIFIED (ticket 007, Q1/Q2/Q5; Q3/Q4 elaborated)
+Nick's rulings (chat, 2026-11-28), verbatim:
+
+1. "Per-change as recommended" — Q1: E2EE seals **one block per automerge
+   change** (per-change granularity; no doc-level snapshots).
+2. "Confirm as recommended" — Q2: **`CommitId` remains the automerge change
+   hash**; the ciphertext's own digest is separate (upstream content-ref
+   semantics: refs name the plaintext version, are stable across
+   re-encryption, and watermarks name sedimentree commits).
+3. "Follow Automerge's security posture" — Q5: adopt the upstream
+   documented posture — no retroactive revocation (pre-revocation
+   ciphertext stays readable), ciphertext headers expose the change DAG but
+   not content, `Read` members can encrypt, and **Edit enforcement stays
+   with the transport gates + the 006 render filter** (no custom
+   retro-re-key scheme). Interpretive note recorded: "Automerge's" = the
+   upstream-documented posture.
+
+Q3 (real content heads) and Q4 (CGKA reader availability) were answered
+with "Please elaborate" / "Please define and give background" — elaborations
+delivered in chat + ticket 007 (two-phase seeding: anchor-commit seed at
+creation, `set_content_heads` per successful publish; CGKA = continuous
+group key agreement à la TreeKEM/BeeKEM: signed Add/Update/Remove ops
+forming a causal chain, invitations carrying wrapped group secrets so new
+readers decrypt pre-join content, prekey+key-proof as the entry precondition
+via contact cards, rotation at membership churn, enforcing
+confidentiality/membership not Edit). **Nick confirmed both (chat,
+2026-11-28): "Confirm Q3 and Q4." All five 007 decisions ruled;
+implementation follows P0–P2.**
