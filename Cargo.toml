@@ -3,7 +3,10 @@ resolver = "3"
 members = [
     "crates/app-galvanized",
     "crates/galvanized-cap",
-    "crates/galvanized-core", "crates/galvanized-nsh",
+    "crates/galvanized-core",
+    "crates/galvanized-nsh",
+    "crates/galvanized-store",
+    "crates/galvanized-vault",
     "crates/plugin-automerge",
     "crates/plugin-calendar",
     "crates/plugin-chat",
@@ -103,6 +106,8 @@ gpui_util = { package = "gpui-pre-util", version = "=0.3.8" }
 # csh-demo = { path = "crates/csh-demo" }
 galvanized-cap = { path = "crates/galvanized-cap" }
 galvanized-core = { path = "crates/galvanized-core" }
+galvanized-store = { path = "crates/galvanized-store" }
+galvanized-vault = { path = "crates/galvanized-vault" }
 plugin-automerge = { path = "crates/plugin-automerge" }
 plugin-calendar = { path = "crates/plugin-calendar" }
 plugin-chat = { path = "crates/plugin-chat" }

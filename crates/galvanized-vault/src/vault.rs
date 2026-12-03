@@ -1,0 +1,360 @@
+//! The identity vault: password-unlocked keying material for galvanized-nsh.
+//!
+//! One row per keyhive identity (ticket 008 Q3 refined design). The
+//! encrypted payload contains:
+//!
+//! - the Ed25519 **signing key** — root of all authority (certificates,
+//!   CGKA ops, subduction handshakes are signed with it);
+//! - the **keyhive archive snapshot** (`Archive::encode_zeroizing` bytes —
+//!   prekey secrets, content keys, certificates, pending events), so a
+//!   restart restores full capability via `Keyhive::try_from_archive`.
+//!
+//! The SUK event store (FsKeyhiveStorage) intentionally holds only
+//! safe-at-rest events; the archive snapshot — the only plaintext-secret
+//! carrier — lives here, encrypted.
+
+use std::path::{Path, PathBuf};
+
+use ed25519_dalek::SigningKey;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+use zeroize::Zeroizing;
+
+/// The decrypted payload of a vault row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultPayload {
+    /// The Ed25519 signing key bytes (identity root).
+    pub signer_key: [u8; 32],
+    /// The `Archive::encode_zeroizing` snapshot bytes.
+    pub archive: Vec<u8>,
+}
+
+/// A sqlite-backed identity vault at `path`.
+#[derive(Debug, Clone)]
+pub struct Vault {
+    path: PathBuf,
+}
+
+/// Why a vault operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    /// sqlite/sqlx failure.
+    #[error("vault database: {0}")]
+    Database(String),
+    /// Filesystem failure.
+    #[error("vault file io: {0}")]
+    Io(#[from] std::io::Error),
+    /// Crypto failure (see [`crate::crypto::VaultCryptoError`]).
+    #[error(transparent)]
+    Crypto(#[from] crate::crypto::VaultCryptoError),
+    /// The vault id has no row (nothing created yet).
+    #[error("no vault row for identity '{0}'")]
+    NotFound(String),
+    /// The vault was created but the payload is unopenable with the given
+    /// password.
+    #[error("wrong password")]
+    WrongPassword,
+    /// Payload encoding failure.
+    #[error("payload encoding: {0}")]
+    Payload(String),
+}
+
+/// An opened (decrypted) vault session: holds the payload plus the session
+/// key needed to re-encrypt snapshots (archive updates) without re-prompting.
+#[derive(Clone)]
+pub struct UnlockedVault {
+    vault_id: String,
+    path: PathBuf,
+    salt: Vec<u8>,
+    payload: VaultPayload,
+    session_key: Zeroizing<[u8; 32]>,
+}
+
+impl std::fmt::Debug for UnlockedVault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Keying material is never printed.
+        f.debug_struct("UnlockedVault")
+            .field("vault_id", &self.vault_id)
+            .finish_non_exhaustive()
+    }
+}
+
+const CREATE_TABLE: &str = "CREATE TABLE IF NOT EXISTS vaults (\
+    vault_id TEXT PRIMARY KEY, salt BLOB NOT NULL, nonce BLOB NOT NULL, ciphertext BLOB NOT NULL)";
+
+impl Vault {
+    /// Open (creating as needed) the sqlite registry at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Errors when the database cannot be created or connected.
+    pub async fn open(path: &Path) -> Result<Vault, VaultError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let connect = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .foreign_keys(true)
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+        let pool = sqlx::SqlitePool::connect_with(connect)
+            .await
+            .map_err(|e| VaultError::Database(e.to_string()))?;
+        sqlx::query(CREATE_TABLE)
+            .execute(&pool)
+            .await
+            .map_err(|e| VaultError::Database(e.to_string()))?;
+        Ok(Vault {
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// Whether a row exists for `vault_id`.
+    ///
+    /// # Errors
+    ///
+    /// Errors on database failures.
+    pub async fn exists(&self, vault_id: &str) -> Result<bool, VaultError> {
+        let pool = self.connect().await?;
+        let row: Option<(Vec<u8>,)> = sqlx::query_as("SELECT salt FROM vaults WHERE vault_id = ?")
+            .bind(vault_id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|e| VaultError::Database(e.to_string()))?;
+        Ok(row.is_some())
+    }
+
+    fn connect(&self) -> impl std::future::Future<Output = Result<sqlx::SqlitePool, VaultError>> {
+        let path = self.path.clone();
+        async move {
+            let connect = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .foreign_keys(true)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+            sqlx::SqlitePool::connect_with(connect)
+                .await
+                .map_err(|e| VaultError::Database(e.to_string()))
+        }
+    }
+
+    /// Create a vault row for `vault_id`, sealing `payload` under
+    /// `password`. Fails if a row already exists (identities are minted
+    /// once).
+    ///
+    /// # Errors
+    ///
+    /// Errors on crypto, database, or duplicate-row conditions.
+    pub async fn create(
+        &self,
+        vault_id: &str,
+        password: &str,
+        payload: &VaultPayload,
+    ) -> Result<(), VaultError> {
+        if self.exists(vault_id).await? {
+            return Err(VaultError::Database("vault row already exists".to_string()));
+        }
+        let salt = crate::crypto::new_salt()?;
+        let (nonce, ciphertext) =
+            crate::crypto::seal(password, &salt, &self.encode_payload(payload)?)?;
+        let pool = self.connect().await?;
+        sqlx::query("INSERT INTO vaults (vault_id, salt, nonce, ciphertext) VALUES (?, ?, ?, ?)")
+            .bind(vault_id)
+            .bind(salt.as_slice())
+            .bind(nonce.as_slice())
+            .bind(ciphertext)
+            .execute(&pool)
+            .await
+            .map_err(|e| VaultError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Unlock: decrypt the row for `vault_id` with `password`. Returns the
+    /// session (payload + session key) so snapshots can be re-encrypted
+    /// without re-prompting.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::NotFound`] when no row exists; [`VaultError::Auth`] →
+    /// `WrongPassword` when authentication fails.
+    pub async fn unlock(
+        &self,
+        vault_id: &str,
+        password: &str,
+    ) -> Result<UnlockedVault, VaultError> {
+        let pool = self.connect().await?;
+        let row: Option<(Vec<u8>, Vec<u8>, Vec<u8>)> =
+            sqlx::query_as("SELECT salt, nonce, ciphertext FROM vaults WHERE vault_id = ?")
+                .bind(vault_id)
+                .fetch_optional(&pool)
+                .await
+                .map_err(|e| VaultError::Database(e.to_string()))?;
+        let Some((salt, nonce, ciphertext)) = row else {
+            return Err(VaultError::NotFound(vault_id.to_string()));
+        };
+        let plaintext = crate::crypto::open(password, &salt, &nonce, &ciphertext)
+            .map_err(|_| VaultError::WrongPassword)?;
+        let payload: VaultPayload =
+            serde_json::from_slice(&plaintext).map_err(|e| VaultError::Payload(e.to_string()))?;
+        let session_key = crate::crypto::session_key(password, &salt)?;
+        Ok(UnlockedVault {
+            vault_id: vault_id.to_string(),
+            path: self.path.clone(),
+            salt,
+            payload,
+            session_key,
+        })
+    }
+
+    fn encode_payload(&self, payload: &VaultPayload) -> Result<Vec<u8>, VaultError> {
+        serde_json::to_vec(payload).map_err(|e| VaultError::Payload(e.to_string()))
+    }
+}
+
+impl UnlockedVault {
+    fn connect(&self) -> impl std::future::Future<Output = Result<sqlx::SqlitePool, VaultError>> {
+        let path = self.path.clone();
+        async move {
+            let connect = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .foreign_keys(true)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+            sqlx::SqlitePool::connect_with(connect)
+                .await
+                .map_err(|e| VaultError::Database(e.to_string()))
+        }
+    }
+
+    /// The identity this vault is for (the vault id = the keyhive identity).
+    #[must_use]
+    pub fn vault_id(&self) -> &str {
+        &self.vault_id
+    }
+
+    /// The decrypted payload: signing key + archive snapshot.
+    #[must_use]
+    pub fn payload(&self) -> &VaultPayload {
+        &self.payload
+    }
+
+    /// The Ed25519 signing key from the payload.
+    #[must_use]
+    pub fn signing_key(&self) -> SigningKey {
+        crate::crypto::signing_key_from_bytes(&self.payload.signer_key)
+    }
+
+    /// Re-seal the payload with an updated archive snapshot (call after
+    /// membership changes, contact-card generation, and on lock/exit).
+    ///
+    /// # Errors
+    ///
+    /// Errors on encoding, crypto, or database failures. The password is
+    /// not required: the session key was derived at unlock and re-derived
+    /// with the same (stored) salt.
+    pub async fn store_snapshot(&self, archive: &[u8]) -> Result<(), VaultError> {
+        let mut payload = self.payload.clone();
+        payload.archive = archive.to_vec();
+        let encoded =
+            serde_json::to_vec(&payload).map_err(|e| VaultError::Payload(e.to_string()))?;
+        let (nonce, ciphertext) = {
+            let mut key = self.session_key.clone();
+            // Snapshots re-seal with the session key; the salt stays the
+            // row's AAD. The key is zeroized after use.
+            let seal = crate::crypto::seal_with_key(&key, &self.salt, &encoded)?;
+            key.zeroize();
+            seal
+        };
+        let pool = self.connect().await?;
+        sqlx::query("UPDATE vaults SET nonce = ?, ciphertext = ? WHERE vault_id = ?")
+            .bind(nonce.as_slice())
+            .bind(ciphertext)
+            .bind(&self.vault_id)
+            .execute(&pool)
+            .await
+            .map_err(|e| VaultError::Database(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSWORD: &str = "correct horse battery staple";
+
+    fn payload() -> VaultPayload {
+        VaultPayload {
+            signer_key: [7u8; 32],
+            archive: b"archive-bytes".to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn create_unlock_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(&dir.path().join("vaults.sqlite"))
+            .await
+            .unwrap();
+        vault
+            .create("identity-1", PASSWORD, &payload())
+            .await
+            .unwrap();
+
+        let session = vault.unlock("identity-1", PASSWORD).await.expect("unlock");
+        assert_eq!(session.payload().signer_key, [7u8; 32]);
+        assert_eq!(session.payload().archive, b"archive-bytes");
+    }
+
+    #[tokio::test]
+    async fn wrong_password_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(&dir.path().join("vaults.sqlite"))
+            .await
+            .unwrap();
+        vault
+            .create("identity-1", PASSWORD, &payload())
+            .await
+            .unwrap();
+
+        let result = vault.unlock("identity-1", "wrong").await;
+        assert!(matches!(result, Err(VaultError::WrongPassword)));
+    }
+
+    #[tokio::test]
+    async fn snapshot_updates_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vaults.sqlite");
+        let vault = Vault::open(&path).await.unwrap();
+        vault
+            .create("identity-1", PASSWORD, &payload())
+            .await
+            .unwrap();
+
+        // Rotate the archive snapshot through the session (e.g. after a
+        // membership change / contact-card generation).
+        let session = vault.unlock("identity-1", PASSWORD).await.unwrap();
+        session
+            .store_snapshot(b"newer-archive-bytes")
+            .await
+            .unwrap();
+        drop(session);
+
+        // Reopen the DB from disk and unlock: the newer snapshot is there.
+        let vault2 = Vault::open(&path).await.unwrap();
+        let session2 = vault2.unlock("identity-1", PASSWORD).await.unwrap();
+        assert_eq!(session2.payload().archive, b"newer-archive-bytes");
+    }
+
+    #[tokio::test]
+    async fn duplicate_create_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::open(&dir.path().join("vaults.sqlite"))
+            .await
+            .unwrap();
+        vault
+            .create("identity-1", PASSWORD, &payload())
+            .await
+            .unwrap();
+        let result = vault.create("identity-1", PASSWORD, &payload()).await;
+        assert!(result.is_err(), "identities are minted once");
+    }
+}

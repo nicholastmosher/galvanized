@@ -244,40 +244,50 @@ Launch → unlock identity (vault → signer bytes → MemorySigner::from_bytes)
   WORKING namestore-in-sync instead of needing to invent one.
 
 ## Implementation plan (after Q3 refined-design confirmation)
+## Implementation plan (after Q3/Q4 confirmation) — status
 
-1. **P0 (S) — Data dir.** `dirs::data_dir()/galvanized-nsh/…` (workspace
-   `dirs` dep; plugin-vault precedent); `vaults.sqlite`, `sedimentree.redb`,
-   `.keyhive/` beneath it.
-2. **P0 (S/M) — Swap storage.** `NshStore` = `RedbStorage`; engine +
-   policy/config unchanged (Sendable-compatible). Existing in-memory flows
-   become durable with zero code changes elsewhere.
-3. **P0 (M) — SUK store.** Copy `FsKeyhiveStorage`; construct
-   `KeyhiveProtocol` over it; call `ingest_from_storage()` at startup
-   (before building the engine); set `with_archive_threshold` and a
-   periodic `compact` cadence (e.g. on lock/exit or every N publishes).
-   **Events only** — the archive snapshot lives in the vault (Q3).
-4. **P0 (M) — Identity vault.** `vaults.sqlite` (Q3 refined design):
-   Argon2 + AES-256-GCM-SIV payload wrapped by the password; payload =
-   signing key + keyhive archive snapshot. NSH-native create/unlock screens;
-   `KeyhiveHandle::restore` constructor via `Keyhive::try_from_archive`;
-   engine starts only after unlock. Snapshot after membership changes,
-   contact-card generation, and on lock/exit.
-5. **P1 (M) — Startup sweep.** After engine build: materialize the
-   namestore + directory docs (sealed app-doc path), enumerate
-   `sedimentree_ids()`; for each, `fetch_document` (decrypt/park) and
-   build DocHandles + anchors; doc list from namestore entries (Q4 + Q5).
-6. **P1 (M) — Namestore + directory as real docs (Q5-a).** Create both via
-   the app-doc path; wire the UI's `contacts`/`doc_anchors`/connection
-   records onto them (write paths through `DocHandle`, hydrate from
-   materialized values).
-7. **P2 (S) — Tests.** Headless restart test: build a SyncHandle over a
-   temp data dir, create/edits, drop everything, rebuild with the same
-   signer bytes + dir, assert sedimentree/items/SUK events survive and the
-   doc re-materializes; `try_from_archive` round trip (content keys
-   restored — old ciphertexts decrypt after restart).
-8. **P2 (M) — Smoke.** Two peers: restart one, re-dial via directory cards,
-   confirm docs re-materialize and sync deltas converge; kill -9 variant
-   for crash durability.
+> **Framework-separation rule (Nick, 2026-11-28):** every component is
+> built as a **pure Rust core crate** with a **thin NSH wrapper layer**, so
+> the code survives future framework changes. Landed as two new crates:
+> `crates/galvanized-vault` (identity vault; zero NSH deps) and
+> `crates/galvanized-store` (durable storage assembly; zero NSH deps);
+> `galvanized-nsh` owns only the wrapper (unlock screens, wiring into
+> `SyncHandle`/`KeyhiveHandle`).
+
+1. **P0 (S) — Data dir.** LANDED in `galvanized-store::paths`:
+   `data_dir()` + `StoreBundle::open(root)` creating `sedimentree.redb`
+   (Q1 RedbStorage), `.keyhive/{archives,ops}` (Q2 FsKeyhiveStorage copy),
+   and the `vaults.sqlite` path (Q3).
+2. **P0 (S/M) — Swap storage.** Ready: `NshStore` becomes `RedbStorage`
+   (Sendable-compatible) via `StoreBundle`; wiring lands with the nsh
+   wrapper step.
+3. **P0 (M) — SUK store.** LANDED in `galvanized-store::fs_keyhive_storage`:
+   `FsKeyhiveStorage` (KeyhiveStorage<Sendable>, from the CLI,
+   Q2) + 4 storage tests. Wiring: `KeyhiveProtocol` over it +
+   `ingest_from_storage()` at startup + archive threshold/compact cadence
+   — lands with the nsh wrapper step.
+4. **P0/M (M) — Identity vault.** LANDED in `galvanized-vault` (Q3
+   refined design, confirmed): crypto (Argon2id + AES-256-GCM-SIV,
+   zeroized, session-key reseal), sqlite registry (`vaults` row per
+   identity; create/unlock/exists), payload = signing key + keyhive
+   archive snapshot; snapshot reseal via the unlock session. 7 tests.
+The NSH wrapper (unlock screens, `KeyhiveHandle::restore` via
+`try_from_archive`, snapshot-after-grants/cards cadence) is the remaining
+step.
+5. **P1 (M) — Startup sweep.** Remains: materialize the sealed
+   namestore + directory docs (Q5), enumerate `sedimentree_ids()`, build
+   DocHandles from the durable blob store, doc list from namestore
+   entries (Q4 + Q5).
+6. **P1 (M) — Namestore + directory as real docs (Q5-a).** Remains:
+   creation via the app-doc path; UI `contacts`/`doc_anchors`/connection
+   records wired onto them.
+7. **P2 (S) — Tests.** Partial: pure-crate tests landed (11); headless
+   restart + `try_from_archive` restore tests land with the nsh wiring.
+8. **P2 (M) — Smoke.** Remains: two-peer restart/crash-kill smoke.
+
+tickets/002-subduction-keyhive-exploration — arc INDEX updated; the
+vault exercise + refined design are in § Q3; app-on-Onomancy details in
+§ Q5.
 
 ## Verification
 

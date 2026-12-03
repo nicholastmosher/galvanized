@@ -3496,16 +3496,47 @@ dependencies = [
  "onomancy_automerge",
  "onomancy_core",
  "rand 0.8.5",
- "sedimentree_core",
+ "sedimentree_core 0.18.0",
  "serde",
  "serde_json",
- "subduction_core",
- "subduction_crypto",
+ "subduction_core 0.22.0",
+ "subduction_crypto 0.13.0",
  "subduction_iroh",
  "subduction_keyhive",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "galvanized-store"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
+ "future_form",
+ "futures",
+ "subduction_keyhive",
+ "subduction_redb_storage",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+]
+
+[[package]]
+name = "galvanized-vault"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm-siv",
+ "argon2",
+ "ed25519-dalek 2.2.0",
+ "rand 0.9.2",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -8864,9 +8895,9 @@ dependencies = [
  "gpui-pre",
  "iroh",
  "rand 0.9.2",
- "sedimentree_core",
- "subduction_core",
- "subduction_crypto",
+ "sedimentree_core 0.18.0",
+ "subduction_core 0.22.0",
+ "subduction_crypto 0.13.0",
  "subduction_iroh",
  "thiserror 2.0.18",
  "tokio",
@@ -9632,6 +9663,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redb"
+version = "4.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "096b1dd5ec053c9c2a5a26a93aafeadf73ebcb710ea54dc3151f17a8e20535ef"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10371,6 +10411,26 @@ dependencies = [
  "nonempty",
  "num-bigint",
  "serde",
+ "siphasher",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "sedimentree_core"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ce4151dd26173a14905157e00b98c80029c37e301b2a2fc1d1edfbc0a6f19ff"
+dependencies = [
+ "async-lock",
+ "bijoux",
+ "blake3",
+ "future_form",
+ "futures",
+ "futures-util",
+ "getrandom 0.2.16",
+ "nonempty",
+ "num-bigint",
  "siphasher",
  "thiserror 2.0.18",
  "tracing",
@@ -11239,10 +11299,34 @@ dependencies = [
  "futures",
  "getrandom 0.2.16",
  "nonempty",
- "sedimentree_core",
+ "sedimentree_core 0.18.0",
  "siphasher",
  "spin 0.10.0",
- "subduction_crypto",
+ "subduction_crypto 0.13.0",
+ "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "subduction_core"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e95aafa7330c460863d5de650f4021824e461471ca7c3967dd86bf49276890f"
+dependencies = [
+ "async-channel",
+ "async-lock",
+ "bijoux",
+ "blake3",
+ "ed25519-dalek 2.2.0",
+ "event-listener",
+ "future_form",
+ "futures",
+ "getrandom 0.2.16",
+ "nonempty",
+ "sedimentree_core 0.18.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "siphasher",
+ "spin 0.10.0",
+ "subduction_crypto 0.13.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "thiserror 2.0.18",
  "tracing",
 ]
@@ -11255,8 +11339,22 @@ dependencies = [
  "future_form",
  "futures",
  "getrandom 0.2.16",
- "sedimentree_core",
+ "sedimentree_core 0.18.0",
  "serde",
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "subduction_crypto"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e03cbdf4349336a3f99b081ef11d01febce5e316e3bd609ed7c1a150ffc12e1f"
+dependencies = [
+ "ed25519-dalek 2.2.0",
+ "future_form",
+ "futures",
+ "getrandom 0.2.16",
+ "sedimentree_core 0.18.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "thiserror 2.0.18",
 ]
 
@@ -11270,9 +11368,9 @@ dependencies = [
  "futures",
  "iroh",
  "rand 0.8.5",
- "sedimentree_core",
- "subduction_core",
- "subduction_crypto",
+ "sedimentree_core 0.18.0",
+ "subduction_core 0.22.0",
+ "subduction_crypto 0.13.0",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -11297,10 +11395,27 @@ dependencies = [
  "keyline_memory",
  "nonempty",
  "rand 0.8.5",
- "sedimentree_core",
- "subduction_core",
- "subduction_crypto",
+ "sedimentree_core 0.18.0",
+ "subduction_core 0.22.0",
+ "subduction_crypto 0.13.0",
  "thiserror 2.0.18",
+ "tracing",
+]
+
+[[package]]
+name = "subduction_redb_storage"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f0f1a905c1df0e4c09b46a853272348c024da8f9ae2ebcb6c2bc83f736f550b"
+dependencies = [
+ "future_form",
+ "futures",
+ "redb",
+ "sedimentree_core 0.18.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "subduction_core 0.22.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "subduction_crypto 0.13.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "thiserror 2.0.18",
+ "tokio",
  "tracing",
 ]
 

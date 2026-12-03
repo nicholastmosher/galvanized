@@ -1,0 +1,18 @@
+[package]
+name = "galvanized-store"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dirs.workspace = true
+future_form.workspace = true
+futures.workspace = true
+subduction_keyhive.workspace = true
+subduction_redb_storage = "0.6"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

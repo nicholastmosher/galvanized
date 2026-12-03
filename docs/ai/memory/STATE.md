@@ -113,19 +113,21 @@ now holds the implementation investigation:
   at revocation, NOT write permission). Headless test
   `e2ee_seal_travels_via_events_and_reader_decrypts` (reader decrypts pre-
   and post-churn eras; Relay excluded; revocation window) — 24 green.
-- Next arc: **ticket 008 — Persistence: survive a restart — DRAFT written
-  2026-11-28** awaiting Nick's rulings on Q1–Q5: ① RedbStorage
-  (recommended: atomic save_batch) vs FsStorage; ② copy the CLI's
-  FsKeyhiveStorage (~150 lines) + archive/compact cadence; ③ identity
-  vault — recommend plugin-vault crypto core (Argon2+AES-GCM-SIV+sqlite)
-  trimmed of capsec, NSH unlock screen, `KeyhiveHandle::restore` via
-  `try_from_archive` (SECURITY-shaped); ④ startup doc sweep from
-  `sedimentree_ids()`; ⑤ namestore + connection cards short-term
-  local-only (synced version deferred to Onomancy 002). Key upstream
-  findings: keyhive `Archive` persists content keys AND binds to the
-  signer (identity durability precondition); connection cards have NO
-  upstream plumbing; docs re-materialize from the durable blob store by
-  design.
+- Next arc: **ticket 008 — Persistence — IN_PROGRESS**: Q1 RedbStorage /
+  Q2 FsKeyhiveStorage copy / Q3 vault refinement CONFIRMED (Argon2id +
+  AES-256-GCM-SIV payload wrapping signing key + keyhive archive
+  snapshot; sqlite registry; events stay unencrypted-on-disk — they're
+  already safe at rest), Q4 sedimentree-sweep, Q5 A (namestore +
+  directory as real sealed docs; app-on-Onomancy details in ticket).
+  **Framework separation (ruled)**: components built as pure Rust crates
+  with thin NSH wrappers. **LANDED: crates/galvanized-vault** (Argon2id +
+  AES-256-GCM-SIV crypto, sqlite registry, archive snapshots; 7 tests)
+  **+ crates/galvanized-store** (FsKeyhiveStorage copy per Q2, paths +
+  StoreBundle over RedbStorage; 4 tests). Workspace clean. **REMAINS: nsh
+  wrapper** — unlock screens, `SyncHandle` over StoreBundle,
+  `ingest_from_storage` at startup, `KeyhiveHandle::restore` via
+  `try_from_archive`, startup sweep + namestore/directory docs, snapshot
+  cadence, restart tests + smoke.
   Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE
   refresh, Willow-era open-questions consolidation.
 

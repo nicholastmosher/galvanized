@@ -42,7 +42,7 @@ to adopt, then asks Nick.
 | 005 | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 003; unblocks 004 |
 | 006 | Write-side access enforcement: Edit-gated materialization + editor guard | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 005 |
 | 007 | E2EE content: seal at publish, decrypt at render | DONE (implemented + runtime-verified by Nick, 2026-11-28, incl. true relay hop) | 004/005/006 |
-| 008 | Persistence: survive a restart | DRAFT (investigation + critical vault exercise done; Q1/Q2/Q4/Q5 ruled; **Q3 refined design awaiting confirmation**) | 007; pairs with Onomancy 002, vault |
+| 008 | Persistence: survive a restart | IN_PROGRESS (pure crates landed: galvanized-vault + galvanized-store; nsh wrapper + startup sweep remain) | 007; pairs with Onomancy 002, vault |
 
 > Note: `004-domain-modeling.md` (UX & domain-model brainstorm, DRAFT) exists
 > in this folder but is not listed here; numbering currently has two `004`s.
