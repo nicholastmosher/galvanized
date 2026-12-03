@@ -101,21 +101,33 @@ now holds the implementation investigation:
   `decompose_large_document_stays_change_level`; persistent consumer:
   stream-push semantics unverifiable headlessly). 23 crate tests green.
   **The exploration arc's sync/auth substrate is complete.**
-- Next arc: **ticket 007 — E2EE content — IMPLEMENTED** (2026-11-28; all
-  five decisions ruled — Q1 per-change blocks, Q2 CommitId stays the
-  automerge change hash, Q3 two-phase real-content-heads seeding
-  (anchor-commit at creation + `set_content_heads` per publish), Q4
-  cards-before-grants + loud skips, Q5 upstream posture accepted). P0–P2
-  landed: seal-at-publish (`try_encrypt_content`; blob = ciphertext KHE;
-  commit head/parents = automerge domain), decrypt-at-render with
-  parked-ciphertext retry over SUK, decrypt-specific error surfacing.
-  Headless test `e2ee_seal_travels_via_events_and_reader_decrypts`
-  (reader decrypts pre- and post-churn eras; Relay cannot; revocation
-  window) — 24 crate tests green. **Pending: runtime two-peer smoke**
-  (Read grant → decrypts live; Relay → ciphertext-syncs-but-no-render;
-  revoke → future content undecryptable).
-  Then: persistence seams (the restart/arrival-buffer item moves there),
-  Onomancy 002 scope ruling, domain-modeling UX.
+- Next arc: **ticket 007 — E2EE content — DONE**: runtime-verified by
+  Nick's **four-peer smoke** (A/B/C/D): A→C Edit decrypts + renders ✓;
+  A→B Relay syncs-but-no-render ✓ (by design); **true relay hop — D
+  granted Edit, fetched through B ONLY, and DECRYPTED** (B relayed
+  ciphertext it cannot read; SUK convergence reaches relay-borne peers).
+  Implementation summary: per-change block sealing (Q1), CommitId in the
+  automerge domain (Q2), two-phase real-content-heads seeding (Q3),
+  cards-before-grants + loud skipped-reader warnings (Q4), upstream
+  enforcement posture (Q5 — crypto gives confidentiality/forward secrecy
+  at revocation, NOT write permission). Headless test
+  `e2ee_seal_travels_via_events_and_reader_decrypts` (reader decrypts pre-
+  and post-churn eras; Relay excluded; revocation window) — 24 green.
+- Next arc: **ticket 008 — Persistence: survive a restart — DRAFT written
+  2026-11-28** awaiting Nick's rulings on Q1–Q5: ① RedbStorage
+  (recommended: atomic save_batch) vs FsStorage; ② copy the CLI's
+  FsKeyhiveStorage (~150 lines) + archive/compact cadence; ③ identity
+  vault — recommend plugin-vault crypto core (Argon2+AES-GCM-SIV+sqlite)
+  trimmed of capsec, NSH unlock screen, `KeyhiveHandle::restore` via
+  `try_from_archive` (SECURITY-shaped); ④ startup doc sweep from
+  `sedimentree_ids()`; ⑤ namestore + connection cards short-term
+  local-only (synced version deferred to Onomancy 002). Key upstream
+  findings: keyhive `Archive` persists content keys AND binds to the
+  signer (identity durability precondition); connection cards have NO
+  upstream plumbing; docs re-materialize from the durable blob store by
+  design.
+  Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE
+  refresh, Willow-era open-questions consolidation.
 
 ## Don't (without checking with Nick)
 

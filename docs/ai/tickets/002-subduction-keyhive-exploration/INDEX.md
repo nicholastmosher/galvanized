@@ -37,11 +37,12 @@ to adopt, then asks Nick.
 |-----|-------|--------|------------|
 | 001 | Subduction + Keyhive exploration & adoption decision | DECIDED (Nick ruled "use the stack") | — |
 | 002 | Onomancy name system investigation | DRAFT (blocked: Nick) | 001 (soft — naming sits on Keyhive) |
-| 003 | Iroh `ProtocolHandler` for Subduction: implementation investigation | REFINED (all 8 decisions ruled; probes next) | 001 |
+| 003 | Iroh `ProtocolHandler` for Subduction: implementation investigation | DONE (probe + handler landed; re-pinned post-pull) | 001 |
 | 004 | Live-document sync over Subduction: signal-driven reconcile/hydrate | DONE (items 1+2 landed + jitter fix; optionals declined w/ findings) | 003; pairs with 005/006 |
 | 005 | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 003; unblocks 004 |
 | 006 | Write-side access enforcement: Edit-gated materialization + editor guard | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 005 |
-| 007 | E2EE content: seal at publish, decrypt at render | IMPLEMENTED (all decisions ruled; runtime smoke pending) | 004/005/006 |
+| 007 | E2EE content: seal at publish, decrypt at render | DONE (implemented + runtime-verified by Nick, 2026-11-28, incl. true relay hop) | 004/005/006 |
+| 008 | Persistence: survive a restart | DRAFT (investigation + critical vault exercise done; Q1/Q2/Q4/Q5 ruled; **Q3 refined design awaiting confirmation**) | 007; pairs with Onomancy 002, vault |
 
 > Note: `004-domain-modeling.md` (UX & domain-model brainstorm, DRAFT) exists
 > in this folder but is not listed here; numbering currently has two `004`s.

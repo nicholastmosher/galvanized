@@ -1,9 +1,10 @@
 # 007 — E2EE content: seal at publish, decrypt at render
 
-**Status:** IMPLEMENTED (2026-11-28 — P0–P2 landed; Q1–Q5 all ruled;
-headless Hive-level test `e2ee_seal_travels_via_events_and_reader_decrypts`
-covers the full crypto story). Runtime two-peer smoke pending (see
-Verification).
+**Status:** DONE — all items implemented (2026-11-28) and **runtime-verified
+by Nick's four-peer smoke**: A/B/C/D; A→C Edit grants decrypt+render; A→B
+Relay syncs-but-no-render (by design); the **true relay hop** — D granted
+Edit, fetched **through B only**, and decrypted (B relayed ciphertext it
+cannot read); revocation-window semantics per Q5.
 **Depends on:** 004/005/006 (change-level sync + SUK + read-time
 enforcement — all DONE). Pairs with 005 as the second big upstream-alignment
 arc.
@@ -342,8 +343,12 @@ Q3, Q4 — elaborations delivered below.**
      decrypt. If B's policy view of D converges late, also connect D↔A.
   8. Revocation window: A revokes C, edits once more; C keeps the last
      decrypted content, new edits stay undecryptable (Q5 posture).
-- Headless suite: 24 tests green (incl. the 007 crypto story and the
-  anchor-materialization pin; workspace clean).
+- **RUNTIME-VERIFIED (Nick, 2026-11-28, four peers A/B/C/D):** A→C Edit
+  decrypts + renders ✓; A→B Relay syncs-but-no-render ✓ (by design);
+  **true relay hop: A grants D Edit, D fetches through B ONLY and
+  decrypts** — B relayed ciphertext it cannot read; SUK convergence
+  reaches relay-borne peers ✓. Headless suite: 24 tests green (incl. the
+  007 crypto story and the anchor-materialization pin; workspace clean).
 
 ## Out of scope
 

@@ -314,3 +314,28 @@ via contact cards, rotation at membership churn, enforcing
 confidentiality/membership not Edit). **Nick confirmed both (chat,
 2026-11-28): "Confirm Q3 and Q4." All five 007 decisions ruled;
 implementation follows P0–P2.**
+
+## 2026-11-28 — RATIFIED (ticket 008, Q1/Q2/Q4/Q5; Q3 direction ruled, refined design pending)
+Nick's rulings (chat, 2026-11-28), verbatim:
+
+1. "RedbStorage is good" — Q1: sedimentree blobs/commits/fragments persist
+   in `subduction_redb_storage::RedbStorage` (atomic `save_batch`).
+2. "Copy from CLI" — Q2: the SUK event store is the CLI's
+   `FsKeyhiveStorage` pattern copied into `galvanized-nsh` (≈150 lines),
+   with an archive threshold + periodic `compact` cadence.
+3. Q3 (identity vault) — direction "A-lite sounds good", BUT Nick required
+   a critical re-examination first: "step back and critically think about
+   what the problem here is and what the best solution to it would be...
+   Consider the design elements of plugin-vault, reshaped as 'a-lite'...
+   Are there other solutions that might be easier or better? Write your
+   thoughts in chat and the ticket." The exercise + refined design are in
+   ticket 008 § "Q3 — the critical exercise" and were delivered in chat;
+   **the refined vault design awaits Nick's confirmation.**
+4. "As recommended: A" — Q4: startup doc materialization sweeps
+   `Subduction::sedimentree_ids()` (no separate registry).
+5. "Let's not cut corners, let's go with A and work out all the details of
+   building apps on Onomancy" — Q5: the namestore (and contacts/
+   connections records) become **real sealed Keyhive documents published
+   through the sync path** (multi-device-ready), NOT local-only cutouts;
+   the ticket carries the app-on-Onomancy design details (schema, restart
+   loading, doc listing).
