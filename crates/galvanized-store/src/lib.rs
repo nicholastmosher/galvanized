@@ -16,3 +16,4 @@ pub mod fs_keyhive_storage;
 pub mod paths;
 
 pub use fs_keyhive_storage::{FsKeyhiveStorage, FsKeyhiveStorageError};
+pub use paths::{StoreBundle, data_dir};

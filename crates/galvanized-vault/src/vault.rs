@@ -115,13 +115,37 @@ impl Vault {
     ///
     /// Errors on database failures.
     pub async fn exists(&self, vault_id: &str) -> Result<bool, VaultError> {
+        let row: Option<(Vec<u8>,)> = self
+            .query_one("SELECT salt FROM vaults WHERE vault_id = ?", vault_id)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    /// The id of the first vault row, if any — the launch-flow uses it to
+    /// decide between the unlock and create screens (single-identity
+    /// prototype; multi-vault comes later).
+    ///
+    /// # Errors
+    ///
+    /// Errors on database failures.
+    pub async fn first_id(&self) -> Result<Option<String>, VaultError> {
+        let row: Option<(String,)> = self
+            .query_one("SELECT vault_id FROM vaults ORDER BY rowid LIMIT 1", "")
+            .await?;
+        Ok(row.map(|(id,)| id))
+    }
+
+    async fn query_one<O>(&self, sql: &'static str, bind: &str) -> Result<Option<O>, VaultError>
+    where
+        O: for<'r> sqlx::FromRow<'r, <sqlx::Sqlite as sqlx::Database>::Row> + Send + Unpin,
+    {
         let pool = self.connect().await?;
-        let row: Option<(Vec<u8>,)> = sqlx::query_as("SELECT salt FROM vaults WHERE vault_id = ?")
-            .bind(vault_id)
+        let row = sqlx::query_as(sql)
+            .bind(bind)
             .fetch_optional(&pool)
             .await
             .map_err(|e| VaultError::Database(e.to_string()))?;
-        Ok(row.is_some())
+        Ok(row)
     }
 
     fn connect(&self) -> impl std::future::Future<Output = Result<sqlx::SqlitePool, VaultError>> {

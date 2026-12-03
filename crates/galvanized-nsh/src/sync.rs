@@ -36,13 +36,13 @@ use futures::{
     FutureExt, StreamExt,
     future::{AbortHandle, Abortable, BoxFuture},
 };
+use galvanized_store::{FsKeyhiveStorage, StoreBundle};
 use iroh::{
     Endpoint, EndpointAddr, Watcher,
     endpoint::{Incoming, presets::N0},
     protocol::{AcceptError, ProtocolHandler},
 };
 use keyhive_codec::traits::{Decode as KcDecode, Encode as KcEncode};
-use keyhive_content::encrypted::EncryptedContent;
 use keyhive_core::principal::document::{DecryptError, id::DocumentId};
 use keyhive_crypto::identifier::Identifier;
 use keyline::power::Power;
@@ -71,7 +71,6 @@ use subduction_core::{
     peer::id::PeerId,
     remote_heads::{RemoteHeads, RemoteHeadsNotifier, RemoteHeadsObserver},
     spawn::Spawn,
-    storage::memory::MemoryStorage,
     stored::{StoredEvent, StoredItem},
     subduction::{Subduction, builder::SubductionBuilder, error::ListenError},
     timeout::{TimedOut, call::CallTimeout},
@@ -82,11 +81,12 @@ use subduction_crypto::signer::memory::MemorySigner;
 use subduction_crypto::verified_author::VerifiedAuthor;
 use subduction_iroh::{client, handshake::IrohHandshake, tasks, transport::IrohTransport};
 use subduction_keyhive::{
-    KeyhiveMessage, KeyhivePeerId, MemoryKeyhiveStorage,
+    KeyhiveMessage, KeyhivePeerId,
     change_id::ChangeId,
     handler::{KeyhiveHandler, PeerConnections},
     wire::KEYHIVE_SCHEMA,
 };
+use subduction_redb_storage::RedbStorage;
 
 use crate::decompose;
 use crate::keyhive::{Hive, HivePolicy};
@@ -255,7 +255,7 @@ impl TryAsSubscribeRequest for NshWireMessage {
 // Engine types + composite handler
 // ============================================================================
 
-type NshStore = MemoryStorage;
+type NshStore = RedbStorage;
 type NshEffects = Config<NshStore, HivePolicy, MemorySigner, NshTimeout, NshSpawn>;
 type NshConn = MessageTransport<IrohTransport>;
 type NshSyncHandler =
@@ -263,10 +263,10 @@ type NshSyncHandler =
 type NshKeyhiveProtocol = subduction_keyhive::protocol::KeyhiveProtocol<
     Hive,
     PeerConnections<NshConn, Sendable>,
-    MemoryKeyhiveStorage,
+    FsKeyhiveStorage,
     Sendable,
 >;
-type NshKeyhiveHandler = KeyhiveHandler<Sendable, Hive, MemoryKeyhiveStorage, NshConn>;
+type NshKeyhiveHandler = KeyhiveHandler<Sendable, Hive, FsKeyhiveStorage, NshConn>;
 
 /// Errors from the composite handler: conversion of the sync arm's
 /// [`ListenError`] (typed to `SyncMessage`) into the wire-typed one;
@@ -378,13 +378,14 @@ fn build_engine(
     signer: MemorySigner,
     hive: Hive,
     observer: NshRemoteHeadsObserver,
+    sedimentree: NshStore,
     protocol: Arc<NshKeyhiveProtocol>,
 ) -> Result<(Arc<NshSubduction>, NshKeyhiveHandler)> {
     let policy = HivePolicy::new(hive);
 
     let (subduction, listener, manager, keyhive_handler) = SubductionBuilder::new()
         .signer(signer)
-        .storage(MemoryStorage::default(), Arc::new(policy))
+        .storage(sedimentree, Arc::new(policy))
         .spawner(NshSpawn)
         .timer(NshTimeout)
         .heads_observer(observer)
@@ -607,7 +608,14 @@ pub struct SyncHandle {
 
 impl SyncHandle {
     /// Create a new sync handle: Iroh endpoint + Subduction engine + SUK
-    /// protocol over the Keyhive identity in `hive`.
+    /// protocol over the Keyhive identity in `hive`, backed by the durable
+    /// `StoreBundle` (ticket 008):
+    ///
+    /// - sedimentree commits/fragments/blobs → `RedbStorage` (Q1);
+    /// - SUK archives/events → `FsKeyhiveStorage` (Q2);
+    /// - keyhive state restored from the vault's archive snapshot by the
+    ///   caller (`KeyhiveHandle::restore`) BEFORE this call, and from disk
+    ///   via `ingest_from_storage()` here (Q2/Q3).
     ///
     /// Must be called from a tokio runtime context (NSH's `spawn` tasks
     /// enter one).
@@ -615,10 +623,16 @@ impl SyncHandle {
         on_connected: tokio::sync::mpsc::Sender<String>,
         signer_bytes: [u8; 32],
         hive: crate::keyhive::Hive,
+        stores: StoreBundle,
     ) -> Result<(
         Self,
         tokio::sync::mpsc::Receiver<(SedimentreeId, RemoteHeads)>,
     )> {
+        let StoreBundle {
+            root: _,
+            sedimentree,
+            keyhive,
+        } = stores;
         tracing::info!("sync: creating Iroh endpoint");
         let endpoint = Endpoint::builder(N0).bind().await?;
         tracing::info!(endpoint_id = %endpoint.id(), "sync: endpoint bound, waiting for relay");
@@ -643,15 +657,23 @@ impl SyncHandle {
             Arc::new(async_lock::Mutex::new(hive.clone()));
         let protocol = Arc::new(NshKeyhiveProtocol::new(
             Arc::clone(&hive_shared),
-            MemoryKeyhiveStorage::new(),
+            keyhive,
             kh_peer_id,
             contact_card,
         ));
+
+        // Restore the SUK event history from disk BEFORE the engine builds
+        // (ticket 008 Q2): archives first, then events; undecodable entries
+        // are logged and skipped upstream.
+        if let Err(e) = protocol.ingest_from_storage().await {
+            tracing::warn!(error = %e, "sync: keyhive ingest_from_storage failed");
+        }
 
         let (subduction, keyhive_handler) = build_engine(
             signer.clone(),
             hive.clone(),
             observer,
+            sedimentree,
             Arc::clone(&protocol),
         )?;
         let peer_id = PeerId::from(signer.verifying_key());
@@ -717,6 +739,12 @@ impl SyncHandle {
     #[must_use]
     pub fn peer_id(&self) -> PeerId {
         self.peer_id
+    }
+
+    /// The ids of every sedimentree this node knows from durable storage —
+    /// the startup materialization sweep's doc list (ticket 008 Q4).
+    pub async fn sedimentree_ids(&self) -> Vec<SedimentreeId> {
+        self.subduction.sedimentree_ids().await
     }
 
     /// This peer's Iroh endpoint address (for the connection card).

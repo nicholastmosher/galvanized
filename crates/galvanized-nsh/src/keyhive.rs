@@ -32,7 +32,9 @@
 //! futures work).
 
 use future_form::Sendable;
+use keyhive_codec::traits::Decode as KcDecode;
 use keyhive_content::store::memory::MemoryCiphertextStore;
+use keyhive_core::archive::Archive;
 use keyhive_core::{
     contact_card::ContactCard,
     content::heads::ContentHeads,
@@ -103,6 +105,17 @@ impl std::fmt::Display for ReceiveCardError {
     }
 }
 
+/// Why restoring a keyhive from a vault snapshot failed.
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreError {
+    /// The archive bytes failed to decode as a keyhive `Archive`.
+    #[error("archive bytes are not a valid keyhive archive")]
+    BadArchive,
+    /// keyhive rejected the archive or failed to rebuild CGKA state.
+    #[error("archive restore failed: {0}")]
+    Restore(String),
+}
+
 /// Why a document could not be created.
 #[derive(Debug)]
 pub struct CreateDocError(pub String);
@@ -140,6 +153,51 @@ impl KeyhiveHandle {
         )
         .await?;
         Ok((Self { hive }, signer_bytes))
+    }
+
+    /// Create a keyhive handle from durable keying material — the vault
+    /// unlock path (ticket 008): the archive snapshot restores the
+    /// certificate set, CGKA trees, content heads, and per-document content
+    /// keys; the in-memory stores (ciphertext arrival buffer, keyline) are
+    /// fresh and refill from SUK event replay.
+    ///
+    /// # Errors
+    ///
+    /// [`RestoreError::BadArchive`] when the snapshot bytes don't decode;
+    /// [`RestoreError::Restore`] when keyhive refuses them or CGKA rebuild
+    /// fails (the archive↔signer binding makes mismatched snapshots fail).
+    pub async fn restore(
+        signer_bytes: [u8; 32],
+        archive_bytes: &[u8],
+    ) -> Result<Self, RestoreError> {
+        use keyhive_codec::traits::Decode as KcDecode;
+
+        let signer = MemorySigner(ed25519_dalek::SigningKey::from_bytes(&signer_bytes));
+        let archive =
+            Archive::<ChangeId>::decode(archive_bytes).map_err(|_| RestoreError::BadArchive)?;
+        let hive = Keyhive::try_from_archive(
+            &archive,
+            signer,
+            MemoryCiphertextStore::new(),
+            NoListener,
+            MemoryKeyline::new(),
+            std::sync::Arc::new(futures::lock::Mutex::new(OsRng)),
+        )
+        .await
+        .map_err(|e| RestoreError::Restore(e.to_string()))?;
+        Ok(Self { hive })
+    }
+
+    /// Export the current state as a keyhive archive snapshot — the bytes
+    /// vaulted after membership changes, contact-card generation, and
+    /// periodically (ticket 008 Q3).
+    ///
+    /// # Errors
+    ///
+    /// Errors when keyline cannot export its certificates.
+    pub async fn archive_snapshot(&self) -> Result<Vec<u8>, String> {
+        let archive = self.hive.into_archive().await.map_err(|e| e.to_string())?;
+        Ok(core::mem::take(&mut *archive.encode_zeroizing()))
     }
 
     /// The active identity's [`IndividualId`].

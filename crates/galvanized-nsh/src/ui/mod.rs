@@ -1,16 +1,17 @@
 use std::time::Duration;
 
-use nsh_base::theme;
-use nsh_core::{element::input, prelude::*};
-
 use crate::{
     DocData,
     doc_binding::{DocHandle, DocView},
     keyhive::KeyhiveHandle,
     onomancy::{self, NameStoreBinding},
-    spawn_detached,
+    spawn_detached, spawn_vault_snapshot,
     sync::{ConnectionCard, SyncHandle},
 };
+use galvanized_store::StoreBundle;
+use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
+use nsh_base::theme;
+use nsh_core::{element::input, prelude::*};
 
 /// Adds a red border to any [`Styled`] view
 pub trait DebugExt {
@@ -155,15 +156,45 @@ fn truncate_hex(hex: &str, max: usize) -> String {
     if hex.len() <= max {
         hex.to_string()
     } else {
-        format!("{}…", &hex[..max])
+        format!("{}\u{2026}", &hex[..max])
     }
 }
 
-/// The onboarding screen: a single "Create Keyhive" button.
-pub fn onboarding_view(
+/// Re-seal the vault with a fresh archive snapshot (ticket 008 Q3): fire
+/// and forget. Called after mutations that change the snapshot — grants,
+/// revocations, contact-card generation.
+pub(crate) fn spawn_vault_snapshot_ui(
+    vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+) {
+    crate::spawn_vault_snapshot(vault_session, keyhive);
+}
+
+/// The vault screen (ticket 008): create a vault (mints the identity) on
+/// first run, or unlock an existing one. Password masking is not available
+/// on the NSH input element yet — the field shows plaintext for now.
+/// The vault screen (ticket 008): create a vault (mints the identity) on
+/// first run, or unlock an existing one. Owns the boot logic directly (the
+/// state is passed as signals/storeds — no handler plumbing). Password
+/// masking is not available on the NSH input element yet — the field shows
+/// plaintext for now.
+#[allow(clippy::too_many_arguments)]
+pub fn vault_screen_view(
+    phase: Signal<crate::VaultPhase>,
+    password: Signal<String>,
+    password2: Signal<String>,
     creating: Signal<bool>,
-    error_msg: Signal<Option<String>>,
-    on_create: impl Fn() + 'static,
+    vault_error: Signal<Option<String>>,
+    vault_db: Stored<Option<IdentityVault>>,
+    stores: Stored<Option<StoreBundle>>,
+    vault_id: Stored<Option<String>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    identity: Signal<String>,
+    sync_handle: Stored<Option<SyncHandle>>,
+    doc_handles: Stored<Vec<DocHandle>>,
+    doc_anchors: Signal<Vec<String>>,
+    tx: tokio::sync::mpsc::Sender<String>,
 ) -> View {
     view()
         .flex_1()
@@ -175,26 +206,248 @@ pub fn onboarding_view(
                 .text_size(px(32.0))
                 .text_color(move || theme().foreground),
         )
-        .child(
-            text("Create a new Keyhive to get started.\nThis generates a fresh Ed25519 identity.")
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(action_button(
+        .child(when(
+            move || phase.get() == crate::VaultPhase::Opening,
             move || {
-                if creating.get() {
-                    "Creating..."
-                } else {
-                    "Create Keyhive"
-                }
+                text("Opening vault…")
+                    .text_color(move || theme().muted_foreground)
             },
-            move || theme().primary,
-            move || theme().primary_foreground,
-            on_create,
         ))
         .child(when(
-            move || error_msg.get().is_some(),
+            move || phase.get() == crate::VaultPhase::Create,
+            {
+                let tx = tx.clone();
+                move || {
+                    let stores = stores.clone();
+                    let vault_db = vault_db.clone();
+                    let keyhive = keyhive.clone();
+                    let vault_session = vault_session.clone();
+                    let sync_handle = sync_handle.clone();
+                    let doc_handles = doc_handles.clone();
+                    let identity = identity.clone();
+                    let doc_anchors = doc_anchors.clone();
+                    let vault_error = vault_error.clone();
+                    let creating = creating.clone();
+                    let tx = tx.clone();
+                    view()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            text("Create your vault.\nThis password protects your identity and content keys.")
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            input()
+                                .value(move || password.get())
+                                .on_change(move |v: &str| password.set(v.to_owned()))
+                                .placeholder("Password\u{2026}"),
+                        )
+                        .child(
+                            input()
+                                .value(move || password2.get())
+                                .on_change(move |v: &str| password2.set(v.to_owned()))
+                                .placeholder("Confirm password\u{2026}"),
+                        )
+                        .child(action_button(
+                            move || {
+                                if creating.get() {
+                                    "Creating\u{2026}"
+                                } else {
+                                    "Create Vault"
+                                }
+                            },
+                            move || theme().primary,
+                            move || theme().primary_foreground,
+                            move || {
+                                let entered = password.get_untracked();
+                                let confirmed = password2.get_untracked();
+                                if entered.is_empty() {
+                                    vault_error.set(Some("enter a password".to_string()));
+                                    return;
+                                }
+                                if entered != confirmed {
+                                    vault_error
+                                        .set(Some("passwords do not match".to_string()));
+                                    return;
+                                }
+                                if creating.get_untracked() {
+                                    return;
+                                }
+                                let Some(stores) = stores.with(|s| s.clone()) else {
+                                    vault_error.set(Some("stores still opening".to_string()));
+                                    return;
+                                };
+                                creating.set(true);
+                                vault_error.set(None);
+                                let tx = tx.clone();
+                                spawn_detached(async move {
+                                    match KeyhiveHandle::create().await {
+                                        Ok((handle, signer_bytes)) => {
+                                            let snapshot = handle
+                                                .archive_snapshot()
+                                                .await
+                                                .unwrap_or_default();
+                                            let payload = galvanized_vault::VaultPayload {
+                                                signer_key: signer_bytes,
+                                                archive: snapshot,
+                                            };
+                                            let Some(db) = vault_db.with(|v| v.clone()) else {
+                                                creating.set(false);
+                                                vault_error.set(Some(
+                                                    "vault not open".to_string(),
+                                                ));
+                                                return;
+                                            };
+                                            match db
+                                                .create(&handle.identity_hex(), &entered, &payload)
+                                                .await
+                                            {
+                                                Ok(()) => {
+                                                    let session = db
+                                                        .unlock(&handle.identity_hex(), &entered)
+                                                        .await
+                                                        .expect("just created unlocks");
+                                                    vault_session.with(|v| *v = Some(session));
+                                                    keyhive.with(|kh| {
+                                                        *kh = Some(handle.clone())
+                                                    });
+                                                    identity.set(handle.identity_hex());
+                                                    crate::spawn_session_boot(
+                                                        sync_handle.clone(),
+                                                        identity.clone(),
+                                                        creating.clone(),
+                                                        vault_error.clone(),
+                                                        vault_session.clone(),
+                                                        keyhive.clone(),
+                                                        doc_handles.clone(),
+                                                        doc_anchors.clone(),
+                                                        stores,
+                                                        tx,
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    creating.set(false);
+                                                    vault_error.set(Some(e.to_string()));
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            creating.set(false);
+                                            vault_error.set(Some(e.to_string()));
+                                        }
+                                    }
+                                });
+                            },
+                        ))
+                    }
+            }
+        ))
+        .child(when(
+            move || phase.get() == crate::VaultPhase::Unlock,
             move || {
-                text(move || error_msg.get().unwrap_or_default())
+                let stores = stores.clone();
+                let vault_db = vault_db.clone();
+                let keyhive = keyhive.clone();
+                let vault_session = vault_session.clone();
+                let sync_handle = sync_handle.clone();
+                let doc_handles = doc_handles.clone();
+                let identity = identity.clone();
+                let doc_anchors = doc_anchors.clone();
+                let vault_error = vault_error.clone();
+                let creating = creating.clone();
+                let tx = tx.clone();
+                let vault_id = vault_id.clone();
+                view()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        text("Unlock your vault.")
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(
+                        input()
+                            .value(move || password.get())
+                            .on_change(move |v: &str| password.set(v.to_owned()))
+                            .placeholder("Password\u{2026}"),
+                    )
+                    .child(action_button(
+                        move || {
+                            if creating.get() {
+                                "Unlocking\u{2026}"
+                            } else {
+                                "Unlock"
+                            }
+                        },
+                        move || theme().primary,
+                        move || theme().primary_foreground,
+                        move || {
+                            let entered = password.get_untracked();
+                            if entered.is_empty() {
+                                vault_error.set(Some("enter a password".to_string()));
+                                return;
+                            }
+                            if creating.get_untracked() {
+                                return;
+                            }
+                            let Some(stores) = stores.with(|s| s.clone()) else {
+                                vault_error.set(Some("stores still opening".to_string()));
+                                return;
+                            };
+                            let Some(db) = vault_db.with(|v| v.clone()) else {
+                                vault_error.set(Some("vault not open".to_string()));
+                                return;
+                            };
+                            creating.set(true);
+                            vault_error.set(None);
+                            let sender = tx.clone();
+                            spawn_detached(async move {
+                                let Some(vault_id) = vault_id.with(|v| v.clone()) else {
+                                    vault_error.set(Some("no vault yet".to_string()));
+                                    return;
+                                };
+                                match db.unlock(&vault_id, &entered).await {
+                                    Ok(session) => match KeyhiveHandle::restore(
+                                        session.payload().signer_key,
+                                        &session.payload().archive,
+                                    )
+                                    .await
+                                    {
+                                        Ok(handle) => {
+                                            vault_session.with(|v| *v = Some(session));
+                                            keyhive.with(|kh| *kh = Some(handle.clone()));
+                                            identity.set(handle.identity_hex());
+                                            crate::spawn_session_boot(
+                                                sync_handle.clone(),
+                                                identity.clone(),
+                                                creating.clone(),
+                                                vault_error.clone(),
+                                                vault_session.clone(),
+                                                keyhive.clone(),
+                                                doc_handles.clone(),
+                                                doc_anchors.clone(),
+                                                stores.clone(),
+                                                sender,
+                                            );
+                                        }
+                                        Err(e) => {
+                                            creating.set(false);
+                                            vault_error.set(Some(e.to_string()));
+                                        }
+                                    },
+                                    Err(e) => {
+                                        creating.set(false);
+                                        vault_error.set(Some(e.to_string()));
+                                    }
+                                }
+                            });
+                        },
+                    ))
+            },
+        ))
+        .child(when(
+            move || vault_error.get().is_some(),
+            move || {
+                text(move || vault_error.get().unwrap_or_default())
                     .text_color(move || theme().destructive)
                     .text_size(px(14.0))
             },
@@ -226,6 +479,7 @@ pub fn dashboard_view(
     can_edit: Signal<bool>,
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
+    vault_session: Stored<Option<UnlockedVault>>,
 ) -> View {
     view()
         .gap_4()
@@ -243,7 +497,8 @@ pub fn dashboard_view(
         // ── Contact Card ──
         .child(section("Contact Card", {
             let keyhive = keyhive;
-            contact_card_view(keyhive, contact_card, error_msg)
+            let vault_session = vault_session;
+            contact_card_view(keyhive, contact_card, vault_session, error_msg)
         }))
         // ── Add Contact ──
         .child(section("Add Contact", {
@@ -257,6 +512,7 @@ pub fn dashboard_view(
             let doc_handles = doc_handles;
             let open_doc = open_doc;
             let error_msg = error_msg;
+            let vault_session = vault_session;
             documents_view(
                 keyhive,
                 doc_anchors,
@@ -265,6 +521,7 @@ pub fn dashboard_view(
                 error_msg,
                 open_doc,
                 fetch_input,
+                vault_session,
             )
         }))
         .child(section("Petnames", {
@@ -279,6 +536,7 @@ pub fn dashboard_view(
             let connection_card = connection_card;
             let connect_input = connect_input;
             let connected_peers = connected_peers;
+            let vault_session = vault_session;
             let error_msg = error_msg;
             connections_view(
                 keyhive,
@@ -286,6 +544,7 @@ pub fn dashboard_view(
                 connection_card,
                 connect_input,
                 connected_peers,
+                vault_session,
                 error_msg,
             )
         }))
@@ -380,6 +639,7 @@ pub fn dashboard_view(
                         member_input,
                         power_level,
                         can_edit,
+                        vault_session,
                         error_msg,
                     )
                 } else {
@@ -392,6 +652,7 @@ pub fn dashboard_view(
 fn contact_card_view(
     keyhive: Stored<Option<KeyhiveHandle>>,
     contact_card: Signal<String>,
+    vault_session: Stored<Option<UnlockedVault>>,
     error_msg: Signal<Option<String>>,
 ) -> View {
     view()
@@ -403,13 +664,19 @@ fn contact_card_view(
             {
                 let keyhive = keyhive;
                 let contact_card = contact_card;
+                let vault_session = vault_session;
                 let error_msg = error_msg;
                 move || {
                     let handle = keyhive.with(|kh| kh.clone());
                     if let Some(h) = handle {
                         spawn_detached(async move {
                             match h.generate_contact_card().await {
-                                Ok(card) => contact_card.set(card),
+                                Ok(card) => {
+                                    contact_card.set(card);
+                                    // Prekey rotation: the snapshot must carry
+                                    // the new prekey secret (ticket 008 Q3).
+                                    crate::spawn_vault_snapshot(vault_session, keyhive);
+                                }
                                 Err(e) => error_msg.set(Some(e.to_string())),
                             }
                         });
@@ -493,6 +760,7 @@ fn documents_view(
     error_msg: Signal<Option<String>>,
     open_doc: Signal<Option<usize>>,
     fetch_input: Signal<String>,
+    vault_session: Stored<Option<UnlockedVault>>,
 ) -> View {
     view()
         .gap_2()
@@ -773,6 +1041,7 @@ fn connections_view(
     connection_card: Signal<String>,
     connect_input: Signal<String>,
     connected_peers: Signal<Vec<String>>,
+    vault_session: Stored<Option<UnlockedVault>>,
     error_msg: Signal<Option<String>>,
 ) -> View {
     view()
@@ -786,16 +1055,22 @@ fn connections_view(
                 let sync_handle = sync_handle;
                 let keyhive = keyhive;
                 let connection_card = connection_card;
+                let vault_session = vault_session;
                 let error_msg = error_msg;
                 move || {
                     let sh = sync_handle.with(|s| s.clone());
                     let kh = keyhive.with(|k| k.clone());
                     if let (Some(sh), Some(kh)) = (sh, kh) {
+                        let vault_session = vault_session;
+                        let keyhive = keyhive.clone();
                         spawn_detached(async move {
                             match kh.generate_contact_card().await {
                                 Ok(card_hex) => {
                                     let card = sh.connection_card(&card_hex);
                                     connection_card.set(card.to_string());
+                                    // Prekey rotation: refresh the vault'd
+                                    // archive snapshot.
+                                    crate::spawn_vault_snapshot(vault_session, keyhive);
                                 }
                                 Err(e) => error_msg.set(Some(e.to_string())),
                             }
@@ -927,6 +1202,7 @@ fn typed_editor_view(
     member_input: Signal<String>,
     power_level: Signal<String>,
     can_edit: Signal<bool>,
+    vault_session: Stored<Option<UnlockedVault>>,
     error_msg: Signal<Option<String>>,
 ) -> View {
     let data = doc_view.data();
@@ -1125,6 +1401,7 @@ fn typed_editor_view(
                     let power_level = power_level;
                     let doc_anchors = doc_anchors;
                     let can_edit = can_edit;
+                    let vault_session = vault_session;
                     let error_msg = error_msg;
                     action_button(
                         "Grant Access",
@@ -1160,6 +1437,10 @@ fn typed_editor_view(
                                                 idx,
                                                 can_edit,
                                             );
+                                            // Membership change: snapshot the
+                                            // certificate set + CGKA ops into the
+                                            // vault (ticket 008 Q3).
+                                            crate::spawn_vault_snapshot(vault_session, keyhive);
                                         }
                                         Err(e) => error_msg.set(Some(e.to_string())),
                                     }

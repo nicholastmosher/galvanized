@@ -161,6 +161,11 @@ keyhive_content = { path = "../../inkandswitch/keyhive/keyhive_content" }
 keyhive_codec = { path = "../../inkandswitch/keyhive/keyhive_codec" }
 keyline = { path = "../../inkandswitch/keyhive/keyline" }
 keyline_memory = { path = "../../inkandswitch/keyhive/keyline_memory" }
+subduction_core = { path = "../../inkandswitch/subduction/subduction_core" }
+subduction_crypto = { path = "../../inkandswitch/subduction/subduction_crypto" }
+subduction_iroh = { path = "../../inkandswitch/subduction/subduction_iroh" }
+subduction_keyhive = { path = "../../inkandswitch/subduction/subduction_keyhive" }
+sedimentree_core = { path = "../../inkandswitch/subduction/sedimentree_core" }
 
 # iroh-automerge = { path = "crates/iroh-automerge" }
 # iroh-automerge = { path = "../../../../n0-computer/iroh-examples/iroh-automerge" }

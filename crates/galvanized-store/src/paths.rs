@@ -26,8 +26,9 @@ pub fn data_dir() -> PathBuf {
         .join("galvanized-nsh")
 }
 
-/// A bundle of opened durable stores for one data dir.
-#[derive(Debug)]
+/// A bundle of opened durable stores for one data dir. Cheap to clone —
+/// the redb handle and directory paths are shared (ticket 008 Q1/Q2).
+#[derive(Debug, Clone)]
 pub struct StoreBundle {
     /// Root data dir; `sedimentree.redb`, `blobs/` and `.keyhive/` live
     /// beneath it.
