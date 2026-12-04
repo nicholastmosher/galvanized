@@ -15,17 +15,21 @@
 //!
 //! ```text
 //! "galvanized.directory" → {
-//!     "schema": 2,
+//!     "schema": 3,
+//!     "namestore": "<doc-id hex>",
 //!     "contacts": {
 //!         "<identity hex>": {
-//!             "contactCard": "<contact card hex>",   // when known
-//!             "connectionCard": "<ConnectionCard>",  // when dialed
-//!             "name": "<display name>",              // when set
+//!             "ticket": "<the peer's ticket>" // when a ticket was pasted
+//!             "name": "<display name>",        // when set
 //!         },
 //!         ...
 //!     },
 //! }
 //! ```
+//!
+//! One schema (v3): the directory holds ONE ticket per contact — the
+//! ticket is the only card (ticket 003; contact-card bytes no longer ride
+//! records; the contacts/0 protocol exchanges them live).
 
 use automerge::{Automerge, ObjType, ReadDoc, transaction::Transactable};
 
@@ -37,7 +41,7 @@ use nsh_core::prelude::*;
 pub const DIRECTORY_KEY: &str = "galvanized.directory";
 
 /// The schema marker stored under the directory map.
-const SCHEMA: u64 = 2;
+const SCHEMA: u64 = 3;
 
 /// One durable contact record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,11 +49,11 @@ pub struct ContactRecord {
     /// The contact's identity (Ed25519 verifying key, hex — the keyhive
     /// `IndividualId` the hive knows).
     pub identity_hex: String,
-    /// The contact card hex the peer shared, when known.
-    pub contact_card_hex: Option<String>,
-    /// The full `ConnectionCard` encoding for them (endpoints + contact
-    /// card) — the re-dial affordance — when one has been exchanged.
-    pub connection_card: Option<String>,
+    /// The peer's ticket (the combined contact/connection card, base32 —
+    /// `ConnectionCard` with their Keyhive ID + endpoint line), from the
+    /// last paste that introduced or refreshed them. An incoming invite
+    /// carries none: that side never receives a ticket.
+    pub ticket: Option<String>,
     /// An optional display name.
     pub display_name: Option<String>,
 }
@@ -83,7 +87,7 @@ pub fn initial_doc(namestore_hex: &str) -> Result<Automerge, DirectoryError> {
         .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
     tx.put(&directory, "namestore", namestore_hex)
         .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
-    tx.put_object(directory, "contacts", ObjType::Map)
+    tx.put_object(&directory, "contacts", ObjType::Map)
         .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
     tx.commit();
     Ok(doc)
@@ -141,8 +145,7 @@ pub fn read(doc: &Automerge) -> DirectoryData {
         };
         contacts.push(ContactRecord {
             identity_hex,
-            contact_card_hex: field("contactCard"),
-            connection_card: field("connectionCard"),
+            ticket: field("ticket"),
             display_name: field("name"),
         });
     }
@@ -189,12 +192,8 @@ pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(),
             .put_object(&contacts, &record.identity_hex, ObjType::Map)
             .map_err(|e| DirectoryError::Automerge(e.to_string()))?,
     };
-    if let Some(card) = &record.contact_card_hex {
-        tx.put(&contact, "contactCard", card)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
-    }
-    if let Some(card) = &record.connection_card {
-        tx.put(&contact, "connectionCard", card)
+    if let Some(ticket) = &record.ticket {
+        tx.put(&contact, "ticket", ticket)
             .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
     }
     if let Some(name) = &record.display_name {
@@ -286,8 +285,7 @@ mod tests {
     fn record(identity: &str) -> ContactRecord {
         ContactRecord {
             identity_hex: identity.to_string(),
-            contact_card_hex: None,
-            connection_card: None,
+            ticket: None,
             display_name: None,
         }
     }
@@ -317,24 +315,24 @@ mod tests {
                 crate::doc_binding::DocHandle::from_doc(doc),
             ));
 
-            // Add a contact, then re-add it with only a connection card:
-            // the stored contact card must survive (upsert semantics).
-            let mut first = record(&"cc".repeat(32));
-            first.contact_card_hex = Some("contact-card-hex".to_string());
+            // Add a contact, then re-add it with only a fresh ticket: the
+            // stored display name must survive (upsert semantics).
+            let mut first = record("cc".repeat(32).as_str());
+            first.display_name = Some("alice".to_string());
             binding.add_contact(first).expect("add contact");
             assert_eq!(binding.contacts().get().len(), 1);
 
-            let mut second = record(&"cc".repeat(32));
-            second.connection_card = Some("EP card".to_string());
+            let mut second = record("cc".repeat(32).as_str());
+            second.ticket = Some("EP ticket".to_string());
             binding.add_contact(second).expect("update contact");
 
             let stored = &binding.contacts().get()[0];
             assert_eq!(
-                stored.contact_card_hex.as_deref(),
-                Some("contact-card-hex"),
+                stored.display_name.as_deref(),
+                Some("alice"),
                 "the earlier field survives the upsert"
             );
-            assert_eq!(stored.connection_card.as_deref(), Some("EP card"));
+            assert_eq!(stored.ticket.as_deref(), Some("EP ticket"));
         });
     }
 

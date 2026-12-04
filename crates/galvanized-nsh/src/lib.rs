@@ -14,6 +14,7 @@
 //!    vault snapshots (the archive re-export after membership changes,
 //!    contact-card generation, and on a 20s fallback cadence).
 
+mod contacts;
 mod decompose;
 mod directory;
 mod doc_binding;
@@ -27,7 +28,7 @@ use doc_binding::{AnchoredDoc, DocHandle};
 use galvanized_store::{StoreBundle, data_dir as store_data_dir};
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use keyhive::KeyhiveHandle;
-use nsh_base::theme;
+use nsh_base::{alert_dialog, theme};
 use nsh_core::prelude::*;
 use onomancy::NameStoreBinding;
 use sync::SyncHandle;
@@ -294,8 +295,10 @@ fn spawn_session_boot(
     doc_anchors: Signal<Vec<String>>,
     namestore: Stored<NameStoreBinding>,
     directory: Stored<DirectoryBinding>,
+    peer_tx: tokio::sync::mpsc::Sender<String>,
+    disconn_tx: tokio::sync::mpsc::Sender<String>,
+    invite_tx: tokio::sync::mpsc::Sender<crate::sync::InviteRequest>,
     stores: StoreBundle,
-    tx: tokio::sync::mpsc::Sender<String>,
 ) {
     let Some(session) = vault_session.get() else {
         creating.set(false);
@@ -309,7 +312,16 @@ fn spawn_session_boot(
     };
     spawn_detached(async move {
         let signer_key = session.payload().signer_key;
-        match SyncHandle::create(tx, signer_key, handle.hive(), stores).await {
+        match SyncHandle::create(
+            peer_tx,
+            disconn_tx,
+            invite_tx,
+            signer_key,
+            handle.hive(),
+            stores,
+        )
+        .await
+        {
             Ok((s, heads_rx)) => {
                 sync_handle.with(|sh| *sh = Some(s.clone()));
                 identity.set(handle.identity_hex());
@@ -519,10 +531,10 @@ fn spawn_session_boot(
                 // stored a connection card. Best-effort — failures log; the
                 // contacts UI's manual dial surfaces errors to the user.
                 for record in directory.with(|b| b.contacts().get()) {
-                    let Some(card_str) = record.connection_card else {
+                    let Some(ticket_str) = record.ticket else {
                         continue;
                     };
-                    let Ok(card) = crate::sync::ConnectionCard::from_str(&card_str) else {
+                    let Ok(card) = crate::sync::ConnectionCard::from_str(&ticket_str) else {
                         tracing::warn!(
                             identity = %record.identity_hex,
                             "redial: stored connection card no longer parses"
@@ -530,26 +542,19 @@ fn spawn_session_boot(
                         continue;
                     };
                     let kh = handle.clone();
+                    let vault_session = vault_session.clone();
+                    let keyhive = keyhive.clone();
                     let s = s.clone();
                     spawn_detached(async move {
-                        // Receive may be a duplicate (the archive already
-                        // restored this contact): tolerate and continue —
-                        // the dial is what matters.
-                        if let Err(e) = kh.receive_contact_card(&card.contact_card).await {
-                            tracing::debug!(
-                                error = %e,
-                                "redial: receive failed (may be a duplicate)"
-                            );
-                        }
-                        let Some(addr) = card.endpoints.first().cloned() else {
-                            tracing::warn!("redial: stored card has no endpoints");
-                            return;
-                        };
-                        match s.dial(addr).await {
-                            Ok(peer) => tracing::info!(
-                                peer = %peer,
-                                "redial: directory contact connected"
-                            ),
+                        // connect_from_card exchanges the contact cards so
+                        // grants work toward the restored contact; the
+                        // exchange may rotate our prekey, so re-seal the
+                        // archive after a successful redial.
+                        match s.connect_from_card(&card).await {
+                            Ok(peer) => {
+                                tracing::info!(peer = %peer, "redial: directory contact connected");
+                                crate::spawn_vault_snapshot(vault_session, keyhive);
+                            }
                             Err(e) => tracing::warn!(
                                 error = %e,
                                 "redial: dialing a directory contact failed"
@@ -653,6 +658,8 @@ pub fn App() -> impl IntoElement {
     let connected_peers = signal(Vec::<String>::new());
     let fetch_input = signal(String::new());
 
+    // Channel(s) for connection notifications (accept loop → UI).
+    // the introduction gate (accept loop → UI decision per connection).
     // Special-document republish (Q5-a): when the synced namestore or
     // directory doc changes locally (a pin, an added contact), republish
     // its delta so peers converge — and re-seal the vault, since sealing
@@ -679,13 +686,79 @@ pub fn App() -> impl IntoElement {
         },
     );
 
-    // Channel for incoming connection notifications (accept loop → UI).
+    // Channel(s) for connection notifications (accept loop → UI).
     let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel::<String>(16);
+    let (disconn_tx, mut disconn_rx) = tokio::sync::mpsc::channel::<String>(16);
+    let (invite_tx, mut invite_rx) = tokio::sync::mpsc::channel::<crate::sync::InviteRequest>(16);
     {
         let connected_peers = connected_peers;
         spawn_detached(async move {
             while let Some(peer_id) = peer_rx.recv().await {
                 connected_peers.update(|p| p.push(peer_id));
+            }
+        });
+    }
+    {
+        let connected_peers = connected_peers;
+        spawn_detached(async move {
+            while let Some(peer_id) = disconn_rx.recv().await {
+                connected_peers.update(|p| {
+                    p.retain(|id| id != &peer_id);
+                });
+            }
+        });
+    }
+    // The introduction gate: known Contacts are admitted without a
+    // prompt; a first dial shows the incoming invite and only on
+    // acceptance registers the Contact (the session is already up — the
+    // connection is closed on decline). The card exchange itself runs on
+    // the contacts protocol, so grants work right after consent.
+    {
+        let directory = directory;
+        spawn_detached(async move {
+            while let Some(request) = invite_rx.recv().await {
+                let known = directory.with(|d| {
+                    d.contacts()
+                        .get()
+                        .iter()
+                        .any(|r| r.identity_hex == request.peer_id)
+                });
+                if known {
+                    if request.reply.send(true).is_err() {
+                        tracing::warn!("invite reply dropped by the sync accept task");
+                    }
+                    continue;
+                }
+                let directory = directory.clone();
+                spawn_detached(async move {
+                    let prompt = alert_dialog()
+                        .title("Incoming Contact invite")
+                        .description(format!(
+                            "{}… wants to add you as a Contact.",
+                            &request.peer_id[..12.min(request.peer_id.len())]
+                        ))
+                        .cancel("decline", "Decline")
+                        .action("accept", "Accept")
+                        .show();
+                    let accepted = matches!(
+                        prompt.await,
+                        Ok(answer) if answer.action.as_deref() == Some("accept")
+                    );
+                    if request.reply.send(accepted).is_err() {
+                        tracing::warn!("invite reply dropped by the sync accept task");
+                    }
+                    if !accepted {
+                        return;
+                    }
+                    let record = directory::ContactRecord {
+                        identity_hex: request.peer_id,
+                        ticket: None,
+                        display_name: None,
+                    };
+                    if let Err(e) = directory.with(|d| d.add_contact(record)) {
+                        tracing::warn!(error = %e, "invite: registering the contact failed");
+                    }
+                });
             }
         });
     }
@@ -758,14 +831,14 @@ pub fn App() -> impl IntoElement {
                                 namestore.clone(),
                                 directory.clone(),
                                 peer_tx.clone(),
+                                disconn_tx.clone(),
+                                invite_tx.clone(),
                             )
                         },
                     )
                     .otherwise(move || {
                         dashboard_view(
                             identity,
-                            contact_card,
-                            card_input,
                             directory,
                             petname_input,
                             anchor_input,

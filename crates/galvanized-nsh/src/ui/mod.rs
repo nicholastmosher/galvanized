@@ -11,7 +11,7 @@ use crate::{
 };
 use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
-use nsh_base::theme;
+use nsh_base::{alert_dialog, theme};
 use nsh_core::{element::input, prelude::*};
 
 /// Adds a red border to any [`Styled`] view
@@ -183,7 +183,9 @@ pub fn vault_screen_view(
     doc_anchors: Signal<Vec<String>>,
     namestore: Stored<NameStoreBinding>,
     directory: Stored<DirectoryBinding>,
-    tx: tokio::sync::mpsc::Sender<String>,
+    peer_tx: tokio::sync::mpsc::Sender<String>,
+    disconn_tx: tokio::sync::mpsc::Sender<String>,
+    invite_tx: tokio::sync::mpsc::Sender<crate::sync::InviteRequest>,
 ) -> View {
     view()
         .flex_1()
@@ -205,7 +207,21 @@ pub fn vault_screen_view(
         .child(when(
             move || phase.get() == crate::VaultPhase::Create,
             {
-                let tx = tx.clone();
+                let stores = stores.clone();
+                let vault_db = vault_db.clone();
+                let keyhive = keyhive.clone();
+                let vault_session = vault_session.clone();
+                let sync_handle = sync_handle.clone();
+                let doc_handles = doc_handles.clone();
+                let identity = identity.clone();
+                let doc_anchors = doc_anchors.clone();
+                let vault_error = vault_error.clone();
+                let creating = creating.clone();
+                let namestore = namestore.clone();
+                let directory = directory.clone();
+                let peer_tx = peer_tx.clone();
+                let disconn_tx = disconn_tx.clone();
+                let invite_tx = invite_tx.clone();
                 move || {
                     let stores = stores.clone();
                     let vault_db = vault_db.clone();
@@ -219,7 +235,9 @@ pub fn vault_screen_view(
                     let creating = creating.clone();
                     let namestore = namestore.clone();
                     let directory = directory.clone();
-                    let tx = tx.clone();
+                    let peer_tx = peer_tx.clone();
+                    let disconn_tx = disconn_tx.clone();
+                    let invite_tx = invite_tx.clone();
                     view()
                         .items_center()
                         .gap_2()
@@ -274,7 +292,9 @@ pub fn vault_screen_view(
                                 };
                                 creating.set(true);
                                 vault_error.set(None);
-                                let tx = tx.clone();
+                                let peer_tx = peer_tx.clone();
+                                let disconn_tx = disconn_tx.clone();
+                                let invite_tx = invite_tx.clone();
                                 spawn_detached(async move {
                                     match KeyhiveHandle::create().await {
                                         Ok((handle, signer_bytes)) => {
@@ -319,8 +339,8 @@ pub fn vault_screen_view(
                                                         doc_handles.clone(),
                                                         doc_anchors.clone(),
                                                         namestore, directory,
+                                                        peer_tx.clone(), disconn_tx.clone(), invite_tx.clone(),
                                                         stores,
-                                                        tx,
                                                     );
                                                 }
                                                 Err(e) => {
@@ -355,7 +375,9 @@ pub fn vault_screen_view(
                 let creating = creating.clone();
                 let namestore = namestore.clone();
                 let directory = directory.clone();
-                let tx = tx.clone();
+                let peer_tx = peer_tx.clone();
+                let disconn_tx = disconn_tx.clone();
+                let invite_tx = invite_tx.clone();
                 let vault_id = vault_id.clone();
                 view()
                     .items_center()
@@ -401,7 +423,9 @@ pub fn vault_screen_view(
                             };
                             creating.set(true);
                             vault_error.set(None);
-                            let sender = tx.clone();
+                            let peer_tx = peer_tx.clone();
+                            let disconn_tx = disconn_tx.clone();
+                            let invite_tx = invite_tx.clone();
                             spawn_detached(async move {
                                 let Some(vault_id) = vault_id.with(|v| v.clone()) else {
                                     vault_error.set(Some("no vault yet".to_string()));
@@ -429,8 +453,10 @@ pub fn vault_screen_view(
                                                 doc_anchors.clone(),
                                                 namestore,
                                                 directory,
+                                                peer_tx.clone(),
+                                                disconn_tx.clone(),
+                                                invite_tx.clone(),
                                                 stores.clone(),
-                                                sender,
                                             );
                                         }
                                         Err(e) => {
@@ -458,13 +484,11 @@ pub fn vault_screen_view(
         ))
 }
 
-/// The dashboard: identity, contact card, contacts (the directory doc),
-/// named documents.
+/// The dashboard: identity, the address book (the synced directory doc),
+/// ticket exchange, named documents.
 #[allow(clippy::too_many_arguments)]
 pub fn dashboard_view(
     identity: Signal<String>,
-    contact_card: Signal<String>,
-    card_input: Signal<String>,
     directory: Stored<DirectoryBinding>,
     petname_input: Signal<String>,
     anchor_input: Signal<String>,
@@ -499,17 +523,11 @@ pub fn dashboard_view(
                 )
                 .child(hex_text(identity.get(), 16).text_size(px(16.0)))
         }))
-        // ── Contact Card ──
-        .child(section("Contact Card", {
-            let keyhive = keyhive;
-            let vault_session = vault_session;
-            contact_card_view(keyhive, contact_card, vault_session, error_msg)
-        }))
-        // ── Add Contact (into the synced directory doc, Q5-a) ──
-        .child(section("Add Contact", {
+        // ── Address Book (the synced directory doc, Q5-a) ──
+        .child(section("Address Book", {
             let keyhive = keyhive;
             let directory = directory;
-            add_contact_view(keyhive, card_input, directory, error_msg)
+            add_contact_view(directory)
         }))
         // ── Documents ──
         .child(section("Documents", {
@@ -537,24 +555,23 @@ pub fn dashboard_view(
             let error_msg = error_msg;
             petnames_view(petname_input, anchor_input, namestore, error_msg)
         }))
-        // ── Connections (p2p) ──
+        // ── Connections (p2p): one ticket, one paste flow ──
         .child(section("Connections", {
-            let sync_handle = sync_handle;
             let keyhive = keyhive;
+            let sync_handle = sync_handle;
             let directory = directory;
             let connection_card = connection_card;
             let connect_input = connect_input;
             let connected_peers = connected_peers;
-            let vault_session = vault_session;
             let error_msg = error_msg;
             connections_view(
-                keyhive,
                 sync_handle,
                 directory,
                 connection_card,
                 connect_input,
                 connected_peers,
                 vault_session,
+                keyhive,
                 error_msg,
             )
         }))
@@ -669,105 +686,18 @@ pub fn dashboard_view(
         ))
 }
 
-fn contact_card_view(
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    contact_card: Signal<String>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    error_msg: Signal<Option<String>>,
-) -> View {
+/// The address book roster: known contacts from the synced directory
+/// document (ticket 008 Q5-a). The per-contact pages (ticket 003 item B)
+/// land next; for now a row is the display name / identity.
+fn add_contact_view(directory: Stored<DirectoryBinding>) -> View {
     view()
         .gap_2()
-        .child(action_button(
-            "Generate Contact Card",
-            move || theme().secondary,
-            move || theme().secondary_foreground,
-            {
-                let keyhive = keyhive;
-                let contact_card = contact_card;
-                let vault_session = vault_session;
-                let error_msg = error_msg;
-                move || {
-                    let handle = keyhive.with(|kh| kh.clone());
-                    if let Some(h) = handle {
-                        spawn_detached(async move {
-                            match h.generate_contact_card().await {
-                                Ok(card) => {
-                                    contact_card.set(card);
-                                    // Prekey rotation: the snapshot must carry
-                                    // the new prekey secret (ticket 008 Q3).
-                                    crate::spawn_vault_snapshot(vault_session, keyhive);
-                                }
-                                Err(e) => error_msg.set(Some(e.to_string())),
-                            }
-                        });
-                    }
-                }
-            },
-        ))
         .child(when(
-            move || !contact_card.get().is_empty(),
+            move || directory.with(|d| d.contacts().get().is_empty()),
             move || {
-                view()
-                    .gap_1()
-                    .child(
-                        text("Your contact card (share this with peers):")
-                            .text_size(px(14.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .child(hex_text(contact_card.get(), 32).text_size(px(13.0)))
-            },
-        ))
-}
-
-fn add_contact_view(
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    card_input: Signal<String>,
-    directory: Stored<DirectoryBinding>,
-    error_msg: Signal<Option<String>>,
-) -> View {
-    view()
-        .gap_2()
-        .child(input_field(card_input).placeholder("Paste a contact card hex..."))
-        .child(action_button(
-            "Add Contact",
-            move || theme().secondary,
-            move || theme().secondary_foreground,
-            {
-                let keyhive = keyhive;
-                let card_input = card_input;
-                let directory = directory;
-                let error_msg = error_msg;
-                move || {
-                    let card_hex = card_input.get_untracked();
-                    if card_hex.is_empty() {
-                        return;
-                    }
-                    let handle = keyhive.with(|kh| kh.clone());
-                    if let Some(h) = handle {
-                        spawn_detached(async move {
-                            match h.receive_contact_card(&card_hex).await {
-                                Ok(id) => {
-                                    // The record rides the synced directory
-                                    // document (Q5-a); the republish effect
-                                    // syncs it. The card bytes are kept so
-                                    // the contact survives restarts.
-                                    let record = ContactRecord {
-                                        identity_hex: id,
-                                        contact_card_hex: Some(card_hex.clone()),
-                                        connection_card: None,
-                                        display_name: None,
-                                    };
-                                    if let Err(e) = directory.with(|d| d.add_contact(record)) {
-                                        error_msg.set(Some(e.to_string()));
-                                    } else {
-                                        card_input.set(String::new());
-                                    }
-                                }
-                                Err(e) => error_msg.set(Some(e.to_string())),
-                            }
-                        });
-                    }
-                }
+                text("No contacts yet — exchange a ticket in Connections below.")
+                    .text_size(px(13.0))
+                    .text_color(move || theme().muted_foreground)
             },
         ))
         .child(when(
@@ -1107,47 +1037,36 @@ fn petnames_view(
 }
 
 fn connections_view(
-    keyhive: Stored<Option<KeyhiveHandle>>,
     sync_handle: Stored<Option<SyncHandle>>,
     directory: Stored<DirectoryBinding>,
     connection_card: Signal<String>,
     connect_input: Signal<String>,
     connected_peers: Signal<Vec<String>>,
     vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
     error_msg: Signal<Option<String>>,
 ) -> View {
     view()
         .gap_2()
-        // Generate connection card
+        // Your ticket is the ONLY card (ticket 003): regenerate to pick up
+        // a rotated endpoint — a fresh ticket moves any peer's re-dial
+        // onto the newest address.
         .child(action_button(
-            "Generate Connection Card",
+            "Generate My Ticket",
             move || theme().secondary,
             move || theme().secondary_foreground,
             {
                 let sync_handle = sync_handle;
-                let keyhive = keyhive;
                 let connection_card = connection_card;
-                let vault_session = vault_session;
                 let error_msg = error_msg;
                 move || {
-                    let sh = sync_handle.with(|s| s.clone());
-                    let kh = keyhive.with(|k| k.clone());
-                    if let (Some(sh), Some(kh)) = (sh, kh) {
-                        let vault_session = vault_session;
-                        let keyhive = keyhive.clone();
-                        spawn_detached(async move {
-                            match kh.generate_contact_card().await {
-                                Ok(card_hex) => {
-                                    let card = sh.connection_card(&card_hex);
-                                    connection_card.set(card.to_string());
-                                    // Prekey rotation: refresh the vault'd
-                                    // archive snapshot.
-                                    crate::spawn_vault_snapshot(vault_session, keyhive);
-                                }
-                                Err(e) => error_msg.set(Some(e.to_string())),
-                            }
-                        });
-                    }
+                    let Some(sh) = sync_handle.with(|s| s.clone()) else {
+                        error_msg.set(Some(
+                            "the ticket is ready once the app finishes opening".to_string(),
+                        ));
+                        return;
+                    };
+                    connection_card.set(sh.connection_card().to_string());
                 }
             },
         ))
@@ -1158,100 +1077,116 @@ fn connections_view(
                 view()
                     .gap_1()
                     .child(
-                        text("Your connection card (share with a peer):")
+                        text("Your ticket (share with a peer):")
                             .text_size(px(14.0))
                             .text_color(move || theme().muted_foreground),
                     )
                     .child(hex_text(connection_card.get(), 32).text_size(px(13.0)))
             },
         ))
-        // Connect to a peer
-        .child(
-            input_field(connect_input).placeholder("Paste a connection card..."),
-        )
+        // Exchange a ticket with a peer. A known contact connects
+        // automatically (the fresh ticket re-aims the redial); a first
+        // sighting asks before adding and connecting, per the ruling.
+        .child(input_field(connect_input).placeholder("Paste a ticket..."))
         .child(action_button(
             "Connect",
             move || theme().primary,
             move || theme().primary_foreground,
             {
                 let sync_handle = sync_handle;
-                let keyhive = keyhive;
+                let directory = directory;
                 let connect_input = connect_input;
                 let connected_peers = connected_peers;
+                let keyhive = keyhive;
                 let error_msg = error_msg;
                 move || {
                     let raw = connect_input.get_untracked();
                     if raw.is_empty() {
                         return;
                     }
+                    let Ok(card) = ConnectionCard::from_str(&raw) else {
+                        error_msg.set(Some("could not parse the ticket".to_string()));
+                        return;
+                    };
+                    tracing::info!(endpoints = ?card.endpoints, "connect: parsed ticket");
                     let sh = sync_handle.with(|s| s.clone());
-                    let kh = keyhive.with(|k| k.clone());
-                    if let (Some(sh), Some(kh)) = (sh, kh) {
-                        match ConnectionCard::from_str(&raw) {
-                            Ok(card) => {
-                                tracing::info!(
-                                    endpoints = ?card.endpoints,
-                                    "connect: parsed connection card"
-                                );
-                                spawn_detached(async move {
-                                    // 1. Receive the contact card (register identity).
-                                    tracing::info!("connect: receiving contact card");
-                                    match kh.receive_contact_card(&card.contact_card).await {
-                                        Ok(identity_hex) => {
-                                            tracing::info!("connect: contact card received, dialing");
-                                            // 2. Dial the endpoint.
-                                            let addr = match card.endpoints.first() {
-                                                Some(addr) => addr.clone(),
-                                                None => {
-                                                    error_msg.set(Some(
-                                                        "connection card has no endpoints"
-                                                            .to_string(),
-                                                    ));
-                                                    return;
-                                                }
-                                            };
-                                            match sh.dial(addr).await {
-                                                Ok(peer_id) => {
-                                                    tracing::info!(peer_id = %peer_id, "connect: dial succeeded");
-                                                    connected_peers
-                                                        .update(|p| p.push(peer_id.to_string()));
-                                                    connect_input.set(String::new());
-                                                    // Record the full connection card on
-                                                    // the synced directory (Q5-a): it is
-                                                    // the warm re-dial affordance after a
-                                                    // restart. Upsert keeps any existing
-                                                    // fields (e.g. a contact card).
-                                                    let record = ContactRecord {
-                                                        identity_hex,
-                                                        contact_card_hex: None,
-                                                        connection_card: Some(raw.clone()),
-                                                        display_name: None,
-                                                    };
-                                                    if let Err(e) =
-                                                        directory.with(|d| d.add_contact(record))
-                                                    {
-                                                        error_msg.set(Some(e.to_string()));
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    tracing::error!(?e, "connect: dial failed");
-                                                    error_msg.set(Some(e.to_string()));
-                                                }
-                                            }
-                                        }
-                                        Err(e) => {
-                                            tracing::error!(?e, "connect: receive_contact_card failed");
-                                            error_msg.set(Some(e.to_string()));
-                                        }
-                                    }
-                                });
-                            }
-                            Err(e) => {
-                                tracing::error!(?e, "connect: failed to parse connection card");
-                                error_msg.set(Some(e.to_string()));
-                            }
-                        }
+                    if sh.is_none() {
+                        error_msg.set(Some(
+                            "connecting is ready once the app finishes opening".to_string(),
+                        ));
+                        return;
                     }
+                    let known = directory.with(|d| {
+                        d.contacts()
+                            .get()
+                            .iter()
+                            .any(|r| r.identity_hex == card.keyhive_id)
+                    });
+                    if known {
+                        // Already a Contact: connect right away; the fresh
+                        // ticket keeps the redial on the newest endpoint.
+                        let record = ContactRecord {
+                            identity_hex: card.keyhive_id.clone(),
+                            ticket: Some(raw.clone()),
+                            display_name: None,
+                        };
+                        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+                            error_msg.set(Some(e.to_string()));
+                        }
+                        connect_and_record(
+                            sh.expect("checked above"),
+                            card,
+                            connected_peers.clone(),
+                            connect_input,
+                            vault_session.clone(),
+                            keyhive.clone(),
+                            error_msg,
+                        );
+                        return;
+                    }
+                    // First sighting of this Keyhive identity: ask before
+                    // adding, per the ticket ruling.
+                    let prompt = alert_dialog()
+                        .title("Add this Contact?")
+                        .description(format!(
+                            "This ticket claims Keyhive identity {}…",
+                            &card.keyhive_id[..12.min(card.keyhive_id.len())]
+                        ))
+                        .cancel("cancel", "No")
+                        .action("add", "Yes, add and connect")
+                        .show();
+                    spawn_detached(async move {
+                        let answer = match prompt.await {
+                            Ok(answer) => answer,
+                            Err(e) => {
+                                error_msg.set(Some(format!("add-contact prompt failed: {e}")));
+                                return;
+                            }
+                        };
+                        if answer.action.as_deref() != Some("add") {
+                            return;
+                        }
+                        let record = ContactRecord {
+                            identity_hex: card.keyhive_id.clone(),
+                            ticket: Some(raw.clone()),
+                            display_name: None,
+                        };
+                        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+                            error_msg.set(Some(e.to_string()));
+                        }
+                        connect_and_record(
+                            sync_handle
+                                .with(|s| s.clone())
+                                .expect("sync handle missing after the prompt"),
+                            card,
+                            connected_peers,
+                            connect_input,
+                            vault_session.clone(),
+                            keyhive.clone(),
+                            error_msg,
+                        )
+                        .await;
+                    });
                 }
             },
         ))
@@ -1273,6 +1208,33 @@ fn connections_view(
                     )
             },
         ))
+}
+
+/// Dial a peer from their verified ticket and bookkeep: push the peer id,
+/// clear the input, and re-seal the vault (the contacts exchange may have
+/// rotated our prekey).
+fn connect_and_record(
+    sh: SyncHandle,
+    card: ConnectionCard,
+    connected_peers: Signal<Vec<String>>,
+    connect_input: Signal<String>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    error_msg: Signal<Option<String>>,
+) -> Spawned<()> {
+    spawn_detached(async move {
+        match sh.connect_from_card(&card).await {
+            Ok(peer_id) => {
+                connected_peers.update(|p| p.push(peer_id.to_string()));
+                connect_input.set(String::new());
+                crate::spawn_vault_snapshot(vault_session, keyhive);
+            }
+            Err(e) => {
+                tracing::error!(?e, "connect: dial failed");
+                error_msg.set(Some(e.to_string()));
+            }
+        }
+    })
 }
 
 /// A typed document editor: fields bound to a struct via DocView<DocData>.

@@ -39,7 +39,7 @@ use futures::{
 use galvanized_store::{FsKeyhiveStorage, StoreBundle};
 use iroh::{
     Endpoint, EndpointAddr, Watcher,
-    endpoint::{Incoming, presets::N0},
+    endpoint::{Incoming, presets::N0, quic::VarInt},
     protocol::{AcceptError, ProtocolHandler},
 };
 use keyhive_codec::traits::{Decode as KcDecode, Encode as KcEncode};
@@ -439,6 +439,37 @@ enum CollectMode {
     Local,
 }
 
+// ============================================================================
+// Peer connection state + the introduction gate
+// ============================================================================
+
+/// A peer's connection state, as shown in the address book.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnState {
+    /// A dial is in flight.
+    Connecting,
+    /// The subduction handshake succeeded and the session transports are up.
+    Connected,
+    /// Not connected now (never connected, or the session transport ended).
+    Disconnected,
+}
+
+/// A connection whose peer awaits an address-book decision.
+///
+/// The subduction handshake has already proven the dialing peer controls
+/// the Keyhive identity it claimed, and the session is up (data access
+/// stays gated by the Keyhive policy). The reply says whether the peer
+/// joins the address book: `true` registers it; `false` closes the
+/// connection with nothing registered.
+#[derive(Debug)]
+pub struct InviteRequest {
+    /// The dialing peer's Keyhive identity, as hex.
+    pub peer_id: String,
+    /// The user's decision for this connection: `true` keeps the session
+    /// and the peer joins the address book; `false` closes it.
+    pub reply: tokio::sync::oneshot::Sender<bool>,
+}
+
 /// Iroh `ProtocolHandler` that accepts Subduction connections.
 struct SubductionHandler {
     subduction: Arc<NshSubduction>,
@@ -449,6 +480,11 @@ struct SubductionHandler {
     keyhive: NshKeyhiveHandler,
     /// Notifies the UI when an incoming connection is accepted.
     on_connected: tokio::sync::mpsc::Sender<String>,
+    /// Notifies the UI when a peer's session transport ends.
+    on_disconnected: tokio::sync::mpsc::Sender<String>,
+    /// The introduction gate: every accepted connection asks the UI
+    /// whether the dialer may join the address book.
+    on_invite: tokio::sync::mpsc::Sender<InviteRequest>,
 }
 
 impl std::fmt::Debug for SubductionHandler {
@@ -465,6 +501,8 @@ impl SubductionHandler {
         signer: MemorySigner,
         keyhive: NshKeyhiveHandler,
         on_connected: tokio::sync::mpsc::Sender<String>,
+        on_disconnected: tokio::sync::mpsc::Sender<String>,
+        on_invite: tokio::sync::mpsc::Sender<InviteRequest>,
     ) -> Self {
         let peer_id = PeerId::from(signer.verifying_key());
         Self {
@@ -475,6 +513,8 @@ impl SubductionHandler {
             discovery_audience: Some(Audience::discover(b"galvanized-nsh")),
             keyhive,
             on_connected,
+            on_disconnected,
+            on_invite,
         }
     }
 
@@ -530,11 +570,57 @@ impl ProtocolHandler for SubductionHandler {
                 AcceptError::from_err(e)
             })?;
 
-        tracing::info!("subduction: handshake::respond succeeded, spawning tasks");
-        tokio::spawn(listener_task);
+        tracing::info!("subduction: handshake::respond succeeded");
+        // Introduction consent: the handshake has proven the dialing peer
+        // controls the Keyhive identity it claimed, and the session starts
+        // right away — connect is permissive by ruling, and document
+        // access is gated by the Keyhive policy on every fetch/put. The
+        // UI decides asynchronously whether this peer joins the address
+        // book; a decline closes the connection from here. Holding the
+        // transport back while a human reads the prompt would let the
+        // QUIC connection idle out and leave both peers grey.
+        let peer_id = authenticated.peer_id();
+        let peer_hex = peer_id.to_string();
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        if let Err(e) = self.on_invite.try_send(InviteRequest {
+            peer_id: peer_hex.clone(),
+            reply: reply_tx,
+        }) {
+            tracing::error!(peer_hex, ?e, "subduction: invite notice unreachable");
+            return Err(AcceptError::from_err(std::io::Error::other(
+                "invite notice unreachable",
+            )));
+        }
+        {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                match reply_rx.await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::info!(peer_hex, "subduction: contact invite declined; closing");
+                        connection.close(VarInt::from_u32(0), b"contact invite declined");
+                    }
+                    Err(_) => {
+                        tracing::warn!(peer_hex, "subduction: invite answer dropped; closing");
+                        connection.close(VarInt::from_u32(0), b"invite answer dropped");
+                    }
+                }
+            });
+        }
+
+        tracing::info!("subduction: spawning session tasks");
+        let listener = tokio::spawn(listener_task);
         tokio::spawn(sender_task);
 
-        let peer_id = authenticated.peer_id();
+        // The inbound transport task spans the session: when it ends, the
+        // peer's subduction transport is gone. Await it so the UI can turn
+        // the peer's status indicator off.
+        let on_disconnected = self.on_disconnected.clone();
+        tokio::spawn(async move {
+            let _ = listener.await;
+            let _ = on_disconnected.try_send(peer_id.to_string());
+        });
+
         let auth = authenticated.map(MessageTransport::new);
         self.subduction.add_connection(auth).await.map_err(|e| {
             tracing::error!(?e, "subduction: add_connection failed");
@@ -554,17 +640,20 @@ impl ProtocolHandler for SubductionHandler {
 // Connection Card
 // ============================================================================
 
-/// A shareable connection card: how to reach this peer (Iroh endpoint
-/// address) plus who this peer is (Keyhive contact card).
+/// A shareable **ticket**: how to reach this peer (Iroh endpoint
+/// addresses) plus who this peer is (their Keyhive identity). It is the
+/// ONLY card — the peer's contact card (prekey material) travels live
+/// over the `galvanized/contacts/0` protocol after consent, not inside
+/// the ticket (ticket 003; the 2026-11-24 ruling).
 ///
 /// Encoded as lowercase base32 for easy copy/paste, mirroring
 /// `plugin-form`'s `FormTicket`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectionCard {
+    /// The sender's Keyhive identity (hex-encoded 32-byte verifying key).
+    pub keyhive_id: String,
     /// Iroh endpoint addresses for reaching this peer.
     pub endpoints: Vec<EndpointAddr>,
-    /// Hex-encoded Keyhive contact card.
-    pub contact_card: String,
 }
 
 impl ConnectionCard {
@@ -641,6 +730,8 @@ impl SyncHandle {
     /// enter one).
     pub async fn create(
         on_connected: tokio::sync::mpsc::Sender<String>,
+        on_disconnected: tokio::sync::mpsc::Sender<String>,
+        on_invite: tokio::sync::mpsc::Sender<InviteRequest>,
         signer_bytes: [u8; 32],
         hive: crate::keyhive::Hive,
         stores: StoreBundle,
@@ -706,22 +797,30 @@ impl SyncHandle {
         )?;
         let peer_id = PeerId::from(signer.verifying_key());
 
-        // Set the ALPN so the endpoint accepts subduction connections.
-        endpoint.set_alpns(vec![subduction_iroh::ALPN.to_vec()]);
+        // The ALPNs this endpoint serves: subduction sync, and the
+        // contacts key-exchange protocol, composed on one endpoint.
+        endpoint.set_alpns(vec![
+            subduction_iroh::ALPN.to_vec(),
+            crate::contacts::ALPN.to_vec(),
+        ]);
 
-        // Run the accept loop in a detached task.
+        // Run the accept loop in a detached task, routing by ALPN.
         let handler = Arc::new(SubductionHandler::new(
             subduction.clone(),
             signer.clone(),
             keyhive_handler.clone(),
             on_connected,
+            on_disconnected.clone(),
+            on_invite,
         ));
+        let contacts_handler = Arc::new(crate::contacts::CardResponder { hive: hive.clone() });
         let accept_endpoint = endpoint.clone();
         tokio::spawn(async move {
             while let Some(incoming) = accept_endpoint.accept().await {
                 let handler = handler.clone();
+                let contacts_handler = contacts_handler.clone();
                 tokio::spawn(async move {
-                    match handle_incoming(incoming, handler).await {
+                    match handle_incoming(incoming, handler, contacts_handler).await {
                         Ok(()) => {}
                         Err(e) => tracing::warn!(?e, "subduction accept error"),
                     }
@@ -1200,56 +1299,74 @@ impl SyncHandle {
         Ok(None)
     }
 
-    /// Build a connection card from this peer's endpoint address
-    /// and a Keyhive contact card (hex).
+    /// Build this peer's ticket: the Keyhive identity this peer controls,
+    /// plus the Iroh endpoint to reach it on. The ONLY card (ticket 003).
     #[must_use]
-    pub fn connection_card(&self, contact_card_hex: &str) -> ConnectionCard {
+    pub fn connection_card(&self) -> ConnectionCard {
         ConnectionCard {
+            keyhive_id: hex::encode(self.peer_id.as_bytes()),
             endpoints: vec![self.endpoint_addr()],
-            contact_card: contact_card_hex.to_string(),
         }
     }
 
-    /// Dial a remote peer from a connection card.
+    /// Dial a remote peer from their ticket, verifying the handshake's
+    /// identity against the ticket's claim.
     ///
-    /// Receives the remote's contact card (registers their identity),
-    /// dials their Iroh endpoint, runs the Subduction handshake, and
-    /// returns the remote's verified `PeerId`.
-    pub async fn dial_from_card(
-        &self,
-        card: &ConnectionCard,
-        receive_contact_card: impl FnOnce(&str) -> Result<()>,
-    ) -> Result<PeerId> {
-        // Register the remote's keyhive identity.
-        receive_contact_card(&card.contact_card)?;
-
+    /// The subduction handshake proves the remote controls the signing
+    /// key of the `PeerId` they answer with; comparing it with the
+    /// ticket's claim binds the ticket to a live key before the caller
+    /// registers the ticket's identity.
+    ///
+    /// After the verified dial, the contacts protocol exchanges both
+    /// sides' keyhive contact cards (dialer sends its card on a second
+    /// connection, the dialed peer answers with its own) so both keyhives
+    /// know both peers' prekey material and can grant documents to each
+    /// other. Exchange failures are logged, not fatal: the session is
+    /// already live, and the exchange can succeed on a later dial.
+    pub async fn connect_from_card(&self, card: &ConnectionCard) -> Result<PeerId> {
         // Dial the first available endpoint.
         let addr = card
             .endpoints
             .first()
             .ok_or_else(|| anyhow!("connection card has no endpoints"))?
             .clone();
+        let verified = self.dial(addr).await?;
+        if hex::encode(verified.as_bytes()) != card.keyhive_id {
+            return Err(anyhow!(
+                "connection card claims Keyhive identity {}, but the handshake verified {}",
+                card.keyhive_id,
+                hex::encode(verified.as_bytes())
+            ));
+        }
 
-        let audience = Audience::discover(b"galvanized-nsh");
+        // Introduction step 2: compose the contacts protocol.
+        if let Err(e) = self.exchange_cards(card).await {
+            tracing::error!(
+                ?e,
+                "card exchange failed; document grants to this peer may fail until a later exchange succeeds"
+            );
+        }
+        Ok(verified)
+    }
 
-        let result = client::connect(&self.endpoint, addr, &self.signer, audience).await?;
-        tokio::spawn(result.listener_task);
-        tokio::spawn(result.sender_task);
-
-        let peer_id = result.authenticated.peer_id();
-        let auth = result.authenticated.map(MessageTransport::new);
-        self.subduction.add_connection(auth).await?;
-
-        // Register the peer with SUK and poke a sync round.
-        self.register_keyhive_peer(peer_id).await;
-
-        tracing::info!(peer_id = %peer_id, "subduction: dial complete");
-        Ok(peer_id)
+    /// Runs the contacts-protocol exchange with the peer named by
+    /// `card`, so this keyhive knows their prekey material.
+    async fn exchange_cards(&self, card: &ConnectionCard) -> Result<()> {
+        let addr = card
+            .endpoints
+            .first()
+            .ok_or_else(|| anyhow!("connection card has no endpoints"))?
+            .clone();
+        // Keyhive clones share state (Arc'd); lock only as long as the
+        // clone takes, so the contacts exchange doesn't hold the UI out.
+        let hive = self.hive.lock().await.clone();
+        crate::contacts::exchange(&self.endpoint, &addr, &hive)
+            .await
+            .map_err(|e| anyhow!(e.to_string()))
     }
 }
 
 impl SyncHandle {
-    /// Register `peer` with the SUK protocol and request a sync round.
     async fn register_keyhive_peer(&self, peer_id: PeerId) {
         self.keyhive.add_peer(peer_id).await;
         let kh_peer = KeyhivePeerId::from_bytes(*peer_id.as_bytes());
@@ -1257,6 +1374,40 @@ impl SyncHandle {
             tracing::warn!(error = %e, "suk: sync request after dial failed");
         }
     }
+}
+
+/// Handle an incoming Iroh connection: read its negotiated ALPN and
+/// hand it to the right protocol, composed on this endpoint.
+///
+/// `on_accepting` only converts `Accepting` -> `Connection`; it does NOT
+/// call `accept`. We must call `accept` ourselves to run the protocol's
+/// exchange. Without this, the dialing side's challenge is never
+/// answered and the connection is lost.
+async fn handle_incoming(
+    incoming: Incoming,
+    subduction: Arc<SubductionHandler>,
+    contacts: Arc<crate::contacts::CardResponder>,
+) -> Result<()> {
+    tracing::info!("incoming connection received");
+    let mut accepting = incoming.accept().map_err(|e| {
+        tracing::error!(?e, "incoming.accept() failed");
+        anyhow!(e.to_string())
+    })?;
+    let alpn = accepting.alpn().await.map_err(|e| {
+        tracing::error!(?e, "ALPN negotiation failed");
+        anyhow!(e.to_string())
+    })?;
+    tracing::info!(alpn = ?alpn, "incoming connection routed");
+    if alpn == Vec::from(crate::contacts::ALPN) {
+        let connection = contacts.on_accepting(accepting).await?;
+        contacts.accept(connection).await?;
+        tracing::info!("contacts protocol exchange complete");
+        return Ok(());
+    }
+    let connection = subduction.on_accepting(accepting).await?;
+    subduction.accept(connection).await?;
+    tracing::info!("subduction: incoming connection fully handled");
+    Ok(())
 }
 
 /// The render filter (ticket 006, Option 1): the item's author must hold
@@ -1372,37 +1523,6 @@ pub fn hex_to_sed_id(hex_id: &str) -> SedimentreeId {
         arr.copy_from_slice(&bytes);
     }
     SedimentreeId::new(arr)
-}
-
-/// Handle an incoming Iroh connection: accept the QUIC handshake,
-/// then run the subduction handshake (challenge-response).
-///
-/// `on_accepting` only converts `Accepting` -> `Connection`; it does NOT call
-/// `accept`. We must call `accept` ourselves to run the subduction
-/// handshake. Without this, the dialing side's challenge is never
-/// answered and the connection is lost.
-async fn handle_incoming(incoming: Incoming, handler: Arc<SubductionHandler>) -> Result<()> {
-    tracing::info!("subduction: incoming connection received");
-    let mut accepting = incoming.accept().map_err(|e| {
-        tracing::error!(?e, "subduction: incoming.accept() failed");
-        anyhow!(e.to_string())
-    })?;
-    let alpn = accepting.alpn().await.map_err(|e| {
-        tracing::error!(?e, "subduction: alpn negotiation failed");
-        anyhow!(e.to_string())
-    })?;
-    tracing::info!(alpn = ?alpn, "subduction: ALPN negotiated, calling on_accepting");
-    let connection = handler.on_accepting(accepting).await.map_err(|e| {
-        tracing::error!(?e, "subduction: on_accepting failed");
-        anyhow!(e.to_string())
-    })?;
-    tracing::info!("subduction: QUIC connection established, calling accept");
-    handler.accept(connection).await.map_err(|e| {
-        tracing::error!(?e, "subduction: accept failed");
-        anyhow!(e.to_string())
-    })?;
-    tracing::info!("subduction: incoming connection fully handled");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1554,7 +1674,7 @@ mod restart_tests {
 
     use nsh_core::prelude::*;
 
-    use super::{SyncHandle, hex_to_sed_id};
+    use super::{ConnectionCard, InviteRequest, SyncHandle, hex_to_sed_id};
     use crate::directory::{self, DirectoryBinding};
     use crate::keyhive::KeyhiveHandle;
     use crate::onomancy::{NameEntry, NameStoreBinding};
@@ -1635,9 +1755,25 @@ mod restart_tests {
         .await
         .expect("keyhive restore");
         let signer_key = vault_session.payload().signer_key;
-        let (sync, _heads_rx) = SyncHandle::create(tx, signer_key, handle.hive(), bundle.clone())
-            .await
-            .expect("sync create");
+        let (connected_tx, _connected_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (disconnected_tx, _disconnected_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (invite_tx, mut invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
+        // Auto-accept every invite: the tests pair with themselves.
+        tokio::spawn(async move {
+            while let Some(request) = invite_rx.recv().await {
+                let _ = request.reply.send(true);
+            }
+        });
+        let (sync, _heads_rx) = SyncHandle::create(
+            connected_tx,
+            disconnected_tx,
+            invite_tx,
+            signer_key,
+            handle.hive(),
+            bundle.clone(),
+        )
+        .await
+        .expect("sync create");
         BootedSession {
             bundle,
             vault_db,
@@ -1903,8 +2039,13 @@ mod restart_tests {
                     .expect("publish the named namestore");
                 let record = directory::ContactRecord {
                     identity_hex: "cc".repeat(32),
-                    contact_card_hex: Some("contact-card".to_string()),
-                    connection_card: Some("EP card".to_string()),
+                    ticket: Some(
+                        super::ConnectionCard {
+                            keyhive_id: "cc".repeat(32),
+                            endpoints: vec![],
+                        }
+                        .to_string(),
+                    ),
                     display_name: None,
                 };
                 dir.add_contact(record.clone()).expect("add contact");
@@ -1983,6 +2124,13 @@ mod restart_tests {
                     "the pinned petname survived the restart"
                 );
                 assert_eq!(dir.contacts().get(), vec![contact]);
+
+                // The stored ticket parses back into the combined card.
+                let record = &dir.contacts().get()[0];
+                let parsed =
+                    super::ConnectionCard::from_str(record.ticket.as_deref().expect("ticket"))
+                        .expect("stored ticket parses");
+                assert_eq!(parsed.keyhive_id, "cc".repeat(32));
                 drop(boot);
             });
         });
@@ -1992,5 +2140,142 @@ mod restart_tests {
     /// that (publish takes `&Automerge`).
     fn session_doc_clone(doc: &Automerge) -> Automerge {
         doc.clone()
+    }
+
+    /// The introduction flow end to end (port of the `yto` `pkol` test):
+    /// A generates its ticket, B pastes it — B verifies the handshake
+    /// against the ticket's claim, the contacts protocol exchanges both
+    /// sides' cards so either side can grant the other, and A's invite
+    /// gate sees the dialer's identity and admits. Run explicitly:
+    /// `cargo test -p galvanized-nsh dial_flow -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "dials over the real N0 relay; run explicitly with --ignored"]
+    async fn dial_flow_two_peer_gate_admits() {
+        let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .try_init();
+        let (a_keyhive, a_signer) = KeyhiveHandle::create().await.expect("sender keyhive");
+        let (b_keyhive, b_signer) = KeyhiveHandle::create().await.expect("dialer keyhive");
+
+        // Sender A: the ticket source + dial target; its gate records the
+        // request and admits, as the UI bridge would.
+        let (a_conn_tx, mut a_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (a_disc_tx, mut a_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (invite_tx, mut invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
+        let dir_a = tempfile::tempdir().expect("a stores");
+        let bundle_a = StoreBundle::open(dir_a.path().to_path_buf()).expect("a bundle");
+        let (a, _heads_rx) = SyncHandle::create(
+            a_conn_tx,
+            a_disc_tx,
+            invite_tx,
+            a_signer,
+            a_keyhive.hive(),
+            bundle_a,
+        )
+        .await
+        .expect("sender sync handle");
+        let (seen_tx, mut seen_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(request) = invite_rx.recv().await {
+                let _ = seen_tx.send(request.peer_id.clone());
+                let _ = request.reply.send(true);
+            }
+        });
+
+        // Dialer B: just dials the one received ticket.
+        let (b_conn_tx, _b_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (b_disc_tx, mut b_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (b_invite_tx, mut b_invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
+        let dir_b = tempfile::tempdir().expect("b stores");
+        let bundle_b = StoreBundle::open(dir_b.path().to_path_buf()).expect("b bundle");
+        let (b, _b_heads_rx) = SyncHandle::create(
+            b_conn_tx,
+            b_disc_tx,
+            b_invite_tx,
+            b_signer,
+            b_keyhive.hive(),
+            bundle_b,
+        )
+        .await
+        .expect("dialer sync handle");
+        tokio::spawn(async move {
+            while let Some(request) = b_invite_rx.recv().await {
+                let _ = request.reply.send(true);
+            }
+        });
+
+        // One ticket from A to B; B pastes it.
+        let card = a.connection_card();
+        assert_eq!(
+            card.keyhive_id,
+            a_keyhive.identity_hex(),
+            "the ticket claims the sender's Keyhive identity"
+        );
+        let verified = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            b.connect_from_card(&card),
+        )
+        .await
+        .expect("dial completes")
+        .expect("dial succeeds");
+        assert_eq!(
+            hex::encode(verified.as_bytes()),
+            card.keyhive_id,
+            "the handshake binds the ticket's Keyhive identity"
+        );
+
+        // A's accept-completion event carries the DIALER's identity.
+        let admitted = tokio::time::timeout(std::time::Duration::from_secs(10), a_conn_rx.recv())
+            .await
+            .expect("accept completes")
+            .expect("peer reported");
+        assert_eq!(
+            admitted,
+            b_keyhive.identity_hex(),
+            "A reports the dialer's Keyhive identity"
+        );
+
+        // The gate saw the invite for that identity.
+        let seen = seen_rx.recv().await.expect("invite seen");
+        assert_eq!(
+            seen,
+            b_keyhive.identity_hex(),
+            "the gate sees the dialer's identity"
+        );
+
+        // The card exchange makes both keyhives know both peers, so
+        // either side can grant the other.
+        let doc_b = b_keyhive
+            .create_document(&[ChangeId::new(
+                sedimentree_core::loose_commit::id::CommitId::new([1u8; 32]),
+            )])
+            .await
+            .expect("B creates a doc");
+        b_keyhive
+            .add_member(
+                &a_keyhive.identity_hex(),
+                &doc_b,
+                keyline::power::Power::Admin,
+            )
+            .await
+            .expect("B grants A after the card exchange");
+        let doc_a = a_keyhive
+            .create_document(&[ChangeId::new(
+                sedimentree_core::loose_commit::id::CommitId::new([2u8; 32]),
+            )])
+            .await
+            .expect("A creates a doc");
+        a_keyhive
+            .add_member(
+                &b_keyhive.identity_hex(),
+                &doc_a,
+                keyline::power::Power::Admin,
+            )
+            .await
+            .expect("A grants B after the card exchange");
+
+        // The session stays up on both ends: no transport-end events.
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(b_disc_rx.try_recv().is_err(), "dialer session stable");
+        assert!(a_disc_rx.try_recv().is_err(), "sender session stable");
     }
 }

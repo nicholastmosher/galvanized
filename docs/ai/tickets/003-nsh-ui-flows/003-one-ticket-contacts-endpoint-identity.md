@@ -69,6 +69,38 @@ synced namestore + directory docs) and the implemented arc code at rev
 
 ## The ported design (as scoped)
 
+### Implementation status
+
+- **A — TICKET + CONSENT: LANDED (2026-12-03).** One ticket
+  `ConnectionCard { keyhive_id, endpoints }` (base32, the ONLY card —
+  the old bytes-embedded shape retired); `ConnectionCard::from_str`
+  decode; `connect_from_card` (verified dial → `galvanized/contacts/0`
+  exchange, failures logged non-fatal); the protocol module
+  (`contacts.rs`: `CardResponder` + `exchange` + frame helpers) composed
+  onto ONE endpoint via two `set_alpns` entries and ALPN-routing
+  `handle_incoming`; the invitation gate in the subduction accept
+  session-up-then-decide (`InviteRequest` oneshot; decline closes):
+  paste side — known contact auto-connects + the fresh ticket re-aims
+  the redial (record upsert), first sighting asks
+  ("Add this Contact?") then registers into the directory doc and
+  connects; answering side — invite alert registers on accept, decline
+  closes nothing-registered. The unified paste lives in Connections
+  ("Paste a ticket..."); Add Contact shows the address-book roster;
+  the manual contact-card generator is gone (cards travel live, so its
+  prekey-snapshot hook moved onto successful exchanges: paste-connect
+  and warm re-dial call `spawn_vault_snapshot`). Directory record schema
+  v3: `ticket` replaces `contactCard`/`connectionCard` (field rename;
+  the doc content re-mints on existing vaults' next boot — prototype
+  rows only). Verified: full crate suite green (34; the Q5-a restart
+  test extended with a ticket parse-back assertion) + the ported
+  two-peer dial-test `dial_flow_two_peer_gate_admits` —
+  ticket → verified handshake → card exchange → **bilateral Admin
+  grants after the exchange** → invite gate admission → stable
+  sessions. **Runtime hand verification (two peers, GUI) still to be
+  done by Nick — note the ANSWERING side's record holds no ticket (that
+  side never receives one; re-dial from that side waits for item C or a
+  symmetric ticket exchange).**
+
 **A. Ticket + consent (port `ywur`+`unyw`+`xvrl`+`suwl`).** One ticket:
 `keyhive_id` + endpoints. Paste flow: known → immediate dial + endpoint
 refresh; unknown → consent alert → register + dial. Answering flow:
