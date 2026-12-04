@@ -196,7 +196,9 @@ fn spawn_session_boot(
 
                 // Startup sweep (ticket 008 Q4): re-materialize every known
                 // document from the durable blob store. The anchors list
-                // doubles as the doc registry.
+                // doubles as the doc registry. Immediate (local disk only):
+                // `materialize_local` stops at the scan marker instead of
+                // the live fetch's peer-round collect window.
                 let s = sync_handle.with(|sh| sh.clone());
                 if let Some(s) = s {
                     for id in s.sedimentree_ids().await {
@@ -213,7 +215,7 @@ fn spawn_session_boot(
                         if already_listed {
                             continue;
                         }
-                        match s.fetch_document(id).await {
+                        match s.materialize_local(id).await {
                             Ok(Some(doc)) => {
                                 doc_handles.with(|v| v.push(DocHandle::from_doc(doc)));
                                 match onomancy::hex_to_doc_anchor(&anchor_hex) {

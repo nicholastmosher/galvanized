@@ -419,6 +419,26 @@ const KEYHIVE_SYNC_INTERVAL: Duration = Duration::from_secs(2);
 /// heads observer re-renders on push).
 const MATERIALIZE_COLLECT_WINDOW: Duration = Duration::from_secs(5);
 
+/// Safety bound for the local materialization ([`CollectMode::Local`]):
+/// the `StorageChecked` scan marker ends the collection, so this watchdog
+/// only guards against a stream that never emits it. Local scans are
+/// disk-speed and finish long before this.
+const MATERIALIZE_LOCAL_WATCHDOG: Duration = Duration::from_secs(30);
+
+/// How the shared materialization's collect loop ends. The same read-time
+/// pipeline (filter → decrypt → causal render, tickets 006 + 007) runs for
+/// live peer fetches and local sweeps; only the end condition differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectMode {
+    /// A live fetch: collect up to `MATERIALIZE_COLLECT_WINDOW`; break
+    /// early once the local scan AND a peer round have both completed.
+    Live,
+    /// Local disk materialization (startup sweep): every on-disk item
+    /// precedes the `StorageChecked` scan marker (`load_and_watch`'s
+    /// contract), so stop there — no peer round, no collect window.
+    Local,
+}
+
 /// Iroh `ProtocolHandler` that accepts Subduction connections.
 struct SubductionHandler {
     subduction: Arc<NshSubduction>,
@@ -635,10 +655,18 @@ impl SyncHandle {
         } = stores;
         tracing::info!("sync: creating Iroh endpoint");
         let endpoint = Endpoint::builder(N0).bind().await?;
-        tracing::info!(endpoint_id = %endpoint.id(), "sync: endpoint bound, waiting for relay");
-        // Wait for at least one relay to be connected.
-        endpoint.online().await;
-        tracing::info!("sync: endpoint is online (relay connected)");
+        tracing::info!(endpoint_id = %endpoint.id(), "sync: endpoint bound");
+        // Relay connectivity is NOT a boot gate: the engine, the durable
+        // stores and the startup sweep all work without it, so unlocking
+        // renders documents immediately; dialing needs the endpoint only
+        // when the user dials (a detached task logs when online). One
+        // tradeoff: a connection card generated in the first seconds may
+        // miss the relay'd addresses until the endpoint is online.
+        let online_endpoint = endpoint.clone();
+        tokio::spawn(async move {
+            online_endpoint.online().await;
+            tracing::info!("sync: endpoint is online (relay connected)");
+        });
         let signer = MemorySigner::from_bytes(&signer_bytes);
         // Channel for remote heads notifications (SyncHandler → NSH).
         let (heads_tx, heads_rx) = tokio::sync::mpsc::channel::<(SedimentreeId, RemoteHeads)>(32);
@@ -978,6 +1006,32 @@ impl SyncHandle {
         if let Err(e) = self.keyhive_protocol.sync_keyhive(None).await {
             tracing::warn!(error = %e, "sync: keyhive event poke failed; continuing");
         }
+        self.materialize(sed_id, CollectMode::Live).await
+    }
+
+    /// Materialize a document from LOCAL durable storage only — the startup
+    /// sweep's primitive (immediate boot): no SUK poke, no peer-round wait,
+    /// no collect window. `load_and_watch`'s local replay works without the
+    /// network, and every on-disk item precedes the `StorageChecked` scan
+    /// marker (upstream contract), which is the end of the collection.
+    /// Documents render as fast as redb plus decrypt allow — seconds
+    /// instead of the live fetch window.
+    ///
+    /// Ciphertext is filtered exactly as in a live fetch (author ≥ Edit;
+    /// decrypt-or-park), so nothing renders that a live fetch wouldn't.
+    pub async fn materialize_local(&self, sed_id: SedimentreeId) -> Result<Option<Automerge>> {
+        tracing::info!(?sed_id, "sync: materializing local document");
+        self.materialize(sed_id, CollectMode::Local).await
+    }
+
+    /// The shared materialization: collect SEALED items (parking
+    /// undecryptable ciphertexts per [`CollectMode`]'s end condition), then
+    /// render causally into an Automerge doc.
+    async fn materialize(
+        &self,
+        sed_id: SedimentreeId,
+        collect: CollectMode,
+    ) -> Result<Option<Automerge>> {
         let doc_id = DocumentId::from(
             Identifier::from_bytes(*sed_id.as_bytes())
                 .map_err(|e| anyhow!("sedimentree id is not a keyhive identifier: {e}"))?,
@@ -1003,15 +1057,32 @@ impl SyncHandle {
         }
 
         loop {
-            let remaining = MATERIALIZE_COLLECT_WINDOW.saturating_sub(started.elapsed());
+            let remaining = match collect {
+                CollectMode::Live => MATERIALIZE_COLLECT_WINDOW.saturating_sub(started.elapsed()),
+                CollectMode::Local => MATERIALIZE_LOCAL_WATCHDOG.saturating_sub(started.elapsed()),
+            };
             if remaining.is_zero() {
-                tracing::info!(?sed_id, "sync: materialization collect window elapsed");
+                if collect == CollectMode::Local {
+                    tracing::warn!(
+                        ?sed_id,
+                        "sync: local materialization watchdog elapsed; rendering what we have"
+                    );
+                } else {
+                    tracing::info!(?sed_id, "sync: materialization collect window elapsed");
+                }
                 break;
             }
             let event = match tokio::time::timeout(remaining, updates.next()).await {
                 Ok(event) => event,
                 Err(_) => {
-                    tracing::info!(?sed_id, "sync: materialization collect window elapsed");
+                    if collect == CollectMode::Local {
+                        tracing::warn!(
+                            ?sed_id,
+                            "sync: local materialization watchdog elapsed; rendering what we have"
+                        );
+                    } else {
+                        tracing::info!(?sed_id, "sync: materialization collect window elapsed");
+                    }
                     break;
                 }
             };
@@ -1049,6 +1120,9 @@ impl SyncHandle {
                 }
                 Some(Ok(StoredEvent::RescanRequired)) => items.clear(),
                 Some(Ok(StoredEvent::StorageChecked)) => {
+                    if collect == CollectMode::Local {
+                        break; // Every on-disk item has been collected.
+                    }
                     scan_checked = true;
                     if scan_checked && peer_round_done {
                         break;
@@ -1637,13 +1711,19 @@ mod restart_tests {
             let ids = session.sync.sedimentree_ids().await;
             assert!(
                 ids.contains(&sed_id),
-                "created document missing from the restarted store: ids={ids:?}"
+                "created document missing from the restarted store: ids={ids:?}",
             );
-            match session.sync.fetch_document(sed_id).await {
+            match session.sync.materialize_local(sed_id).await {
                 Ok(Some(doc)) => {
                     // The created (never-edited) doc renders empty.
                     assert!(doc.get_heads().is_empty());
                 }
+                Ok(None) => panic!("materialize_local returned None after restart"),
+                Err(e) => panic!("materialize_local failed after restart: {e}"),
+            }
+            // A live peer-window fetch agrees with the local sweep path.
+            match session.sync.fetch_document(sed_id).await {
+                Ok(Some(doc)) => assert!(doc.get_heads().is_empty()),
                 Ok(None) => panic!("fetch_document returned None after restart"),
                 Err(e) => panic!("fetch_document failed after restart: {e}"),
             }
@@ -1683,7 +1763,7 @@ mod restart_tests {
                 ids.contains(&sed_id),
                 "the commits did persist to redb: ids={ids:?}"
             );
-            match session.sync.fetch_document(sed_id).await {
+            match session.sync.materialize_local(sed_id).await {
                 Ok(None) => {
                     // Expected: the content key was never sealed into the
                     // archive, the ciphertext parks, and nothing renders.
@@ -1692,7 +1772,7 @@ mod restart_tests {
                 Ok(Some(_)) => panic!(
                     "materialized WITHOUT its keys being snapshotted — the snapshot gap is not the mechanism"
                 ),
-                Err(e) => panic!("fetch_document errored instead of returning None: {e}"),
+                Err(e) => panic!("materialize_local errored instead of returning None: {e}"),
             }
             drop(session);
         });
@@ -1741,9 +1821,9 @@ mod restart_tests {
             let sed_id = ids[0];
             let doc = session
                 .sync
-                .fetch_document(sed_id)
+                .materialize_local(sed_id)
                 .await
-                .expect("fetch_document")
+                .expect("materialize_local")
                 .expect("edited document materializes after restart");
             let value = doc
                 .get(automerge::ROOT, "title")

@@ -281,6 +281,16 @@ Launch → unlock identity (vault → signer bytes → MemorySigner::from_bytes)
    lists docs from the anchors it rebuilds. The live-sync heads loop
    (ticket 004, coalesce → per-doc refetch → `merge_remote`) was found
    dropped in the boot restructure (commit `420ab17f`) and restored.
+   Made IMMEDIATE (2026-12-03, Nick's restart report: docs appeared
+   5–10s late): the sweep uses `SyncHandle::materialize_local` —
+   `load_and_watch`'s local replay stops at the `StorageChecked` scan
+   marker (upstream contract: every on-disk item precedes it) instead of
+   the live fetch's 5s peer-round window (`MATERIALIZE_COLLECT_WINDOW`,
+   kept for live fetches; same filter → decrypt → causal-render
+   pipeline) — and `SyncHandle::create` no longer awaits relay
+   `online()` on the boot path (a detached task logs when online) so
+   local materialization runs at disk speed. Headless restart tests
+   exercise the boot primitive.
 6. **P1 (M) — Namestore + directory as real docs (Q5-a).** Remains:
    creation via the app-doc path; UI `contacts`/`doc_anchors`/connection
    records wired onto them.

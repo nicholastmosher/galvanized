@@ -5,6 +5,14 @@
 
 ## Session: 2026-12-03 — ticket 008: restart root cause fixed; masking + per-peer dirs
 
+> Same-day addendum: Nick reported docs appearing 5–10s late after
+> restart. Fixed immediate: the startup sweep now uses
+> `SyncHandle::materialize_local` (stops at the `StorageChecked` scan
+> marker — every on-disk item precedes it by upstream contract — instead
+> of the 5s peer-window) and `SyncHandle::create` no longer awaits relay
+> `online()` on the boot path. Restart tests re-exercise the boot
+> primitive; all 27 nsh tests green.
+
 **Working on:** ticket 008 (Persistence), after Nick's runtime smoke: vault
 create persists + unlocks on next session ✓, but **created documents do not
 persist**; password fields unmasked; two peers conflict on one data dir.

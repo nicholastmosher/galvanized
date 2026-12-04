@@ -138,9 +138,14 @@ now holds the implementation investigation:
   420ab17f's boot restructure; and per-peer dev data dirs — `--peer
   <label>` / `--data-dir <path>` CLI flags + GALVANIZED_PEER /
   GALVANIZED_DATA_DIR env (`galvanized_store::data_dir`) so multiple
-  peers don't file-lock the same redb. **REMAINS: runtime multi-peer
-  restart smoke** w/ per-peer dirs, namestore + directory as real sealed
-  docs (Q5), namestore/directory UI wiring, snapshot cadence polish.
+  peers don't file-lock the same redb. **Boot made immediate
+  (2026-12-03)**: docs had appeared 5–10s late (relay `online().await`
+  + the 5s peer-round window per swept doc); the sweep now uses
+  `materialize_local` (stop at the `StorageChecked` scan marker;
+  upstream contract: on-disk items precede it) and boot no longer
+  awaits relay. **REMAINS: runtime multi-peer restart smoke** w/ per-peer
+  dirs, namestore + directory as real sealed docs (Q5),
+  namestore/directory UI wiring, snapshot cadence polish.
   Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE
   refresh, Willow-era open-questions consolidation.
 
