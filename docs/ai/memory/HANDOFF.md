@@ -3,6 +3,35 @@
 > Refreshed each session. Overwrite old content — this is scratch, not record.
 > Durable decisions go in `DECISIONS.md`; durable traps in `KNOWN_TRAPS.md`.
 
+## Session: 2026-12-03 addendum 3 — Q5-a follow-up: combined-ticket / address-book scoping (no code)
+
+**Nick's ask:** port the `yto`-workspace arc (combined Contact+Connection
+ticket with mutual consent; single copy/paste; contacts/0 protocol;
+address-book UI) onto the current tree, plus a first-class Contacts UI
+where an Iroh endpoint is just a contact field (rotatable + notify).
+Investigate + scope only; decisions return to Nick.
+
+**Investigated:** rev `ytolosvy` (workspace branch, forked at `zyvw`
+pre-005): `ywur` combined cards → `unyw` single copy/paste → `xvrl`
+mutual consent (session stays up; InviteRequest oneshot; decline closes)
+→ `pkol` status bridge + two-peer dial test → `suwl` `galvanized/contacts/0`
+card-exchange protocol. Contacts UI: tabs + address-book rows + per-
+contact page (alert_dialog is available in nsh-base 0.5.1). iroh 1.5.0
+(Nick's fork): `Endpoint::builder().secret_key()` exists — unchecked
+secret ⇒ **the endpoint ID rotates every launch today**; directory-doc
+connection cards are stale right now; warm re-dial cannot survive a
+restart until the secret persists.
+
+**Written:** `docs/ai/tickets/003-nsh-ui-flows/` — INDEX + verbatim 001
++ 002 (from `yto`, rulings intact) + NEW `003-one-ticket-contacts-
+endpoint-identity.md` (DRAFT): the ported design A–F and decisions
+D1 carrier (directory-doc fields ★ vs per-contact docs vs both),
+D2 ticket shape (`{keyhive_id, endpoints}` + contacts/0 ★ vs bytes-
+embedded), D3 tabs ★ vs dashboard graft, D4 endpoint secret home (vault
+payload ★ vs data-dir file), D5 rotation/notify scope (persist + rotate
++ dial-notify ★ vs gossip now vs later), D6 port mechanics (fresh
+reconciled ★ vs cherry-pick).
+
 ## Session: 2026-12-03 — ticket 008: restart root cause fixed; masking + per-peer dirs
 
 > Same-day addendum: Nick reported docs appearing 5–10s late after

@@ -156,6 +156,12 @@ now holds the implementation investigation:
   multi-peer restart smoke** w/ per-peer dirs, Q2 compact cadence
   (`compact` + archive threshold never wired), namestore-driven remote
   fetch triggers, bookmarks/display-name/record deletion (by scope).
+  **NEW arc DRAFT awaiting Nick** (scoped, no code yet): tickets
+  `003-nsh-ui-flows/003` — combined contact/connection ticket with
+  consent (port of the `yto`-workspace arc), first-class address book,
+  endpoint identity (persist secret / rotate / notify); decisions D1–D6
+  in the ticket. Also: rev `ytolosvy`'s 001/002 tickets copied verbatim
+  into this tree.
   Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE
   refresh, Willow-era open-questions consolidation.
 

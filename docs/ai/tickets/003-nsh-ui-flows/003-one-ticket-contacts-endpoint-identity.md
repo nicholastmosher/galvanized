@@ -1,0 +1,174 @@
+# 003 — One ticket: combined contact/connection flow + a first-class address book + endpoint identity (re-port of the `yto` arc onto the current tree)
+
+## Status
+
+DRAFT — investigation complete; awaiting Nick's decisions before any
+implementation. Scoped against the current tree (`@`, 2026-12-03, post
+ticket 008 window: vault persistence, immediate boot materialization,
+synced namestore + directory docs) and the implemented arc code at rev
+`ytolosvy` (commits `ywur` combined cards → `unyw` single copy/paste →
+`xvrl` mutual-consent fix → `pkol` status bridge + two-peer dial test →
+`suwl` `galvanized/contacts/0` protocol).
+
+## What `yto` proved (the idea to replicate)
+
+1. **One ticket, not two cards** (`ywur`): the connection card is the
+   ONLY card — it embeds the peer's Keyhive ID (`IndividualId`) + Iroh
+   endpoints. Prekey material travels live over the contacts protocol
+   instead of riding the card bytes.
+2. **Single copy/paste** (`unyw`): only one peer sends, only one pastes.
+3. **Consent, not ceremony** (`xvrl`): the subduction handshake already
+   proves the dialer controls the Keyhive ID it claims. The answering
+   side keeps the session UP immediately (permissive connect, per the
+   2026-11-10 meta-ruling — holding the transport for a human prompt
+   lets QUIC idle out) and fires an `InviteRequest{peer_id, reply}`
+   oneshot to the UI; decline → the connection is closed, nothing
+   registers. The dialog can appear mid-session because document access
+   stays gated by the Keyhive policy throughout.
+   - Pasting side: unknown Keyhive ID → "Add this Contact?" alert
+     (`alert_dialog()` from nsh-base, available in the pinned 0.5.1)
+     BEFORE dialing; known ID → dial immediately and refresh the stored
+     endpoint line.
+   - Answering side: the invite prompt decides address-book
+     registration; both parties consent once, then connect is
+     autonomous.
+4. **Card exchange protocol** (`suwl`): `galvanized/contacts/0` ALPN,
+   a bi-stream with length-prefixed frames: dialer sends its keyhive
+   contact card, the responder registers it, replies with its own. After
+   this both hives know each other's prekey material — what
+   `add_member` grants need. Failures log, non-fatal (exchange can
+   succeed on a later dial).
+5. **First-class contacts UI**: three tabs (Contacts / Documents /
+   Settings), address-book rows with live status
+   (`ConnState::Connecting/Connected/Disconnected` via one unified
+   status bridge), a per-contact full page (identity, their card [Copy],
+   connection line + [Redial], petname, local private metadata:
+   phone/email/notes), and a two-peer dial test.
+
+## What this tree already has that `yto` lacked (the reconciliation)
+
+- **Durable identity**: the vault (Argon2id + AES-GCM-SIV payload with
+  the signing key + archive) and the synced **namestore + directory**
+  documents (Q5-a, ticket 008 item 6). `yto`'s contacts were
+  **session-only** ("Persistence deferral confirmed") and per-Contact
+  **local metadata Automerge docs** (ruling 2026-11-24/25) never
+  published.
+- **Immediate boot** (`materialize_local` on the `StorageChecked`
+  marker; relay `online()` off the boot path) — `yto`'s UI waits were
+  the pre-008 shape.
+- The current `ConnectionCard { endpoints, contact_card_hex }` already
+  embeds contact-card bytes (pre-key material IN the ticket string);
+  `yto`'s shape embeds only `keyhive_id` + endpoints and exchanges card
+  bytes live. Two different shapes exist; only one should ship (see D2).
+- The current tree ALREADY generates a fresh Iroh endpoint secret every
+  launch (no `Endpoint::builder().secret_key()`), so the "endpoint ID"
+  is a different phone number after every restart — stored
+  connection cards in the directory doc are stale right now, and the
+  warm re-dial added yesterday cannot succeed across a restart until
+  the secret persists (or contacts trade cards again).
+
+## The ported design (as scoped)
+
+**A. Ticket + consent (port `ywur`+`unyw`+`xvrl`+`suwl`).** One ticket:
+`keyhive_id` + endpoints. Paste flow: known → immediate dial + endpoint
+refresh; unknown → consent alert → register + dial. Answering flow:
+session-up handshake → `InviteRequest` oneshot → alert → Yes: register
+(including the contacts/0 card exchange so grants work) / No: connection
+closed. The `galvanized/contacts/0` protocol composes onto the existing
+single Iroh endpoint (a second `ProtocolHandler` alongside the
+subduction handler; the endpoint already serves one ALPN today —
+`set_alpns` becomes a two-entry list).
+
+**B. First-class address book (port the Contacts UI of 001/002).**
+Rows (status dot + display name / petname / short key + state), press →
+per-contact page: identity (full key + Copy), their card [Copy],
+connection line (endpoint address as just another field, like a phone
+number) + [Redial], petname assignment (`~/contacts/...` in the synced
+namestore), and metadata fields (phone/email/notes). The endpoint field
+supports multiple stored addresses (relay + direct lines; a rotated
+endpoint = a new value).
+
+**C. Endpoint identity — persist, rotate, notify (NEW; `yto` had none
+of this).**
+- **Default stable**: persist the Iroh `SecretKey` (32 bytes; the
+  `EndpointId` is its public key) in the vault payload (encrypted at
+  rest, rides the existing snapshot/reseal path, exactly like the
+  special-doc anchors). Boot binds with it → the same "phone number"
+  across sessions until rotated.
+- **Rotate**: an explicit action (contact-page settings row / Settings
+  tab) that mints a NEW secret as "pending"; it applies at the next
+  launch (endpoints bind their key at `bind()`), after which the known
+  contacts learn the new address through the first successful exchange
+  and the notify pass (below). Rotation invalidates the old ID.
+- **Notify contacts of a new address**: on boot after rotation, dial
+  every address-book contact at their last-known endpoint and run the
+  contacts/0 exchange with the new endpoint's card — "here's my new
+  number" — best effort (offline contacts learn on the next live
+  exchange or when ticket flow resumes). The automatic offline channel
+  is ticket 001 decision 1's **iroh-gossip discovery** (ruled:
+  opt-in, off by default, encrypted) — a separate later ticket if
+  wanted (D5).
+
+**D. Persistence carrier for the address book (D1 — decision).**
+Candidates:
+- (a) **Directory doc fields** (recommended): `ContactRecord` gains
+  `display_name` (exists), card/ticket line, endpoint values, and the
+  metadata fields. One owner-only E2EE doc, already synced across
+  devices, already re-materialized at boot, already the Q5-a ruled home
+  for "per-contact records (identity hex, connection card bytes for
+  re-dial, display name/petname cross-reference)". Private-at-rest
+  via the vault only if the archive is; content is E2EE in transit.
+- (b) **`yto`'s per-Contact local Automerge docs** (the 2026-11-24
+  ruling): a local doc per contact, never published, petname in the
+  namestore. Maximal privacy at rest on THIS device, but not
+  multi-device, and it re-introduces a per-contact doc registry that
+  ticket 008's Q4/Q5 rulings declined ("no cutouts", the directory doc
+  IS the registry).
+
+**E. UI shape (D3 — decision).** Tabs (Contacts / Documents / Settings,
+as ruled in 001 and built at `yto`) vs grafting the address book into
+the current single-page dashboard. The tab split is the ruled direction
+("supersedes the single-page dashboard") but is a bigger UI change on
+top of today's dashboard code.
+
+**F. Card string/binary shape (D2 — decision).** Adopt `yto`'s
+`ConnectionCard { keyhive_id, endpoints }` and move prekey material to
+the contacts/0 exchange (recommended — one card kind, smaller tickets),
+which RETIRES the current tree's contact-card-bytes-in-card (and the
+directory doc's `contact_card_hex` field folds into the exchange) — or
+keep the current tree's bytes-embedded card (larger tickets, no extra
+protocol needed for grants... except the ANSWERING side never receives
+the dialer's bytes today, which is exactly the gap contacts/0 fills).
+
+## Decisions for Nick
+
+| # | Decision | Options |
+|---|----------|---------|
+| D1 | Address-book carrier | (a) directory doc fields ★recommended (newer 008 Q5-a ruling; multi-device ready) vs (b) per-Contact local docs (`yto` 2026-11-24 ruling, not multi-device) vs (c) both (metadata local-only, registry in directory) |
+| D2 | Ticket shape | `yto`-style `{keyhive_id, endpoints}` + contacts/0 card exchange ★recommended (one kind of ticket — matches the ask) vs current bytes-embedded card (keep `contact_card_hex` semantics) |
+| D3 | Navigation | Three tabs (ruled in 001, built at `yto`) ★recommended vs graft into current single-page dashboard first |
+| D4 | Endpoint secret persistence home | vault payload field ★recommended (encrypted, rides reseal) vs plaintext file in the data dir (simpler, weaker) |
+| D5 | Rotation + notify scope | (a) persist + explicit rotate + best-effort dial-notify ★recommended now / (b) also build iroh-gossip discovery now / (c) rotation later (keep per-launch rotation as today) |
+| D6 | Port mechanics | fresh implementation on the current tree (reconciled, ★recommended — the trees diverged at `zyvw`) vs cherry-picking `yto` commits and resolving onto the current tree |
+
+## Porting inventory (what actually moves)
+
+- `galvanized/contacts/0` protocol (`contacts.rs` protocol half:
+  `CardResponder`, `exchange`, frame helpers) + its composition into
+  `SyncHandle` (`connect_from_card`, card-shape change, `set_alpns`
+  two-entry, the `on_invite` gate in `SubductionHandler::accept`)
+- `InviteRequest` gate + `ConnState`/status bridge (`on_connected`,
+  `on_disconnected`, per-contact state map — unify with today's
+  `connected_peers` signal)
+- UI: tabs, address-book rows, add-contact ticket input with consent
+  alert, per-contact full page (incl. metadata fields + Copy actions),
+  invite alert
+- The two-peer dial test (from `pkol`)
+- D1/D2 reconciliation against the directory doc + namestore
+
+## Out of scope (staying by prior rulings)
+
+iroh-gossip discovery (ticket 001 decision 1 — separate ticket if D5(b)),
+Contact removal flow beyond revoking grants + unpinning (at `yto`:
+unregister exists), persistence of per-Contact docs as published docs
+(never — notes stay private), multi-device endpoint sharing.
