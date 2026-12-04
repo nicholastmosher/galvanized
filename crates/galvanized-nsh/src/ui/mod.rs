@@ -5,7 +5,7 @@ use crate::{
     doc_binding::{DocHandle, DocView},
     keyhive::KeyhiveHandle,
     onomancy::{self, NameStoreBinding},
-    spawn_detached, spawn_vault_snapshot,
+    spawn_detached,
     sync::{ConnectionCard, SyncHandle},
 };
 use galvanized_store::StoreBundle;
@@ -160,24 +160,10 @@ fn truncate_hex(hex: &str, max: usize) -> String {
     }
 }
 
-/// Re-seal the vault with a fresh archive snapshot (ticket 008 Q3): fire
-/// and forget. Called after mutations that change the snapshot — grants,
-/// revocations, contact-card generation.
-pub(crate) fn spawn_vault_snapshot_ui(
-    vault_session: Stored<Option<UnlockedVault>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-) {
-    crate::spawn_vault_snapshot(vault_session, keyhive);
-}
-
-/// The vault screen (ticket 008): create a vault (mints the identity) on
-/// first run, or unlock an existing one. Password masking is not available
-/// on the NSH input element yet — the field shows plaintext for now.
 /// The vault screen (ticket 008): create a vault (mints the identity) on
 /// first run, or unlock an existing one. Owns the boot logic directly (the
-/// state is passed as signals/storeds — no handler plumbing). Password
-/// masking is not available on the NSH input element yet — the field shows
-/// plaintext for now.
+/// state is passed as signals/storeds — no handler plumbing). Passwords
+/// are masked.
 #[allow(clippy::too_many_arguments)]
 pub fn vault_screen_view(
     phase: Signal<crate::VaultPhase>,
@@ -240,12 +226,16 @@ pub fn vault_screen_view(
                             input()
                                 .value(move || password.get())
                                 .on_change(move |v: &str| password.set(v.to_owned()))
+                                .masked(true)
+                                .auto_fill(nsh_core::AutoFill::NewPassword)
                                 .placeholder("Password\u{2026}"),
                         )
                         .child(
                             input()
                                 .value(move || password2.get())
                                 .on_change(move |v: &str| password2.set(v.to_owned()))
+                                .masked(true)
+                                .auto_fill(nsh_core::AutoFill::NewPassword)
                                 .placeholder("Confirm password\u{2026}"),
                         )
                         .child(action_button(
@@ -368,6 +358,8 @@ pub fn vault_screen_view(
                         input()
                             .value(move || password.get())
                             .on_change(move |v: &str| password.set(v.to_owned()))
+                            .masked(true)
+                            .auto_fill(nsh_core::AutoFill::Password)
                             .placeholder("Password\u{2026}"),
                     )
                     .child(action_button(
@@ -603,10 +595,14 @@ pub fn dashboard_view(
                             let rep_handle = handle.clone();
                             let rep_sh = sh;
                             let rep_version = handle.version();
+                            let rep_vault_session = vault_session.clone();
+                            let rep_keyhive = keyhive.clone();
                             effect(move || {
                                 rep_version.get();
                                 let h = rep_handle.clone();
                                 let s = rep_sh.clone();
+                                let vault_session = rep_vault_session.clone();
+                                let keyhive2 = rep_keyhive.clone();
                                 spawn_detached(async move {
                                     // Delta-only publish (ticket 004 item 2):
                                     // changes since the last successful
@@ -620,6 +616,12 @@ pub fn dashboard_view(
                                     match s.publish_document(&doc, sed_id, &since).await {
                                         Ok(()) => {
                                             h.set_published_heads(heads_now);
+                                            // Sealing may have rotated the doc's
+                                            // CGKA keys: re-seal the vault's
+                                            // archive snapshot (ticket 008) so the
+                                            // keys survive an exit before the 20s
+                                            // fallback tick.
+                                            crate::spawn_vault_snapshot(vault_session, keyhive2);
                                         }
                                         Err(e) => {
                                             tracing::warn!(?e, "auto-republish failed");
@@ -779,6 +781,7 @@ fn documents_view(
                 let doc_handles = doc_handles;
                 let sync_handle = sync_handle;
                 let error_msg = error_msg;
+                let vault_session = vault_session;
                 move || {
                     let handle = keyhive.with(|kh| kh.clone());
                     if let Some(h) = handle {
@@ -796,6 +799,13 @@ fn documents_view(
                             );
                             match h.create_document(&[seed]).await {
                                 Ok(doc_id_hex) => {
+                                    // Creating the doc minted its content keys
+                                    // and CGKA ops: seal a fresh archive snapshot
+                                    // now (ticket 008) — without it the keys are
+                                    // lost if the app exits before the 20s
+                                    // fallback tick, and the doc never
+                                    // materializes next session.
+                                    crate::spawn_vault_snapshot(vault_session.clone(), keyhive);
                                     match onomancy::hex_to_doc_anchor(&doc_id_hex) {
                                         Ok(a) => {
                                             doc_anchors

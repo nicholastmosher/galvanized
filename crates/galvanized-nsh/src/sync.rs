@@ -1467,3 +1467,301 @@ mod materialize_tests {
         assert!(keyline::power::Power::Read >= keyline::power::Power::Relay);
     }
 }
+
+#[cfg(test)]
+mod restart_tests {
+    //! The ticket-008 headless restart test: the app's create flow → a
+    //! document → quit → next-session unlock → the startup sweep
+    //! re-materializes the document. Mirrors the exact call sequence of the
+    //! vault screens and `spawn_session_boot`.
+    //!
+    //! SyncHandle::create binds a real Iroh endpoint (relay connect), so
+    //! these tests need network like the app does.
+
+    use super::{SyncHandle, hex_to_sed_id};
+    use crate::keyhive::KeyhiveHandle;
+    use automerge::{Automerge, ReadDoc, transaction::Transactable};
+    use galvanized_store::StoreBundle;
+    use galvanized_vault::{UnlockedVault, Vault as IdentityVault, VaultPayload};
+    use sedimentree_core::{id::SedimentreeId, loose_commit::id::CommitId};
+    use subduction_keyhive::change_id::ChangeId;
+
+    const PASSWORD: &str = "restart-test-password";
+
+    /// Everything the vault screens hold after a successful create/unlock.
+    /// Dropping it (plus the test runtime) stands in for app exit.
+    struct BootedSession {
+        /// The app's `stores` signal — the bundle it opened at boot.
+        bundle: StoreBundle,
+        vault_db: IdentityVault,
+        vault_session: UnlockedVault,
+        /// The app's `keyhive` signal — the restored handle.
+        handle: KeyhiveHandle,
+        sync: SyncHandle,
+        peer_rx: tokio::sync::mpsc::Receiver<String>,
+    }
+
+    /// The vault-CREATE screen flow: open the stores, mint an identity,
+    /// persist the vault row, unlock, restore, build the SyncHandle.
+    async fn boot_create(root: &std::path::Path, password: &str) -> BootedSession {
+        let bundle = StoreBundle::open(root.to_path_buf()).expect("stores open");
+        let vault_db = IdentityVault::open(&bundle.vault_path())
+            .await
+            .expect("vault open");
+        let (handle, signer_bytes) = KeyhiveHandle::create().await.expect("identity mint");
+        let snapshot = handle.archive_snapshot().await.unwrap_or_default();
+        let payload = VaultPayload {
+            signer_key: signer_bytes,
+            archive: snapshot,
+        };
+        vault_db
+            .create(&handle.identity_hex(), password, &payload)
+            .await
+            .expect("vault row create");
+        let (tx, peer_rx) = tokio::sync::mpsc::channel(16);
+        boot_after_unlock(vault_db, password, bundle, tx, peer_rx).await
+    }
+
+    /// The vault-UNLOCK screen flow (the NEXT session): reopen the stores and
+    /// registry, unlock the row, restore, build the SyncHandle.
+    async fn boot_unlock(root: &std::path::Path, password: &str) -> BootedSession {
+        let bundle = StoreBundle::open(root.to_path_buf()).expect("stores reopen");
+        let vault_db = IdentityVault::open(&bundle.vault_path())
+            .await
+            .expect("vault reopen");
+        let (tx, peer_rx) = tokio::sync::mpsc::channel(16);
+        boot_after_unlock(vault_db, password, bundle, tx, peer_rx).await
+    }
+
+    /// The shared post-unlock flow (`spawn_session_boot`): unlock the row,
+    /// restore the handle from the vaulted archive, build the SyncHandle
+    /// over the durable bundle.
+    async fn boot_after_unlock(
+        vault_db: IdentityVault,
+        password: &str,
+        bundle: StoreBundle,
+        tx: tokio::sync::mpsc::Sender<String>,
+        peer_rx: tokio::sync::mpsc::Receiver<String>,
+    ) -> BootedSession {
+        let Some(vault_id) = vault_db.first_id().await.expect("registry read") else {
+            panic!("no vault row exists after the unlock flow began");
+        };
+        let vault_session = vault_db.unlock(&vault_id, password).await.expect("unlock");
+        let handle = KeyhiveHandle::restore(
+            vault_session.payload().signer_key,
+            &vault_session.payload().archive,
+        )
+        .await
+        .expect("keyhive restore");
+        let signer_key = vault_session.payload().signer_key;
+        let (sync, _heads_rx) = SyncHandle::create(tx, signer_key, handle.hive(), bundle.clone())
+            .await
+            .expect("sync create");
+        BootedSession {
+            bundle,
+            vault_db,
+            vault_session,
+            handle,
+            sync,
+            peer_rx,
+        }
+    }
+
+    /// The documents-view "Generate Document" flow: a fresh empty Automerge
+    /// doc's `save()` bytes seed the keyhive doc; the sealed anchor publishes
+    /// before the first edit.
+    async fn create_doc_like_documents_view(
+        session: &BootedSession,
+        doc: &Automerge,
+    ) -> SedimentreeId {
+        let anchor_bytes = doc.save();
+        let digest = blake3::hash(&anchor_bytes);
+        let seed = ChangeId::new(CommitId::new(*digest.as_bytes()));
+        let doc_hex = session
+            .handle
+            .create_document(&[seed])
+            .await
+            .expect("create document");
+        let sed_id = hex_to_sed_id(&doc_hex);
+        session
+            .sync
+            .publish_document(doc, sed_id, &[])
+            .await
+            .expect("publish the sealed anchor");
+        sed_id
+    }
+
+    /// `spawn_vault_snapshot`: re-seal the vault row with a fresh archive
+    /// snapshot from the live handle.
+    async fn refresh_vault_snapshot(session: &BootedSession) {
+        let bytes = session
+            .handle
+            .archive_snapshot()
+            .await
+            .expect("archive export");
+        session
+            .vault_session
+            .store_snapshot(&bytes)
+            .await
+            .expect("snapshot stored");
+    }
+
+    #[test]
+    fn created_document_persists_across_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+
+        let sed_id = {
+            let runtime = tokio::runtime::Runtime::new().expect("session-1 runtime");
+            let session = runtime.block_on(boot_create(&root, PASSWORD));
+            let sed_id = runtime.block_on(async {
+                let sed_id = create_doc_like_documents_view(&session, &Automerge::new()).await;
+                refresh_vault_snapshot(&session).await;
+                sed_id
+            });
+            drop(session);
+            sed_id
+            // The runtime drops here, cancelling the engine tasks — the
+            // stand-in for the app exiting.
+        };
+
+        // Give the OS a beat to release the redb/sqlite file locks.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let runtime = tokio::runtime::Runtime::new().expect("session-2 runtime");
+        runtime.block_on(async {
+            let session = boot_unlock(&root, PASSWORD).await;
+
+            // STARTUP SWEEP (the heart of the test): the restarted node
+            // sees the created document in durable storage.
+            let ids = session.sync.sedimentree_ids().await;
+            assert!(
+                ids.contains(&sed_id),
+                "created document missing from the restarted store: ids={ids:?}"
+            );
+            match session.sync.fetch_document(sed_id).await {
+                Ok(Some(doc)) => {
+                    // The created (never-edited) doc renders empty.
+                    assert!(doc.get_heads().is_empty());
+                }
+                Ok(None) => panic!("fetch_document returned None after restart"),
+                Err(e) => panic!("fetch_document failed after restart: {e}"),
+            }
+            drop(session);
+        });
+    }
+
+    #[test]
+    fn doc_commits_without_a_vault_snapshot_do_not_materialize() {
+        // The trap the snapshot hooks fix: commits land in durable redb
+        // storage immediately, but the document's CONTENT KEYS reach the
+        // next session only through the vault's archive snapshot. With the
+        // snapshot left stale (pre-doc create-time state), the restarted
+        // node enumerates the sedimentree id yet renders nothing — exactly
+        // the observed "created documents do not survive a restart".
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+
+        let sed_id = {
+            let runtime = tokio::runtime::Runtime::new().expect("session-1 runtime");
+            let session = runtime.block_on(boot_create(&root, PASSWORD));
+            let sed_id = runtime.block_on(async {
+                // NO refresh_vault_snapshot: the archive stays pre-doc.
+                create_doc_like_documents_view(&session, &Automerge::new()).await
+            });
+            drop(session);
+            sed_id
+        };
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let runtime = tokio::runtime::Runtime::new().expect("session-2 runtime");
+        runtime.block_on(async {
+            let session = boot_unlock(&root, PASSWORD).await;
+            let ids = session.sync.sedimentree_ids().await;
+            assert!(
+                ids.contains(&sed_id),
+                "the commits did persist to redb: ids={ids:?}"
+            );
+            match session.sync.fetch_document(sed_id).await {
+                Ok(None) => {
+                    // Expected: the content key was never sealed into the
+                    // archive, the ciphertext parks, and nothing renders.
+                    // The doc therefore never appears after restart.
+                }
+                Ok(Some(_)) => panic!(
+                    "materialized WITHOUT its keys being snapshotted — the snapshot gap is not the mechanism"
+                ),
+                Err(e) => panic!("fetch_document errored instead of returning None: {e}"),
+            }
+            drop(session);
+        });
+    }
+
+    #[test]
+    fn edited_document_content_persists_across_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+
+        // Session 1: create the doc, type an edit (the auto-republish effect:
+        // delta publish since the anchor heads, which are empty), snapshot.
+        {
+            let runtime = tokio::runtime::Runtime::new().expect("session-1 runtime");
+            let session = runtime.block_on(boot_create(&root, PASSWORD));
+            runtime.block_on(async {
+                let mut doc = Automerge::new();
+                let sed_id = create_doc_like_documents_view(&session, &doc).await;
+
+                // The typed editor's write (title = "hello"), then the
+                // auto-republish effect: published heads after the anchor
+                // publish are EMPTY, so the delta publishes since [].
+                {
+                    let mut tx = doc.transaction();
+                    tx.put(automerge::ROOT, "title", "hello");
+                    tx.commit();
+                }
+                session
+                    .sync
+                    .publish_document(&session_doc_clone(&doc), sed_id, &[])
+                    .await
+                    .expect("delta publish after the first edit");
+                refresh_vault_snapshot(&session).await;
+                drop(session);
+            });
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        // Session 2: unlock; the sweep re-materializes the EDITED doc.
+        let runtime = tokio::runtime::Runtime::new().expect("session-2 runtime");
+        runtime.block_on(async {
+            let session = boot_unlock(&root, PASSWORD).await;
+            let ids = session.sync.sedimentree_ids().await;
+            assert_eq!(ids.len(), 1, "one sedimentree persisted: {ids:?}");
+            let sed_id = ids[0];
+            let doc = session
+                .sync
+                .fetch_document(sed_id)
+                .await
+                .expect("fetch_document")
+                .expect("edited document materializes after restart");
+            let value = doc
+                .get(automerge::ROOT, "title")
+                .expect("get title")
+                .map(|(value, _obj)| value);
+            match value {
+                Some(automerge::Value::Scalar(s)) => {
+                    assert_eq!(s.to_str(), Some("hello"), "the edit survived the restart");
+                }
+                other => panic!("title missing after restart: {other:?}"),
+            }
+            drop(session);
+        });
+    }
+
+    /// The auto-republish effect reads a clone of the handle's doc; mirror
+    /// that (publish takes `&Automerge`).
+    fn session_doc_clone(doc: &Automerge) -> Automerge {
+        doc.clone()
+    }
+}

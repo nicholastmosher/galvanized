@@ -271,19 +271,33 @@ Launch → unlock identity (vault → signer bytes → MemorySigner::from_bytes)
    zeroized, session-key reseal), sqlite registry (`vaults` row per
    identity; create/unlock/exists), payload = signing key + keyhive
    archive snapshot; snapshot reseal via the unlock session. 7 tests.
-The NSH wrapper (unlock screens, `KeyhiveHandle::restore` via
-`try_from_archive`, snapshot-after-grants/cards cadence) is the remaining
-step.
-5. **P1 (M) — Startup sweep.** Remains: materialize the sealed
-   namestore + directory docs (Q5), enumerate `sedimentree_ids()`, build
-   DocHandles from the durable blob store, doc list from namestore
-   entries (Q4 + Q5).
+   **The NSH wrapper LANDED (2026-12-03):** create/unlock screens over
+   the vault (masked password inputs), `KeyhiveHandle::restore` via
+   `try_from_archive`, snapshot hooks after grants/cards/doc-creation/
+   successful republish + the 20s fallback cadence.
+5. **P1 (M) — Startup sweep.** LANDED (2026-12-03):
+   `spawn_session_boot` enumerates `sedimentree_ids()`, builds
+   DocHandles from the durable blob store via `fetch_document`, and
+   lists docs from the anchors it rebuilds. The live-sync heads loop
+   (ticket 004, coalesce → per-doc refetch → `merge_remote`) was found
+   dropped in the boot restructure (commit `420ab17f`) and restored.
 6. **P1 (M) — Namestore + directory as real docs (Q5-a).** Remains:
    creation via the app-doc path; UI `contacts`/`doc_anchors`/connection
    records wired onto them.
-7. **P2 (S) — Tests.** Partial: pure-crate tests landed (11); headless
-   restart + `try_from_archive` restore tests land with the nsh wiring.
-8. **P2 (M) — Smoke.** Remains: two-peer restart/crash-kill smoke.
+7. **P2 (S) — Tests.** LANDED (2026-12-03): headless cross-restart tests
+   in `sync::restart_tests` — `created_document_persists_across_restart`,
+   `edited_document_content_persists_across_restart` (content keys
+   restored via the vaulted archive; old ciphertexts decrypt), and
+   `doc_commits_without_a_vault_snapshot_do_not_materialize` (pins the
+   stale-snapshot failure mode this arc's smoke found). 27 nsh tests
+   green; pure-crate tests 19 green.
+8. **P2 (M) — Smoke.** Nick's session-1 runtime smoke: vault persist +
+   unlock ✓; doc persistence ✗ — root-caused (stale archive snapshot
+   window; see KNOWN_TRAPS) and fixed via the snapshot hooks. Remains:
+   re-run the restart smoke + a two-peer restart/kill smoke with the
+   per-peer data dirs (`--peer <label>` / `GALVANIZED_PEER`, landed
+   2026-12-03 to unblock concurrent peers — redb holds an exclusive file
+   lock per data dir).
 
 tickets/002-subduction-keyhive-exploration — arc INDEX updated; the
 vault exercise + refined design are in § Q3; app-on-Onomancy details in
@@ -293,9 +307,16 @@ vault exercise + refined design are in § Q3; app-on-Onomancy details in
 
 - Headless: restart round-trip test (above); `try_from_archive` restore
   test (content keys restored, old ciphertexts decrypt); RedbStorage
-  durability across process sim (drop + reopen db).
+  durability across process sim (drop + reopen db). **LANDED
+  2026-12-03** as `sync::restart_tests` (3 tests; need Iroh relay like
+  the app).
 - Runtime: restart smoke per the script, crash-kill variant, plus a
-  relay-peer restart (relay keeps serving ciphertext).
+  relay-peer restart (relay keeps serving ciphertext). **Session-1 smoke
+  found the doc-persistence gap** (fixed this window); re-run pending,
+  with per-peer data dirs.
+- Masked password inputs verified headlessly (nsh-core 0.5.1
+  `masked`/`auto_fill` props; macOS maps `secure` to `NSSecureTextField`)
+  — needs a runtime eyeball on the vault screen.
 
 ## Out of scope
 

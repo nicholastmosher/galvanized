@@ -3,54 +3,61 @@
 > Refreshed each session. Overwrite old content — this is scratch, not record.
 > Durable decisions go in `DECISIONS.md`; durable traps in `KNOWN_TRAPS.md`.
 
-## Session: 2026-11-28 — subduction/keyhive arcs 004–007 DONE; 008 persistence in flight
+## Session: 2026-12-03 — ticket 008: restart root cause fixed; masking + per-peer dirs
 
-**Working on:** 003–007 all DONE and runtime-verified (the 007 four-peer
-smoke included the **true relay hop**: D fetched/decrypted through Relay-only
-B). **Ticket 008 (Persistence) IN_PROGRESS** — all decisions ruled
-(Q1 RedbStorage; Q2 copy CLI's FsKeyhiveStorage; Q3 vault refined design
-confirmed; Q4 sedimentree sweep; Q5 sealed namestore + directory docs).
-**Framework-separation rule (Nick): pure core crates + thin NSH wrappers.**
+**Working on:** ticket 008 (Persistence), after Nick's runtime smoke: vault
+create persists + unlocks on next session ✓, but **created documents do not
+persist**; password fields unmasked; two peers conflict on one data dir.
 
-**Started from:** AGENTS.md, docs/ai, memory tail, `galvanized-nsh` source,
-subduction `9715a47` (v0.23.0-nightly) + keyhive `4fab17b` (keyhive_core
-0.12.3) path deps.
+**Started from:** AGENTS.md boot (STATE/DECISIONS/KNOWN_TRAPS/HANDOFF),
+`galvanized-nsh` + `galvanized-store` + `galvanized-vault` sources, ticket 008.
 
-**Live tree state:** clean through the 008 window (Nick commits; suggested
-lines always provided turn-final).
+**Root cause (docs not persisting) — found and fixed:**
+- Headless restart tests (new, `crates/galvanized-nsh/src/sync.rs` mod
+  `restart_tests`) prove the whole create→doc→snapshot→reopen→sweep path
+  passes when the vault archive is refreshed after doc creation.
+- Third test `doc_commits_without_a_vault_snapshot_do_not_materialize`
+  locks the mechanism: commits land in redb immediately; **content keys
+  only ride the vault archive snapshot**; with a stale snapshot the
+  restarted node lists the sedimentree id yet `fetch_document` → None
+  (ciphertexts park, nothing renders). Doc creation/publish had NO
+  snapshot hook — only the 20s fallback.
+- Fix: `spawn_vault_snapshot` after `create_document` Ok and after each
+  successful auto-republish (`ui/mod.rs`). Trap recorded in KNOWN_TRAPS.
 
-**In flight:**
-- **LANDED:** `crates/galvanized-vault` (pure; Argon2id + AES-256-GCM-SIV
-  crypto w/ session reseal, sqlite `vaults` registry, payload = signing key
-  + keyhive archive snapshot; 7 tests) + `crates/galvanized-store` (pure;
-  `FsKeyhiveStorage` copied from the CLI per Q2, `paths::StoreBundle` over
-  RedbStorage + data dir; 4 tests). Vault critical exercise + refined
-  design + app-on-Onomancy details live in ticket 008 §Q3/§Q5.
-- **REMAINS (nsh wrapper, thin):** unlock/create screens over the vault;
-  `SyncHandle`/`KeyhiveProtocol` over `StoreBundle` (Redb + FsKeyhive);
-  `ingest_from_storage()` before engine build; `KeyhiveHandle::restore`
-  via `try_from_archive` (archive↔signer binding); startup sweep +
-  namestore/directory docs (sealed app-doc path) + doc list from
-  namestore; snapshot cadence (membership changes, card generation,
-  lock/exit); headless restart + `try_from_archive` tests; two-peer
-  restart/kill-smoke.
-- Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE.md
-  refresh, Willow-era OPEN_QUESTIONS consolidation.
-- Deferred smalls: guard hook on grant events; upstream asks (public
-  collecting loader; FsKeyhiveStorage promotion into subduction_keyhive).
+**Also this session:**
+- **Live-sync heads loop restored** (`spawn_session_boot`, lib.rs): the
+  RemoteHeads receiver loop (coalesce → per-doc refetch → CRDT
+  `merge_remote`, ticket 004 / KNOWN_TRAPS) was dropped by commit
+  `420ab17f`'s boot restructure; restored from `123fcf8b`, adapted.
+- **Password masking:** `.masked(true)` + `auto_fill(NewPassword/Password)`
+  on the vault screen inputs (`nsh-core 0.5.1` already supports both;
+  macOS maps to NSSecureTextField). Removed the stale "not available"
+  comments.
+- **Per-peer dev data dirs** (Nick's request): `galvanized_store::data_dir`
+  resolves CLI `--data-dir <path>` / `--peer <label>` (bin/main.rs sets
+  the override before app boot) → `GALVANIZED_DATA_DIR` env →
+  `GALVANIZED_PEER` env → `<data_dir>/galvanized-nsh`. Resolves the
+  multi-peer conflict: redb holds an exclusive file lock per data dir
+  (redb 4 `DatabaseAlreadyOpen`), so peers need separate dirs
+  (`--peer 2`, `--peer 3`, …). Unit test `data_dir_resolution_priority`.
+- **Dead code removed:** unused `on_create`/`on_unlock` handlers in
+  `App()` (duplicated the live inline vault-screen flow) and the unused
+  `spawn_vault_snapshot_ui` wrapper.
 
-**Verified:**
-- EXECUTED: `cargo check --workspace` green; `cargo test -p
-  galvanized-vault -p galvanized-store` — 11 passed (4 fs + 7 vault incl.
-  snapshot-survives-reopen); `cargo test -p galvanized-nsh
-  -p plugin-subduction` — 24 passed.
-- RUNTIME (by Nick): 005/006/004 scenarios; 007 four-peer smoke w/ relay
-  hop.
-- Git discipline in force (DECISIONS 2026-11-28 git entry): propose exact
-  commit lines; Nick runs them.
+**Verified (EXECUTED):**
+- `cargo test -p galvanized-store -p galvanized-vault` — 12 passed
+  (5 fs+paths, 7 vault).
+- `cargo test -p galvanized-nsh` — 27 passed incl. the 3 restart tests
+  (need Iroh relay network, like the app).
+- `cargo fmt --check` — clean. (Clippy NOT run — standing 2026-07-30
+  ruling.)
 
 **Handing to next session:**
-- nsh wrapper implementation (REMAINS list above) — pure crates are the
-  reference; remember FsKeyhiveStorage files hold events ONLY (archive
-  secrets belong to the vault, Q3).
-- Alongside: ARCHITECTURE.md refresh; Willow-era consolidation.
+- Runtime smoke on Nick's machine: restart the app, create docs, quit,
+  relaunch → docs reappear (expect fixed). Two peers with `--peer 2`
+  etc. running side by side.
+- Ticket 008 remainder: namestore + directory as real sealed docs (Q5),
+  UI wiring for them, snapshot cadence polish.
+- Deferred smalls: guard hook on grant events (instant can_edit flip);
+  upstream asks (public collecting loader; FsKeyhiveStorage promotion).

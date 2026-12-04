@@ -121,6 +121,79 @@ fn spawn_session_boot(
                 identity.set(handle.identity_hex());
                 creating.set(false);
 
+                // Live-sync receiver (ticket 004): when the
+                // RemoteHeadsObserver fires (a remote peer pushed new data),
+                // re-fetch the touched document and CRDT-merge it — never
+                // replace (KNOWN_TRAPS: local keystrokes must survive).
+                {
+                    let sync_handle = sync_handle.clone();
+                    let doc_handles = doc_handles.clone();
+                    let doc_anchors = doc_anchors.clone();
+                    spawn_detached(async move {
+                        let mut heads_rx = heads_rx;
+                        while let Some((sed_id, _heads)) = heads_rx.recv().await {
+                            // Coalesce: sync answers arrive in bursts (a
+                            // publish echoes on every connection), so drain
+                            // the channel and fetch each touched doc once
+                            // per batch.
+                            let mut ids = vec![sed_id];
+                            while let Ok((id, _)) = heads_rx.try_recv() {
+                                ids.push(id);
+                            }
+                            ids.sort();
+                            ids.dedup();
+
+                            tracing::info!(
+                                count = ids.len(),
+                                "live-sync: remote heads update received"
+                            );
+                            let sh = sync_handle.with(|s| s.clone());
+                            let handles = doc_handles.with(|v| v.clone());
+                            let anchors = doc_anchors.get();
+                            if let Some(sh) = sh {
+                                for id in ids {
+                                    // Refetch only the doc the notification
+                                    // names (per-doc refetch, ticket 004).
+                                    let handle = handles.iter().enumerate().find_map(|(i, h)| {
+                                        anchors.get(i).and_then(|a| {
+                                            match onomancy::parse_anchor(a) {
+                                                Ok(anchor)
+                                                    if anchor.verifying_key().to_bytes()
+                                                        == *id.as_bytes() =>
+                                                {
+                                                    Some(h.clone())
+                                                }
+                                                _ => None,
+                                            }
+                                        })
+                                    });
+                                    let Some(handle) = handle else {
+                                        continue;
+                                    };
+                                    let sh = sh.clone();
+                                    spawn_detached(async move {
+                                        match sh.fetch_document(id).await {
+                                            Ok(Some(new_doc)) => {
+                                                // CRDT merge, never a clobber
+                                                // (local keystrokes survive).
+                                                if handle.merge_remote(new_doc) {
+                                                    tracing::info!(
+                                                        "live-sync: merged remote changes"
+                                                    );
+                                                }
+                                            }
+                                            Ok(None) => {}
+                                            Err(e) => {
+                                                tracing::warn!(?e, "live-sync fetch failed")
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    });
+                }
+
                 // Startup sweep (ticket 008 Q4): re-materialize every known
                 // document from the durable blob store. The anchors list
                 // doubles as the doc registry.
@@ -306,170 +379,6 @@ pub fn App() -> impl IntoElement {
             }
         });
     }
-
-    // Vault handlers (ticket 008): create (mint identity) and unlock
-    // (restore). Defined at component scope so both `when` arms and the
-    // vault screen share them. Each takes its own clone of the peer sender.
-    let on_create = std::rc::Rc::new({
-        let password = password;
-        let password2 = password2;
-        let vault_db = vault_db;
-        let vault_session = vault_session;
-        let keyhive = keyhive;
-        let identity = identity;
-        let creating = creating;
-        let error_msg = error_msg;
-        let sync_handle = sync_handle;
-        let doc_handles = doc_handles;
-        let doc_anchors = doc_anchors;
-        let stores = stores;
-        let peer_tx = peer_tx.clone();
-        move || {
-            let entered = password.get_untracked();
-            let confirmed = password2.get_untracked();
-            if entered.is_empty() {
-                vault_error.set(Some("enter a password".to_string()));
-                return;
-            }
-            if entered != confirmed {
-                vault_error.set(Some("passwords do not match".to_string()));
-                return;
-            }
-            if creating.get_untracked() {
-                return;
-            }
-            let Some(stores) = stores.with(|s| s.clone()) else {
-                vault_error.set(Some("stores still opening".to_string()));
-                return;
-            };
-            creating.set(true);
-            error_msg.set(None);
-            spawn_detached(async move {
-                match KeyhiveHandle::create().await {
-                    Ok((handle, signer_bytes)) => {
-                        let snapshot = handle.archive_snapshot().await.unwrap_or_default();
-                        let payload = galvanized_vault::VaultPayload {
-                            signer_key: signer_bytes,
-                            archive: snapshot,
-                        };
-                        let Some(db) = vault_db.with(|v| v.clone()) else {
-                            creating.set(false);
-                            error_msg.set(Some("vault not open".to_string()));
-                            return;
-                        };
-                        match db.create(&handle.identity_hex(), &entered, &payload).await {
-                            Ok(()) => {
-                                let session = db
-                                    .unlock(&handle.identity_hex(), &entered)
-                                    .await
-                                    .expect("just created unlocks");
-                                vault_session.with(|v| *v = Some(session));
-                                keyhive.with(|kh| *kh = Some(handle.clone()));
-                                identity.set(handle.identity_hex());
-                                spawn_session_boot(
-                                    sync_handle.clone(),
-                                    identity.clone(),
-                                    creating.clone(),
-                                    error_msg.clone(),
-                                    vault_session.clone(),
-                                    keyhive.clone(),
-                                    doc_handles.clone(),
-                                    doc_anchors.clone(),
-                                    stores.clone(),
-                                    peer_tx.clone(),
-                                );
-                            }
-                            Err(e) => {
-                                creating.set(false);
-                                error_msg.set(Some(e.to_string()));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        creating.set(false);
-                        error_msg.set(Some(e.to_string()));
-                    }
-                }
-            });
-        }
-    });
-    let on_unlock = std::rc::Rc::new({
-        let password = password;
-        let vault_id = vault_id;
-        let vault_db = vault_db;
-        let vault_session = vault_session;
-        let keyhive = keyhive;
-        let identity = identity;
-        let creating = creating;
-        let error_msg = error_msg;
-        let sync_handle = sync_handle;
-        let doc_handles = doc_handles;
-        let doc_anchors = doc_anchors;
-        let stores = stores;
-        let peer_tx = peer_tx.clone();
-        move || {
-            let entered = password.get_untracked();
-            if entered.is_empty() {
-                vault_error.set(Some("enter a password".to_string()));
-                return;
-            }
-            if creating.get_untracked() {
-                return;
-            }
-            let Some(vault_id) = vault_id.with(|v| v.clone()) else {
-                vault_error.set(Some("no vault found".to_string()));
-                return;
-            };
-            let Some(stores) = stores.with(|s| s.clone()) else {
-                vault_error.set(Some("stores still opening".to_string()));
-                return;
-            };
-            let Some(db) = vault_db.with(|v| v.clone()) else {
-                vault_error.set(Some("vault not open".to_string()));
-                return;
-            };
-            creating.set(true);
-            error_msg.set(None);
-            spawn_detached(async move {
-                match db.unlock(&vault_id, &entered).await {
-                    Ok(session) => {
-                        match KeyhiveHandle::restore(
-                            session.payload().signer_key,
-                            &session.payload().archive,
-                        )
-                        .await
-                        {
-                            Ok(handle) => {
-                                vault_session.with(|v| *v = Some(session));
-                                keyhive.with(|kh| *kh = Some(handle.clone()));
-                                identity.set(handle.identity_hex());
-                                spawn_session_boot(
-                                    sync_handle.clone(),
-                                    identity.clone(),
-                                    creating.clone(),
-                                    error_msg.clone(),
-                                    vault_session.clone(),
-                                    keyhive.clone(),
-                                    doc_handles.clone(),
-                                    doc_anchors.clone(),
-                                    stores.clone(),
-                                    peer_tx.clone(),
-                                );
-                            }
-                            Err(e) => {
-                                creating.set(false);
-                                error_msg.set(Some(e.to_string()));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        creating.set(false);
-                        error_msg.set(Some(e.to_string()));
-                    }
-                }
-            });
-        }
-    });
 
     view()
         .flex_1()

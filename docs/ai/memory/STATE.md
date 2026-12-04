@@ -123,11 +123,24 @@ now holds the implementation investigation:
   with thin NSH wrappers. **LANDED: crates/galvanized-vault** (Argon2id +
   AES-256-GCM-SIV crypto, sqlite registry, archive snapshots; 7 tests)
   **+ crates/galvanized-store** (FsKeyhiveStorage copy per Q2, paths +
-  StoreBundle over RedbStorage; 4 tests). Workspace clean. **REMAINS: nsh
-  wrapper** — unlock screens, `SyncHandle` over StoreBundle,
-  `ingest_from_storage` at startup, `KeyhiveHandle::restore` via
-  `try_from_archive`, startup sweep + namestore/directory docs, snapshot
-  cadence, restart tests + smoke.
+  StoreBundle over RedbStorage; 5 tests) **+ the nsh wrapper** (vault
+  create/unlock screens with masked passwords, SyncHandle over
+  StoreBundle, ingest_from_storage, restore via try_from_archive,
+  startup sweep, live-sync heads loop, snapshot hooks; 27 nsh tests —
+  3 are headless cross-restart persistence tests). **Root cause found +
+  fixed (2026-12-03)**: Nick's smoke showed vault persists/unlocks but
+  created docs vanish on restart — commits persist to redb, but content
+  keys only ride the vault archive snapshot, and doc creation/publish had
+  no snapshot hook (the 20s fallback loses them on quick exit). Fixed:
+  spawn_vault_snapshot after create_document + after successful
+  auto-republish (trap recorded in KNOWN_TRAPS). Also restored: the
+  live-sync heads loop (CRDT-merge on remote push) dropped in commit
+  420ab17f's boot restructure; and per-peer dev data dirs — `--peer
+  <label>` / `--data-dir <path>` CLI flags + GALVANIZED_PEER /
+  GALVANIZED_DATA_DIR env (`galvanized_store::data_dir`) so multiple
+  peers don't file-lock the same redb. **REMAINS: runtime multi-peer
+  restart smoke** w/ per-peer dirs, namestore + directory as real sealed
+  docs (Q5), namestore/directory UI wiring, snapshot cadence polish.
   Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE
   refresh, Willow-era open-questions consolidation.
 

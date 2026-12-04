@@ -3506,6 +3506,7 @@ dependencies = [
  "subduction_iroh",
  "subduction_keyhive",
  "subduction_redb_storage",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",

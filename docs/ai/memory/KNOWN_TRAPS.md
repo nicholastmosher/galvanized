@@ -3,6 +3,28 @@
 Gotchas with evidence. Read before touching the relevant area. Add as you hit
 new ones; edit in place.
 
+## A vault archive stale by one doc mint: the commits persist, the doc doesn't
+
+**Evidence:** Ticket-008 restart window. A created document's sealed commits
+land in `sedimentree.redb` immediately (`add_sedimentree` →
+`store_sedimentree` — durable), but the document's **content keys reach the
+next session only through the vault's archive snapshot** (`Keyhive::into_archive`
+→ `VaultPayload.archive`). With the snapshot left stale (the create-time
+empty archive), the restarted node enumerates the sedimentree id
+(`sedimentree_ids` reads redb) yet `fetch_document` returns `None`: every
+ciphertext parks (`try_decrypt_content` → `KeyNotFound`) and nothing renders.
+The vault itself still creates/unlocks fine — the exact reported split
+("vault persists, docs don't"). Locks the mechanism headlessly:
+`sync::restart_tests::doc_commits_without_a_vault_snapshot_do_not_materialize`
+(2026-12-03).
+
+**Fix:** every hive mutation that mints keys must re-seal the archive.
+`spawn_vault_snapshot` hooks now cover doc **creation** and **successful
+auto-republish** (`crates/galvanized-nsh/src/ui/mod.rs`), alongside the
+existing grants/contact-card hooks; the 20s fallback loop
+(`SNAPSHOT_INTERVAL`) remains the backstop. `Keyhive::clone` is
+`Arc`-shared state, so any of the app's hive clones sees the same keys.
+
 ## Grants alone don't admit members to the CGKA group — publish an edit after
 
 **Evidence:** Three-peer smoke: B (Relay) and C (Edit) both failed to fetch
