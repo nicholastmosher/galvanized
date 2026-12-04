@@ -291,9 +291,25 @@ Launch → unlock identity (vault → signer bytes → MemorySigner::from_bytes)
    `online()` on the boot path (a detached task logs when online) so
    local materialization runs at disk speed. Headless restart tests
    exercise the boot primitive.
-6. **P1 (M) — Namestore + directory as real docs (Q5-a).** Remains:
-   creation via the app-doc path; UI `contacts`/`doc_anchors`/connection
-   records wired onto them.
+6. **P1 (M) — Namestore + directory as real docs (Q5-a).** LANDED
+   (2026-12-03): both are real sealed app docs on the same path as any
+   document (two-phase-seeded create + sealed-anchor publish + delta
+   republish on local writes). Mint on first boot, adopt on restart;
+   `ensure_special_documents` (lib.rs) owns the decision, and the
+   vault payload records the pair's anchors (`namestore_doc` /
+   `directory_doc`, serde-defaulted — old rows deserialize). Boot routes
+   the two ids to their bindings (petnames UI + contacts/records),
+   excluding them from the document list; doc-list rows now show a
+   petname when one is pinned. Remote pushes merge via the live-sync
+   loop (CRDT-merge); successful Connects record the full connection
+   card for warm re-dial (auto re-dial after boot + manual records in
+   the UI). Headless restart test
+   `namestore_and_directory_persist_across_restart`. **Agent decision
+   surfaced to Nick (2026-12-03):** boot identification via the vault
+   payload anchors — chosen over content-marker scanning (fails closed:
+   warn-and-degrade, never re-mint) and directory self-reference
+   (pointer-less). Still open (by scope): namestore-driven remote fetch
+   triggers, bookmarks, display-name UI input, record deletion.
 7. **P2 (S) — Tests.** LANDED (2026-12-03): headless cross-restart tests
    in `sync::restart_tests` — `created_document_persists_across_restart`,
    `edited_document_content_persists_across_restart` (content keys
@@ -303,11 +319,11 @@ Launch → unlock identity (vault → signer bytes → MemorySigner::from_bytes)
    green; pure-crate tests 19 green.
 8. **P2 (M) — Smoke.** Nick's session-1 runtime smoke: vault persist +
    unlock ✓; doc persistence ✗ — root-caused (stale archive snapshot
-   window; see KNOWN_TRAPS) and fixed via the snapshot hooks. Remains:
-   re-run the restart smoke + a two-peer restart/kill smoke with the
-   per-peer data dirs (`--peer <label>` / `GALVANIZED_PEER`, landed
-   2026-12-03 to unblock concurrent peers — redb holds an exclusive file
-   lock per data dir).
+   window; see KNOWN_TRAPS) and fixed via the snapshot hooks. Nick's
+   session-2 smoke: restart persistence ✓ and boot immediacy ✓ (after
+   `materialize_local`). Remains: a multi-peer restart/kill smoke with
+   the per-peer data dirs (`--peer <label>` / `GALVANIZED_PEER`), the
+   crash-kill variant, and a relay-peer restart.
 
 tickets/002-subduction-keyhive-exploration — arc INDEX updated; the
 vault exercise + refined design are in § Q3; app-on-Onomancy details in

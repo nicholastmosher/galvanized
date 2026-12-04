@@ -184,6 +184,27 @@ impl Default for DocHandle {
     }
 }
 
+/// A document bound to its keyhive id (hex; == sedimentree id): the pair
+/// the app's special documents keep so republishing, merging, and head
+/// routing know WHICH anchored document they are acting on (ticket 008
+/// Q5-a).
+#[derive(Clone)]
+pub struct AnchoredDoc {
+    /// The keyhive document id (hex; also the sedimentree id and the
+    /// onomancy doc anchor payload).
+    pub doc_hex: String,
+    /// The local document handle.
+    pub handle: DocHandle,
+}
+
+impl AnchoredDoc {
+    /// Bind a handle to its id.
+    #[must_use]
+    pub fn new(doc_hex: String, handle: DocHandle) -> Self {
+        Self { doc_hex, handle }
+    }
+}
+
 // ============================================================================
 // DocBinding: the trait
 // ============================================================================

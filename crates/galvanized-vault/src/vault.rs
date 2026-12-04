@@ -21,12 +21,27 @@ use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
 /// The decrypted payload of a vault row.
+///
+/// The identity's core durable state: the Ed25519 signing key, the keyhive
+/// archive snapshot, and (after first boot) the anchors of the two special
+/// app documents — the namestore and the directory (ticket 008 Q5-a). The
+/// anchors are immutable once minted, so they ride the row without a sync
+/// burden; the pointers make boot identification exact and prevent
+/// re-minting when a materialization merely fails.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultPayload {
     /// The Ed25519 signing key bytes (identity root).
     pub signer_key: [u8; 32],
     /// The `Archive::encode_zeroizing` snapshot bytes.
     pub archive: Vec<u8>,
+    /// The namestore document's id (hex; == sedimentree id) the identity
+    /// owns, when it has been minted.
+    #[serde(default)]
+    pub namestore_doc: Option<String>,
+    /// The directory document's id (hex; == sedimentree id) the identity
+    /// owns, when it has been minted.
+    #[serde(default)]
+    pub directory_doc: Option<String>,
 }
 
 /// A sqlite-backed identity vault at `path`.
@@ -254,10 +269,31 @@ impl UnlockedVault {
         &self.vault_id
     }
 
-    /// The decrypted payload: signing key + archive snapshot.
+    /// The decrypted payload: signing key + archive snapshot + the special
+    /// document anchors.
     #[must_use]
     pub fn payload(&self) -> &VaultPayload {
         &self.payload
+    }
+
+    /// The namestore document's id (hex), when minted.
+    #[must_use]
+    pub fn namestore_doc(&self) -> Option<String> {
+        self.payload.namestore_doc.clone()
+    }
+
+    /// The directory document's id (hex), when minted.
+    #[must_use]
+    pub fn directory_doc(&self) -> Option<String> {
+        self.payload.directory_doc.clone()
+    }
+
+    /// Record the two special documents' ids into the session payload (in
+    /// memory). The caller reseals the row (`store_snapshot` with a fresh
+    /// archive) to make them durable.
+    pub fn record_special_documents(&mut self, namestore_hex: String, directory_hex: String) {
+        self.payload.namestore_doc = Some(namestore_hex);
+        self.payload.directory_doc = Some(directory_hex);
     }
 
     /// The Ed25519 signing key from the payload.
@@ -309,6 +345,8 @@ mod tests {
         VaultPayload {
             signer_key: [7u8; 32],
             archive: b"archive-bytes".to_vec(),
+            namestore_doc: None,
+            directory_doc: None,
         }
     }
 
@@ -380,5 +418,37 @@ mod tests {
             .unwrap();
         let result = vault.create("identity-1", PASSWORD, &payload()).await;
         assert!(result.is_err(), "identities are minted once");
+    }
+
+    #[tokio::test]
+    async fn special_documents_survive_reopen() {
+        // The Q5-a pointers are part of the sealed payload: recorded in the
+        // session, resealed, and readable after a fresh unlock. Rows created
+        // before the fields existed deserialize with `None` (serde default).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vaults.sqlite");
+        let vault = Vault::open(&path).await.unwrap();
+        vault
+            .create("identity-1", PASSWORD, &payload())
+            .await
+            .unwrap();
+
+        let mut session = vault.unlock("identity-1", PASSWORD).await.unwrap();
+        assert!(session.namestore_doc().is_none());
+        assert!(session.directory_doc().is_none());
+        session.record_special_documents("aa".repeat(32), "bb".repeat(32));
+        session.store_snapshot(b"resnapped-archive").await.unwrap();
+
+        let vault2 = Vault::open(&path).await.unwrap();
+        let session2 = vault2.unlock("identity-1", PASSWORD).await.unwrap();
+        assert_eq!(
+            session2.namestore_doc().as_deref(),
+            Some("aa".repeat(32).as_str())
+        );
+        assert_eq!(
+            session2.directory_doc().as_deref(),
+            Some("bb".repeat(32).as_str())
+        );
+        assert_eq!(session2.payload().archive, b"resnapped-archive");
     }
 }

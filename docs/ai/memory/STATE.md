@@ -143,9 +143,19 @@ now holds the implementation investigation:
   + the 5s peer-round window per swept doc); the sweep now uses
   `materialize_local` (stop at the `StorageChecked` scan marker;
   upstream contract: on-disk items precede it) and boot no longer
-  awaits relay. **REMAINS: runtime multi-peer restart smoke** w/ per-peer
-  dirs, namestore + directory as real sealed docs (Q5),
-  namestore/directory UI wiring, snapshot cadence polish.
+  awaits relay. **Namestore + directory docs LANDED (Q5-a, agent
+  decision surfaced to Nick)**: both are real sealed app docs (same
+  publish/materialize path; delta republish on local writes); minted on
+  first boot, adopted on restart; boot identification via the vault
+  payload's `namestore_doc`/`directory_doc` anchors (chosen over
+  content-marker scan / directory self-reference — fails closed,
+  no split-brain re-mint); petnames + contact records (incl. connection
+  cards for warm re-dial) live in them; doc list shows pinned petnames;
+  headless restart test green. Existing vault rows (no pointers) mint
+  the pair on their first boot after this upgrade. **REMAINS: runtime
+  multi-peer restart smoke** w/ per-peer dirs, Q2 compact cadence
+  (`compact` + archive threshold never wired), namestore-driven remote
+  fetch triggers, bookmarks/display-name/record deletion (by scope).
   Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE
   refresh, Willow-era open-questions consolidation.
 

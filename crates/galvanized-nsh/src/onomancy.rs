@@ -10,8 +10,7 @@
 //! [`PetnameStore`](onomancy_automerge::petname::PetnameStore); reads
 //! through [`DocumentNamestore`](onomancy_automerge::namestore::DocumentNamestore).
 
-use std::sync::{Arc, Mutex};
-
+use crate::doc_binding::AnchoredDoc;
 use automerge::Automerge;
 use ed25519_dalek::VerifyingKey;
 use nsh_core::prelude::*;
@@ -22,7 +21,7 @@ use onomancy_automerge::{
 use onomancy_core::{anchor::doc::DocAnchor, name::segment::Segment};
 
 /// A name entry for display: a petname path and its target doc anchor.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NameEntry {
     /// The petname path (e.g., `"alice"`, `"team/brooke"`).
     pub path: String,
@@ -33,6 +32,9 @@ pub struct NameEntry {
 /// Why a petname write failed.
 #[derive(Debug)]
 pub enum PinError {
+    /// The synced namestore document is not bound yet (boot has not minted
+    /// or adopted it).
+    NotReady,
     /// A path segment was invalid (empty, `.`, `..`, contains `/` or `#`).
     InvalidSegment(String),
     /// The path was empty.
@@ -44,6 +46,7 @@ pub enum PinError {
 impl std::fmt::Display for PinError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::NotReady => write!(f, "the namestore document is not ready yet"),
             Self::InvalidSegment(msg) => write!(f, "invalid path segment: {msg}"),
             Self::EmptyPath => write!(f, "path must have at least one segment"),
             Self::Automerge(msg) => write!(f, "automerge error: {msg}"),
@@ -51,26 +54,27 @@ impl std::fmt::Display for PinError {
     }
 }
 
-/// A two-way binding between an Automerge namestore document and an NSH signal.
+/// A binding between the **synced namestore document** and an NSH signal
+/// (ticket 008 Q5-a): the namestore is a real sealed keyhive document
+/// published through the app-doc path — not a session-only Automerge doc.
+/// Writes go through [`PetnameStore`] on the bound handle and immediately
+/// rehydrate the signal; a successful write bumps the handle's version,
+/// which the app's republish effect picks up.
 ///
-/// Writes ([`pin`](Self::pin) / [`unpin`](Self::unpin)) go through
-/// [`PetnameStore`] and immediately rehydrate the signal. The signal
-/// ([`entries`](Self::entries)) holds the current edge list for display.
-///
-/// `Clone` (the doc is `Arc`-based), so it can be cloned into NSH closures.
+/// The binding starts disowned: on boot the app mints or adopts (restores)
+/// the namestore document and hands it over via [`Self::set_doc`].
+/// Operations before that fail with [`PinError::NotReady`].
 #[derive(Clone)]
 pub struct NameStoreBinding {
-    doc: Arc<Mutex<Automerge>>,
+    doc: Option<AnchoredDoc>,
     entries: Signal<Vec<NameEntry>>,
 }
 
 impl NameStoreBinding {
-    /// Create a new namestore with a fresh, empty Automerge document.
+    /// Create a disowned binding around an existing signal.
     #[must_use]
-    pub fn new() -> Self {
-        let doc = Arc::new(Mutex::new(Automerge::new()));
-        let entries = signal(Vec::new());
-        Self { doc, entries }
+    pub fn new(entries: Signal<Vec<NameEntry>>) -> Self {
+        Self { doc: None, entries }
     }
 
     /// The signal holding the current name entries, sorted by path.
@@ -80,62 +84,84 @@ impl NameStoreBinding {
         self.entries
     }
 
-    /// Bind a petname `path` to a `target` doc anchor.
+    /// The bound synced document, when the boot has minted or adopted it.
+    #[must_use]
+    pub fn doc(&self) -> Option<&AnchoredDoc> {
+        self.doc.as_ref()
+    }
+
+    /// Bind (or re-bind) the synced namestore document and rehydrate the
+    /// entries signal from it.
+    pub fn set_doc(&mut self, doc: AnchoredDoc) {
+        self.doc = Some(doc);
+        self.rehydrate();
+    }
+
+    /// Merge a remote update of the namestore document (CRDT merge, never a
+    /// clobber) and rehydrate. A no-op (with a warning) while disowned.
+    pub fn merge_remote(&mut self, remote: Automerge) {
+        let Some(doc) = &self.doc else {
+            tracing::warn!(
+                "namestore: remote update arrived before the document was bound; dropped"
+            );
+            return;
+        };
+        if doc.handle.merge_remote(remote) {
+            tracing::info!("namestore: merged remote change");
+        }
+        self.rehydrate();
+    }
+
+    /// Bind a petname `path` to a `target` doc anchor on the SYNCED
+    /// document.
     ///
     /// Writes through `PetnameStore::pin`, then rehydrates the signal.
     pub fn pin(&self, path: &str, target: &DocAnchor) -> Result<(), PinError> {
         let segments = parse_segments(path)?;
-        {
-            let mut doc = self.doc.lock().expect("namestore doc mutex");
-            PetnameStore::new(&mut doc)
+        let doc = self.doc.as_ref().ok_or(PinError::NotReady)?;
+        doc.handle.write(|d| {
+            PetnameStore::new(d)
                 .pin(&segments, target)
                 .map_err(|e| match e {
                     PetnameWriteError::EmptyPath => PinError::EmptyPath,
                     PetnameWriteError::Automerge(msg) => PinError::Automerge(msg.to_string()),
                     PetnameWriteError::MissingEdge => PinError::EmptyPath,
-                })?;
-        }
+                })
+        })?;
         self.rehydrate();
         Ok(())
     }
 
-    /// Remove the edge at `path`.
+    /// Remove the edge at `path` from the synced document.
     pub fn unpin(&self, path: &str) -> Result<(), PinError> {
         let segments = parse_segments(path)?;
-        {
-            let mut doc = self.doc.lock().expect("namestore doc mutex");
-            PetnameStore::new(&mut doc)
-                .unpin(&segments)
-                .map_err(|e| match e {
-                    PetnameWriteError::EmptyPath => PinError::EmptyPath,
-                    PetnameWriteError::Automerge(msg) => PinError::Automerge(msg.to_string()),
-                    PetnameWriteError::MissingEdge => PinError::EmptyPath,
-                })?;
-        }
+        let doc = self.doc.as_ref().ok_or(PinError::NotReady)?;
+        doc.handle.write(|d| {
+            PetnameStore::new(d).unpin(&segments).map_err(|e| match e {
+                PetnameWriteError::EmptyPath => PinError::EmptyPath,
+                PetnameWriteError::Automerge(msg) => PinError::Automerge(msg.to_string()),
+                PetnameWriteError::MissingEdge => PinError::EmptyPath,
+            })
+        })?;
         self.rehydrate();
         Ok(())
     }
 
     /// Re-read the Automerge doc through `DocumentNamestore` and push
     /// the edges into the signal.
-    pub fn rehydrate(&self) {
-        let doc = self.doc.lock().expect("namestore doc mutex");
-        let ns = DocumentNamestore::new(doc.clone());
-        let entries: Vec<NameEntry> = ns
-            .edges()
-            .into_iter()
-            .map(|(path, anchor)| NameEntry {
-                path,
-                target: format!("automerge:{anchor}"),
-            })
-            .collect();
-        self.entries.set(entries);
-    }
-}
-
-impl Default for NameStoreBinding {
-    fn default() -> Self {
-        Self::new()
+    fn rehydrate(&self) {
+        let Some(doc) = &self.doc else { return };
+        let edges: Vec<NameEntry> = doc.handle.read(|d| {
+            let ns = DocumentNamestore::new(d.clone());
+            ns.edges()
+                .into_iter()
+                .map(|(path, anchor)| NameEntry {
+                    path,
+                    target: format!("automerge:{anchor}"),
+                })
+                .collect()
+        });
+        self.entries.set(edges);
     }
 }
 
@@ -213,14 +239,40 @@ fn parse_segments(path: &str) -> Result<Vec<Segment>, PinError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc_binding::DocHandle;
     use nsh_core::element::reactive::Runtime;
+
+    /// A disowned-then-bound binding over a fresh synced doc.
+    fn bound_binding(entries: Signal<Vec<NameEntry>>) -> NameStoreBinding {
+        let mut binding = NameStoreBinding::new(entries);
+        binding.set_doc(AnchoredDoc::new("aa".repeat(32), DocHandle::new()));
+        binding
+    }
+
+    #[test]
+    fn pin_before_bound_is_not_ready() {
+        let runtime = Runtime::default();
+        let _guard = runtime.enter();
+        Owner::detached().run(|| {
+            let binding = NameStoreBinding::new(signal(Vec::new()));
+            let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+            let anchor = DocAnchor::from(key.verifying_key());
+
+            let err = binding.pin("alice", &anchor).expect_err("disowned");
+            assert!(
+                matches!(err, PinError::NotReady),
+                "pin while disowned: {err}"
+            );
+            assert!(binding.entries().get().is_empty());
+        });
+    }
 
     #[test]
     fn pin_and_rehydrate() {
         let runtime = Runtime::default();
         let _guard = runtime.enter();
         Owner::detached().run(|| {
-            let binding = NameStoreBinding::new();
+            let binding = bound_binding(signal(Vec::new()));
 
             // Fresh: no entries.
             assert!(binding.entries().get().is_empty());
@@ -249,7 +301,7 @@ mod tests {
         let runtime = Runtime::default();
         let _guard = runtime.enter();
         Owner::detached().run(|| {
-            let binding = NameStoreBinding::new();
+            let binding = bound_binding(signal(Vec::new()));
             let key = ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]);
             let anchor = DocAnchor::from(key.verifying_key());
 
@@ -301,7 +353,7 @@ mod tests {
         let runtime = Runtime::default();
         let _guard = runtime.enter();
         Owner::detached().run(|| {
-            let binding = NameStoreBinding::new();
+            let binding = bound_binding(signal(Vec::new()));
             let anchor =
                 DocAnchor::from(ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]).verifying_key());
 

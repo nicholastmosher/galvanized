@@ -11,7 +11,22 @@
 > marker — every on-disk item precedes it by upstream contract — instead
 > of the 5s peer-window) and `SyncHandle::create` no longer awaits relay
 > `online()` on the boot path. Restart tests re-exercise the boot
-> primitive; all 27 nsh tests green.
+> primitive.
+>
+> Same-day addendum 2: Q5-a LANDED — the namestore + directory are real
+> sealed app docs. `ensure_special_documents` (lib.rs) mints on first
+> boot / adopts on restart; identification via the vault payload's
+> `namestore_doc`/`directory_doc` anchors (agent decision: fails closed
+> — a pointer that fails to materialize degrades with a warning, never
+> re-mints; alternatives: content-marker scan, directory self-reference).
+> Boot routes the two ids to NameStoreBinding/DirectoryBinding; petnames,
+> contact records (incl. connection cards, upsert-keeps-unknown-fields),
+> warm re-dial after boot, petname-decorated doc list; heads pushes merge
+> into the bindings. Headless restart test
+> `namestore_and_directory_persist_across_restart` green. Verified
+> EXECUTED: vault 8 / store 5 / nsh 34 tests, fmt clean, workspace check
+> green. Surface to Nick next session: the vault-pointer decision
+> (rationale in ticket 008 item 6).
 
 **Working on:** ticket 008 (Persistence), after Nick's runtime smoke: vault
 create persists + unlocks on next session ✓, but **created documents do not

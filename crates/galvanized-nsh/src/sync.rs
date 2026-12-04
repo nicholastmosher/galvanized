@@ -1552,8 +1552,13 @@ mod restart_tests {
     //! SyncHandle::create binds a real Iroh endpoint (relay connect), so
     //! these tests need network like the app does.
 
+    use nsh_core::prelude::*;
+
     use super::{SyncHandle, hex_to_sed_id};
+    use crate::directory::{self, DirectoryBinding};
     use crate::keyhive::KeyhiveHandle;
+    use crate::onomancy::{NameEntry, NameStoreBinding};
+    use crate::{SpecialSwept, ensure_special_documents};
     use automerge::{Automerge, ReadDoc, transaction::Transactable};
     use galvanized_store::StoreBundle;
     use galvanized_vault::{UnlockedVault, Vault as IdentityVault, VaultPayload};
@@ -1587,6 +1592,8 @@ mod restart_tests {
         let payload = VaultPayload {
             signer_key: signer_bytes,
             archive: snapshot,
+            namestore_doc: None,
+            directory_doc: None,
         };
         vault_db
             .create(&handle.identity_hex(), password, &payload)
@@ -1836,6 +1843,148 @@ mod restart_tests {
                 other => panic!("title missing after restart: {other:?}"),
             }
             drop(session);
+        });
+    }
+
+    /// The Q5-a end-to-end: the namestore + directory documents mint on
+    /// first boot, their records (petnames, contact cards) survive the
+    /// restart via the synced documents' own content, and the vault's
+    /// pointers adopt the SAME ids (no re-mint).
+    #[test]
+    fn namestore_and_directory_persist_across_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+
+        // The NSH reactive runtime hosts the bindings' signals across both
+        // sessions; the tokio runtime drives the sync calls (same thread).
+        let reactive = nsh_core::element::reactive::Runtime::default();
+        let _reactive_guard = reactive.enter();
+        let owner = Owner::detached();
+
+        let (namestore_hex, directory_hex, pinned, contact) = owner.run(|| {
+            let rt = tokio::runtime::Runtime::new().expect("session-1 runtime");
+            rt.block_on(async {
+                let mut boot = boot_create(&root, PASSWORD).await;
+                let specials = ensure_special_documents(
+                    &mut boot.vault_session,
+                    &boot.handle,
+                    &boot.sync,
+                    SpecialSwept {
+                        namestore: None,
+                        directory: None,
+                    },
+                )
+                .await
+                .expect("special documents mint");
+                let namestore = specials.namestore.expect("namestore bound");
+                let directory = specials.directory.expect("directory bound");
+                let namestore_hex = namestore.doc_hex.clone();
+                let directory_hex = directory.doc_hex.clone();
+
+                // Bind into reactive state, then record: a petname on a real
+                // app doc, and a contact with both card fields.
+                let mut ns = NameStoreBinding::new(signal(Vec::new()));
+                ns.set_doc(namestore);
+                let mut dir = DirectoryBinding::new(signal(Vec::new()));
+                dir.set_doc(directory);
+
+                let sed_id = create_doc_like_documents_view(&boot, &Automerge::new()).await;
+                let target_hex = hex::encode(sed_id.as_bytes());
+                let anchor = crate::onomancy::hex_to_doc_anchor(&target_hex).expect("doc anchor");
+                ns.pin("work", &anchor).expect("pin");
+
+                boot.sync
+                    .publish_document(
+                        &ns.doc().unwrap().handle.read(|d| d.clone()),
+                        crate::sync::hex_to_sed_id(&namestore_hex),
+                        &[],
+                    )
+                    .await
+                    .expect("publish the named namestore");
+                let record = directory::ContactRecord {
+                    identity_hex: "cc".repeat(32),
+                    contact_card_hex: Some("contact-card".to_string()),
+                    connection_card: Some("EP card".to_string()),
+                    display_name: None,
+                };
+                dir.add_contact(record.clone()).expect("add contact");
+                let dir_hex = directory_hex.clone();
+                boot.sync
+                    .publish_document(
+                        &dir.doc().unwrap().handle.read(|d| d.clone()),
+                        crate::sync::hex_to_sed_id(&dir_hex),
+                        &[],
+                    )
+                    .await
+                    .expect("publish the directory");
+
+                refresh_vault_snapshot(&boot).await;
+                drop(boot);
+                (
+                    namestore_hex,
+                    directory_hex,
+                    format!("automerge:{anchor}"),
+                    record,
+                )
+            })
+        });
+
+        // Give the OS a beat to release the redb/sqlite file locks.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        owner.run(|| {
+            let rt = tokio::runtime::Runtime::new().expect("session-2 runtime");
+            rt.block_on(async {
+                let mut boot = boot_unlock(&root, PASSWORD).await;
+                // The vault pointers SURVIVED: the same two ids come back.
+                assert_eq!(
+                    boot.vault_session.namestore_doc().as_deref(),
+                    Some(namestore_hex.as_str()),
+                    "the namestore pointer persisted"
+                );
+                assert_eq!(
+                    boot.vault_session.directory_doc().as_deref(),
+                    Some(directory_hex.as_str()),
+                    "the directory pointer persisted"
+                );
+                let specials = ensure_special_documents(
+                    &mut boot.vault_session,
+                    &boot.handle,
+                    &boot.sync,
+                    SpecialSwept {
+                        namestore: None,
+                        directory: None,
+                    },
+                )
+                .await
+                .expect("special documents adopt");
+                // No re-mint: the pointers identify the SAME documents.
+                assert_eq!(
+                    specials.namestore.as_ref().expect("ns").doc_hex,
+                    namestore_hex
+                );
+                assert_eq!(
+                    specials.directory.as_ref().expect("dir").doc_hex,
+                    directory_hex
+                );
+
+                // Adopt into bindings and read: the petname and the contact
+                // record survived via the synced documents' own content.
+                let mut ns = NameStoreBinding::new(signal(Vec::new()));
+                ns.set_doc(specials.namestore.expect("ns bound"));
+                let mut dir = DirectoryBinding::new(signal(Vec::new()));
+                dir.set_doc(specials.directory.expect("dir bound"));
+                assert_eq!(
+                    ns.entries().get(),
+                    vec![NameEntry {
+                        path: "work".to_string(),
+                        target: pinned,
+                    }],
+                    "the pinned petname survived the restart"
+                );
+                assert_eq!(dir.contacts().get(), vec![contact]);
+                drop(boot);
+            });
         });
     }
 

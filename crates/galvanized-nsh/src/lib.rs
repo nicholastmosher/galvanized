@@ -15,13 +15,15 @@
 //!    contact-card generation, and on a 20s fallback cadence).
 
 mod decompose;
+mod directory;
 mod doc_binding;
 mod keyhive;
 mod onomancy;
 mod sync;
 mod ui;
 
-use doc_binding::DocHandle;
+use directory::DirectoryBinding;
+use doc_binding::{AnchoredDoc, DocHandle};
 use galvanized_store::{StoreBundle, data_dir as store_data_dir};
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use keyhive::KeyhiveHandle;
@@ -58,6 +60,155 @@ fn spawn_detached<T: 'static>(future: impl Future<Output = T> + 'static) -> Spaw
     Owner::detached().run(|| spawn(future))
 }
 
+/// The app's two special documents after boot: minted or adopted, bound to
+/// their ids (ticket 008 Q5-a).
+pub(crate) struct SpecialDocuments {
+    pub namestore: Option<AnchoredDoc>,
+    pub directory: Option<AnchoredDoc>,
+}
+
+/// The swept materializations that matched the vault's special-document
+/// pointers (so `ensure_special_documents` can adopt without re-fetching).
+pub(crate) struct SpecialSwept {
+    pub namestore: Option<automerge::Automerge>,
+    pub directory: Option<automerge::Automerge>,
+}
+
+/// Mint or adopt the namestore + directory documents (ticket 008 Q5-a,
+/// ruled option A: real sealed app documents, no cutouts).
+///
+/// - **Both anchors absent** from the vault payload → mint both: a fresh
+///   empty namestore; the directory pointing at it. Each publishes its
+///   sealed anchor like any app document; the pair's ids are recorded in
+///   the payload and the row re-seals with a fresh archive snapshot (the
+///   mints' CGKA keys must ride it).
+/// - **Both anchors present** → adopt: bind the sweep's materializations
+///   (or a fresh local materialization when the sweep yielded none).
+/// - **Exactly one present** → an invariant violation (they are recorded
+///   together); degrade loudly and never mint a partial pair.
+///
+/// A pointer whose document fails to materialize leaves that binding
+/// disowned with a warning — never a re-mint, which would duplicate the
+/// document (split-brain protection).
+///
+/// `vault_session` is mutated in place: the pointers are recorded (mint
+/// path) and the row may be re-sealed. On a failed seal the periodic
+/// snapshot loop retries within 20s.
+pub(crate) async fn ensure_special_documents(
+    vault_session: &mut UnlockedVault,
+    keyhive: &KeyhiveHandle,
+    sync: &SyncHandle,
+    swept: SpecialSwept,
+) -> anyhow::Result<SpecialDocuments> {
+    match (vault_session.namestore_doc(), vault_session.directory_doc()) {
+        (Some(namestore_hex), Some(directory_hex)) => {
+            let namestore =
+                adopt_special("namestore", &namestore_hex, swept.namestore, sync).await?;
+            let directory =
+                adopt_special("directory", &directory_hex, swept.directory, sync).await?;
+            tracing::info!(
+                namestore = %namestore_hex,
+                directory = %directory_hex,
+                "special-docs: adopted"
+            );
+            Ok(SpecialDocuments {
+                namestore,
+                directory,
+            })
+        }
+        (None, None) => {
+            let namestore = special_document(keyhive, sync, automerge::Automerge::new()).await?;
+            let directory =
+                special_document(keyhive, sync, directory::initial_doc(&namestore.doc_hex)?)
+                    .await?;
+            vault_session
+                .record_special_documents(namestore.doc_hex.clone(), directory.doc_hex.clone());
+            let archive = keyhive
+                .archive_snapshot()
+                .await
+                .map_err(|e| anyhow::anyhow!("special-docs: archive export failed: {e}"))?;
+            if let Err(e) = vault_session.store_snapshot(&archive).await {
+                // The pointers ride this session's payload regardless (the
+                // caller writes it back); the periodic loop reseals soon.
+                tracing::warn!(
+                    error = %e,
+                    "special-docs: snapshot reseal failed; the periodic loop will retry"
+                );
+            }
+            tracing::info!(
+                namestore = %namestore.doc_hex,
+                directory = %directory.doc_hex,
+                "special-docs: minted"
+            );
+            Ok(SpecialDocuments {
+                namestore: Some(namestore),
+                directory: Some(directory),
+            })
+        }
+        (namestore_ptr, directory_ptr) => anyhow::bail!(
+            "vault holds only one special-document pointer (namestore={namestore_ptr:?}, directory={directory_ptr:?}); refusing to mint a partial pair",
+        ),
+    }
+}
+
+/// Adopt (or freshly materialize) one special document by its pointer. The
+/// materialized heads become the publish pointer so the republish effect
+/// only sends future deltas.
+async fn adopt_special(
+    what: &'static str,
+    doc_hex: &str,
+    swept: Option<automerge::Automerge>,
+    sync: &SyncHandle,
+) -> anyhow::Result<Option<AnchoredDoc>> {
+    let doc = match swept {
+        Some(doc) => Some(doc),
+        None => match sync
+            .materialize_local(crate::sync::hex_to_sed_id(doc_hex))
+            .await?
+        {
+            Some(doc) => Some(doc),
+            None => {
+                tracing::warn!(
+                    what,
+                    doc_hex,
+                    "special-docs: pointer exists but the document did not materialize; degrading (no re-mint)"
+                );
+                None
+            }
+        },
+    };
+    Ok(doc.map(|doc| {
+        let handle = DocHandle::from_doc(doc);
+        handle.set_published_heads(handle.read(|d| d.get_heads()));
+        AnchoredDoc::new(doc_hex.to_string(), handle)
+    }))
+}
+
+/// Mint one special document: a two-phase-seeded create (the anchor commit
+/// ids the document's content heads, as documents_view does) followed by
+/// the sealed-anchor publish.
+async fn special_document(
+    keyhive: &KeyhiveHandle,
+    sync: &SyncHandle,
+    content: automerge::Automerge,
+) -> anyhow::Result<AnchoredDoc> {
+    let handle = DocHandle::from_doc(content);
+    let anchor_bytes = handle.read(|d| d.save());
+    let digest = blake3::hash(&anchor_bytes);
+    let seed = subduction_keyhive::change_id::ChangeId::new(
+        sedimentree_core::loose_commit::id::CommitId::new(*digest.as_bytes()),
+    );
+    let doc_hex = keyhive
+        .create_document(&[seed])
+        .await
+        .map_err(|e| anyhow::anyhow!("special-docs: create failed: {e}"))?;
+    let doc = handle.read(|d| d.clone());
+    sync.publish_document(&doc, crate::sync::hex_to_sed_id(&doc_hex), &[])
+        .await?;
+    handle.set_published_heads(handle.read(|d| d.get_heads()));
+    Ok(AnchoredDoc::new(doc_hex, handle))
+}
+
 /// Export the current keyhive state as an archive snapshot and re-seal the
 /// vault row in place (no password re-prompt — the unlock session holds the
 /// derived key). Fire-and-forget: used after mutations that change the
@@ -83,9 +234,50 @@ fn spawn_vault_snapshot(
     });
 }
 
+/// The app-level republish effect for a special document (Q5-a): on each
+/// local version bump, delta-publish the document and re-seal the vault
+/// (sealing may rotate the doc's CGKA keys). A no-op while the binding is
+/// disowned or the session is down.
+fn spawn_special_republish_effect(
+    sync_handle: Stored<Option<SyncHandle>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    what: &'static str,
+    current_doc: impl Fn() -> Option<AnchoredDoc> + 'static,
+) {
+    effect(move || {
+        let Some(doc) = current_doc() else {
+            return;
+        };
+        doc.handle.version().get();
+        let sync_handle = sync_handle.clone();
+        let vault_session = vault_session.clone();
+        let keyhive = keyhive.clone();
+        spawn_detached(async move {
+            let Some(sh) = sync_handle.with(|s| s.clone()) else {
+                return;
+            };
+            let since = doc.handle.published_heads();
+            let doc_data = doc.handle.read(|d| d.clone());
+            let sed_id = crate::sync::hex_to_sed_id(&doc.doc_hex);
+            match sh.publish_document(&doc_data, sed_id, &since).await {
+                Ok(()) => {
+                    doc.handle
+                        .set_published_heads(doc.handle.read(|d| d.get_heads()));
+                    spawn_vault_snapshot(vault_session, keyhive);
+                }
+                Err(e) => tracing::warn!(?e, "{what} republish failed"),
+            }
+        });
+    });
+}
+
 /// Bring the session online (ticket 008): `SyncHandle::create` over the
 /// durable `StoreBundle`, the live-sync receiver loop, and the startup
-/// sweep re-materializing every known document from the durable blob store.
+/// sweep re-materializing every known document from the durable blob store —
+/// the namestore and directory (Q5-a) bound into their app state, the rest
+/// into the document list — then warm re-dialing directory contacts that
+/// carry a stored connection card.
 ///
 /// Called by the vault screens after the keyhive handle is built (create or
 /// restore) and the vault session is unlocked. Clears `creating` on any
@@ -100,6 +292,8 @@ fn spawn_session_boot(
     keyhive: Stored<Option<KeyhiveHandle>>,
     doc_handles: Stored<Vec<DocHandle>>,
     doc_anchors: Signal<Vec<String>>,
+    namestore: Stored<NameStoreBinding>,
+    directory: Stored<DirectoryBinding>,
     stores: StoreBundle,
     tx: tokio::sync::mpsc::Sender<String>,
 ) {
@@ -117,7 +311,7 @@ fn spawn_session_boot(
         let signer_key = session.payload().signer_key;
         match SyncHandle::create(tx, signer_key, handle.hive(), stores).await {
             Ok((s, heads_rx)) => {
-                sync_handle.with(|sh| *sh = Some(s));
+                sync_handle.with(|sh| *sh = Some(s.clone()));
                 identity.set(handle.identity_hex());
                 creating.set(false);
 
@@ -125,10 +319,13 @@ fn spawn_session_boot(
                 // RemoteHeadsObserver fires (a remote peer pushed new data),
                 // re-fetch the touched document and CRDT-merge it — never
                 // replace (KNOWN_TRAPS: local keystrokes must survive).
+                // The special documents (Q5-a) route to their bindings.
                 {
                     let sync_handle = sync_handle.clone();
                     let doc_handles = doc_handles.clone();
                     let doc_anchors = doc_anchors.clone();
+                    let namestore = namestore.clone();
+                    let directory = directory.clone();
                     spawn_detached(async move {
                         let mut heads_rx = heads_rx;
                         while let Some((sed_id, _heads)) = heads_rx.recv().await {
@@ -150,45 +347,82 @@ fn spawn_session_boot(
                             let sh = sync_handle.with(|s| s.clone());
                             let handles = doc_handles.with(|v| v.clone());
                             let anchors = doc_anchors.get();
-                            if let Some(sh) = sh {
-                                for id in ids {
-                                    // Refetch only the doc the notification
-                                    // names (per-doc refetch, ticket 004).
-                                    let handle = handles.iter().enumerate().find_map(|(i, h)| {
-                                        anchors.get(i).and_then(|a| {
-                                            match onomancy::parse_anchor(a) {
-                                                Ok(anchor)
-                                                    if anchor.verifying_key().to_bytes()
-                                                        == *id.as_bytes() =>
-                                                {
-                                                    Some(h.clone())
-                                                }
-                                                _ => None,
+                            let Some(sh) = sh else { continue };
+                            for id in ids {
+                                let id_hex = hex::encode(id.as_bytes());
+
+                                // Special documents first: their updates
+                                // merge into their bindings, never through
+                                // the doc list.
+                                let namestore_hex =
+                                    namestore.with(|b| b.doc().map(|d| d.doc_hex.clone()));
+                                if namestore_hex.as_deref() == Some(id_hex.as_str()) {
+                                    match sh.materialize_local(id).await {
+                                        Ok(Some(doc)) => {
+                                            namestore.with(|b| b.merge_remote(doc));
+                                        }
+                                        Ok(None) => tracing::debug!(
+                                            "live-sync: namestore push materialized nothing"
+                                        ),
+                                        Err(e) => tracing::warn!(
+                                            error = %e,
+                                            "live-sync: namestore refetch failed"
+                                        ),
+                                    }
+                                    continue;
+                                }
+                                let directory_hex =
+                                    directory.with(|b| b.doc().map(|d| d.doc_hex.clone()));
+                                if directory_hex.as_deref() == Some(id_hex.as_str()) {
+                                    match sh.materialize_local(id).await {
+                                        Ok(Some(doc)) => {
+                                            directory.with(|b| b.merge_remote(doc));
+                                        }
+                                        Ok(None) => tracing::debug!(
+                                            "live-sync: directory push materialized nothing"
+                                        ),
+                                        Err(e) => tracing::warn!(
+                                            error = %e,
+                                            "live-sync: directory refetch failed"
+                                        ),
+                                    }
+                                    continue;
+                                }
+
+                                // Refetch only the doc the notification
+                                // names (per-doc refetch, ticket 004).
+                                let handle = handles.iter().enumerate().find_map(|(i, h)| {
+                                    anchors
+                                        .get(i)
+                                        .and_then(|a| match onomancy::parse_anchor(a) {
+                                            Ok(anchor)
+                                                if anchor.verifying_key().to_bytes()
+                                                    == *id.as_bytes() =>
+                                            {
+                                                Some(h.clone())
                                             }
+                                            _ => None,
                                         })
-                                    });
-                                    let Some(handle) = handle else {
-                                        continue;
-                                    };
-                                    let sh = sh.clone();
-                                    spawn_detached(async move {
-                                        match sh.fetch_document(id).await {
-                                            Ok(Some(new_doc)) => {
-                                                // CRDT merge, never a clobber
-                                                // (local keystrokes survive).
-                                                if handle.merge_remote(new_doc) {
-                                                    tracing::info!(
-                                                        "live-sync: merged remote changes"
-                                                    );
-                                                }
-                                            }
-                                            Ok(None) => {}
-                                            Err(e) => {
-                                                tracing::warn!(?e, "live-sync fetch failed")
+                                });
+                                let Some(handle) = handle else {
+                                    continue;
+                                };
+                                let sh = sh.clone();
+                                spawn_detached(async move {
+                                    match sh.fetch_document(id).await {
+                                        Ok(Some(new_doc)) => {
+                                            // CRDT merge, never a clobber
+                                            // (local keystrokes survive).
+                                            if handle.merge_remote(new_doc) {
+                                                tracing::info!("live-sync: merged remote changes");
                                             }
                                         }
-                                    });
-                                }
+                                        Ok(None) => {}
+                                        Err(e) => {
+                                            tracing::warn!(?e, "live-sync fetch failed")
+                                        }
+                                    }
+                                });
                             }
                         }
                     });
@@ -196,27 +430,34 @@ fn spawn_session_boot(
 
                 // Startup sweep (ticket 008 Q4): re-materialize every known
                 // document from the durable blob store. The anchors list
-                // doubles as the doc registry. Immediate (local disk only):
-                // `materialize_local` stops at the scan marker instead of
-                // the live fetch's peer-round collect window.
-                let s = sync_handle.with(|sh| sh.clone());
-                if let Some(s) = s {
-                    for id in s.sedimentree_ids().await {
-                        let anchor_hex = hex::encode(id.as_bytes());
-                        let already_listed =
-                            doc_anchors.get_untracked().iter().any(
-                                |a| match onomancy::parse_anchor(a) {
-                                    Ok(anchor) => {
-                                        hex::encode(anchor.verifying_key().to_bytes()) == anchor_hex
-                                    }
-                                    Err(_) => false,
-                                },
-                            );
-                        if already_listed {
-                            continue;
+                // doubles as the doc registry; the special documents (Q5-a)
+                // route to their bindings instead. Immediate (local disk
+                // only): `materialize_local` stops at the scan marker
+                // instead of the live fetch's peer-round collect window.
+                let namestore_ptr = session.payload().namestore_doc.clone();
+                let directory_ptr = session.payload().directory_doc.clone();
+                let mut swept_namestore: Option<automerge::Automerge> = None;
+                let mut swept_directory: Option<automerge::Automerge> = None;
+                for id in s.sedimentree_ids().await {
+                    let anchor_hex = hex::encode(id.as_bytes());
+                    let already_listed = doc_anchors.get_untracked().iter().any(|a| {
+                        match onomancy::parse_anchor(a) {
+                            Ok(anchor) => {
+                                hex::encode(anchor.verifying_key().to_bytes()) == anchor_hex
+                            }
+                            Err(_) => false,
                         }
-                        match s.materialize_local(id).await {
-                            Ok(Some(doc)) => {
+                    });
+                    if already_listed {
+                        continue;
+                    }
+                    match s.materialize_local(id).await {
+                        Ok(Some(doc)) => {
+                            if namestore_ptr.as_deref() == Some(anchor_hex.as_str()) {
+                                swept_namestore = Some(doc);
+                            } else if directory_ptr.as_deref() == Some(anchor_hex.as_str()) {
+                                swept_directory = Some(doc);
+                            } else {
                                 doc_handles.with(|v| v.push(DocHandle::from_doc(doc)));
                                 match onomancy::hex_to_doc_anchor(&anchor_hex) {
                                     Ok(a) => {
@@ -229,17 +470,92 @@ fn spawn_session_boot(
                                     ),
                                 }
                             }
-                            Ok(None) => tracing::debug!(
-                                id = ?id,
-                                "startup sweep: doc has nothing renderable yet"
+                        }
+                        Ok(None) => tracing::debug!(
+                            id = ?id,
+                            "startup sweep: doc has nothing renderable yet"
+                        ),
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            id = ?id,
+                            "startup sweep: materialization failed"
+                        ),
+                    }
+                }
+
+                // Special documents (ticket 008 Q5-a): mint on first boot,
+                // adopt on restart; bind into the app state. The mutated
+                // session (payload pointers on mint) is written back
+                // regardless of mint failure, so a seal that failed after
+                // recording gets resealed by the periodic loop instead of
+                // re-minted.
+                let mut session = session;
+                let specials = ensure_special_documents(
+                    &mut session,
+                    &handle,
+                    &s,
+                    SpecialSwept {
+                        namestore: swept_namestore,
+                        directory: swept_directory,
+                    },
+                )
+                .await
+                .unwrap_or_else(|e| {
+                    error_msg.set(Some(format!("special documents: {e}")));
+                    SpecialDocuments {
+                        namestore: None,
+                        directory: None,
+                    }
+                });
+                vault_session.with(|v| *v = Some(session));
+                if let Some(doc) = specials.namestore {
+                    namestore.with(|b| b.set_doc(doc));
+                }
+                if let Some(doc) = specials.directory {
+                    directory.with(|b| b.set_doc(doc));
+                }
+
+                // Warm re-dial (Q5-a): dial every directory contact that
+                // stored a connection card. Best-effort — failures log; the
+                // contacts UI's manual dial surfaces errors to the user.
+                for record in directory.with(|b| b.contacts().get()) {
+                    let Some(card_str) = record.connection_card else {
+                        continue;
+                    };
+                    let Ok(card) = crate::sync::ConnectionCard::from_str(&card_str) else {
+                        tracing::warn!(
+                            identity = %record.identity_hex,
+                            "redial: stored connection card no longer parses"
+                        );
+                        continue;
+                    };
+                    let kh = handle.clone();
+                    let s = s.clone();
+                    spawn_detached(async move {
+                        // Receive may be a duplicate (the archive already
+                        // restored this contact): tolerate and continue —
+                        // the dial is what matters.
+                        if let Err(e) = kh.receive_contact_card(&card.contact_card).await {
+                            tracing::debug!(
+                                error = %e,
+                                "redial: receive failed (may be a duplicate)"
+                            );
+                        }
+                        let Some(addr) = card.endpoints.first().cloned() else {
+                            tracing::warn!("redial: stored card has no endpoints");
+                            return;
+                        };
+                        match s.dial(addr).await {
+                            Ok(peer) => tracing::info!(
+                                peer = %peer,
+                                "redial: directory contact connected"
                             ),
                             Err(e) => tracing::warn!(
                                 error = %e,
-                                id = ?id,
-                                "startup sweep: fetch failed"
+                                "redial: dialing a directory contact failed"
                             ),
                         }
-                    }
+                    });
                 }
 
                 // Vault snapshot loop (ticket 008 Q3): the periodic fallback
@@ -293,11 +609,15 @@ pub fn App() -> impl IntoElement {
     let error_msg = signal(None::<String>);
     let contact_card = signal(String::new());
     let card_input = signal(String::new());
-    let contacts = signal(Vec::<String>::new());
 
     // Namestore: created at the top level so its signal lives as long as
-    // the component. Not inside a spawn task or when block.
-    let namestore = stored(NameStoreBinding::new());
+    // the component. Not inside a spawn task or when block. The binding
+    // stays DISOWNED until boot mints or adopts the synced namestore doc
+    // (Q5-a); petname operations before then report "not ready".
+    let petname_entries = signal(Vec::<onomancy::NameEntry>::new());
+    let namestore = stored(NameStoreBinding::new(petname_entries));
+    let contact_records = signal(Vec::<directory::ContactRecord>::new());
+    let directory = stored(DirectoryBinding::new(contact_records));
     let doc_name_input = signal(String::new());
     let petname_input = signal(String::new());
     let anchor_input = signal(String::new());
@@ -306,13 +626,6 @@ pub fn App() -> impl IntoElement {
     let open_doc = signal(None::<usize>);
     let json_key_input = signal(String::new());
     let json_value_input = signal(String::new());
-
-    // P2P sync state.
-    let sync_handle = stored(None::<SyncHandle>);
-    let connection_card = signal(String::new());
-    let connect_input = signal(String::new());
-    let connected_peers = signal(Vec::<String>::new());
-    let fetch_input = signal(String::new());
 
     // Access control state.
     let member_input = signal(String::new());
@@ -332,6 +645,39 @@ pub fn App() -> impl IntoElement {
     let vault_error = signal(None::<String>);
     let password = signal(String::new());
     let password2 = signal(String::new());
+
+    // P2P sync state.
+    let sync_handle = stored(None::<SyncHandle>);
+    let connection_card = signal(String::new());
+    let connect_input = signal(String::new());
+    let connected_peers = signal(Vec::<String>::new());
+    let fetch_input = signal(String::new());
+
+    // Special-document republish (Q5-a): when the synced namestore or
+    // directory doc changes locally (a pin, an added contact), republish
+    // its delta so peers converge — and re-seal the vault, since sealing
+    // may rotate the doc's CGKA keys. No-op while the bindings are
+    // disowned (before boot binds them) or the session is not up yet.
+    spawn_special_republish_effect(
+        sync_handle.clone(),
+        vault_session.clone(),
+        keyhive.clone(),
+        "namestore",
+        {
+            let namestore = namestore.clone();
+            move || namestore.with(|b| b.doc().cloned())
+        },
+    );
+    spawn_special_republish_effect(
+        sync_handle.clone(),
+        vault_session.clone(),
+        keyhive.clone(),
+        "directory",
+        {
+            let directory = directory.clone();
+            move || directory.with(|b| b.doc().cloned())
+        },
+    );
 
     // Channel for incoming connection notifications (accept loop → UI).
     let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel::<String>(16);
@@ -409,6 +755,8 @@ pub fn App() -> impl IntoElement {
                                 sync_handle,
                                 doc_handles.clone(),
                                 doc_anchors.clone(),
+                                namestore.clone(),
+                                directory.clone(),
                                 peer_tx.clone(),
                             )
                         },
@@ -418,7 +766,7 @@ pub fn App() -> impl IntoElement {
                             identity,
                             contact_card,
                             card_input,
-                            contacts,
+                            directory,
                             petname_input,
                             anchor_input,
                             doc_anchors,

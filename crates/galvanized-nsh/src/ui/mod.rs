@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use crate::{
     DocData,
+    directory::{ContactRecord, DirectoryBinding},
     doc_binding::{DocHandle, DocView},
     keyhive::KeyhiveHandle,
     onomancy::{self, NameStoreBinding},
@@ -180,6 +181,8 @@ pub fn vault_screen_view(
     sync_handle: Stored<Option<SyncHandle>>,
     doc_handles: Stored<Vec<DocHandle>>,
     doc_anchors: Signal<Vec<String>>,
+    namestore: Stored<NameStoreBinding>,
+    directory: Stored<DirectoryBinding>,
     tx: tokio::sync::mpsc::Sender<String>,
 ) -> View {
     view()
@@ -214,6 +217,8 @@ pub fn vault_screen_view(
                     let doc_anchors = doc_anchors.clone();
                     let vault_error = vault_error.clone();
                     let creating = creating.clone();
+                    let namestore = namestore.clone();
+                    let directory = directory.clone();
                     let tx = tx.clone();
                     view()
                         .items_center()
@@ -280,6 +285,8 @@ pub fn vault_screen_view(
                                             let payload = galvanized_vault::VaultPayload {
                                                 signer_key: signer_bytes,
                                                 archive: snapshot,
+                                                namestore_doc: None,
+                                                directory_doc: None,
                                             };
                                             let Some(db) = vault_db.with(|v| v.clone()) else {
                                                 creating.set(false);
@@ -311,6 +318,7 @@ pub fn vault_screen_view(
                                                         keyhive.clone(),
                                                         doc_handles.clone(),
                                                         doc_anchors.clone(),
+                                                        namestore, directory,
                                                         stores,
                                                         tx,
                                                     );
@@ -345,6 +353,8 @@ pub fn vault_screen_view(
                 let doc_anchors = doc_anchors.clone();
                 let vault_error = vault_error.clone();
                 let creating = creating.clone();
+                let namestore = namestore.clone();
+                let directory = directory.clone();
                 let tx = tx.clone();
                 let vault_id = vault_id.clone();
                 view()
@@ -417,6 +427,8 @@ pub fn vault_screen_view(
                                                 keyhive.clone(),
                                                 doc_handles.clone(),
                                                 doc_anchors.clone(),
+                                                namestore,
+                                                directory,
                                                 stores.clone(),
                                                 sender,
                                             );
@@ -446,13 +458,14 @@ pub fn vault_screen_view(
         ))
 }
 
-/// The dashboard: identity, contact card, contacts, named documents.
+/// The dashboard: identity, contact card, contacts (the directory doc),
+/// named documents.
 #[allow(clippy::too_many_arguments)]
 pub fn dashboard_view(
     identity: Signal<String>,
     contact_card: Signal<String>,
     card_input: Signal<String>,
-    contacts: Signal<Vec<String>>,
+    directory: Stored<DirectoryBinding>,
     petname_input: Signal<String>,
     anchor_input: Signal<String>,
     doc_anchors: Signal<Vec<String>>,
@@ -492,10 +505,11 @@ pub fn dashboard_view(
             let vault_session = vault_session;
             contact_card_view(keyhive, contact_card, vault_session, error_msg)
         }))
-        // ── Add Contact ──
+        // ── Add Contact (into the synced directory doc, Q5-a) ──
         .child(section("Add Contact", {
             let keyhive = keyhive;
-            add_contact_view(keyhive, card_input, contacts, error_msg)
+            let directory = directory;
+            add_contact_view(keyhive, card_input, directory, error_msg)
         }))
         // ── Documents ──
         .child(section("Documents", {
@@ -505,15 +519,17 @@ pub fn dashboard_view(
             let open_doc = open_doc;
             let error_msg = error_msg;
             let vault_session = vault_session;
+            let namestore = namestore;
             documents_view(
                 keyhive,
                 doc_anchors,
                 doc_handles,
                 sync_handle,
-                error_msg,
                 open_doc,
                 fetch_input,
                 vault_session,
+                error_msg,
+                namestore,
             )
         }))
         .child(section("Petnames", {
@@ -525,6 +541,7 @@ pub fn dashboard_view(
         .child(section("Connections", {
             let sync_handle = sync_handle;
             let keyhive = keyhive;
+            let directory = directory;
             let connection_card = connection_card;
             let connect_input = connect_input;
             let connected_peers = connected_peers;
@@ -533,6 +550,7 @@ pub fn dashboard_view(
             connections_view(
                 keyhive,
                 sync_handle,
+                directory,
                 connection_card,
                 connect_input,
                 connected_peers,
@@ -704,7 +722,7 @@ fn contact_card_view(
 fn add_contact_view(
     keyhive: Stored<Option<KeyhiveHandle>>,
     card_input: Signal<String>,
-    contacts: Signal<Vec<String>>,
+    directory: Stored<DirectoryBinding>,
     error_msg: Signal<Option<String>>,
 ) -> View {
     view()
@@ -717,7 +735,7 @@ fn add_contact_view(
             {
                 let keyhive = keyhive;
                 let card_input = card_input;
-                let contacts = contacts;
+                let directory = directory;
                 let error_msg = error_msg;
                 move || {
                     let card_hex = card_input.get_untracked();
@@ -729,8 +747,21 @@ fn add_contact_view(
                         spawn_detached(async move {
                             match h.receive_contact_card(&card_hex).await {
                                 Ok(id) => {
-                                    contacts.update(|c| c.push(id));
-                                    card_input.set(String::new());
+                                    // The record rides the synced directory
+                                    // document (Q5-a); the republish effect
+                                    // syncs it. The card bytes are kept so
+                                    // the contact survives restarts.
+                                    let record = ContactRecord {
+                                        identity_hex: id,
+                                        contact_card_hex: Some(card_hex.clone()),
+                                        connection_card: None,
+                                        display_name: None,
+                                    };
+                                    if let Err(e) = directory.with(|d| d.add_contact(record)) {
+                                        error_msg.set(Some(e.to_string()));
+                                    } else {
+                                        card_input.set(String::new());
+                                    }
                                 }
                                 Err(e) => error_msg.set(Some(e.to_string())),
                             }
@@ -740,16 +771,29 @@ fn add_contact_view(
             },
         ))
         .child(when(
-            move || !contacts.get().is_empty(),
+            move || !directory.with(|d| d.contacts().get().is_empty()),
             move || {
+                let directory = directory;
                 view()
                     .gap_1()
                     .child(
-                        text("Known contacts:")
+                        text("Known contacts (from the synced directory):")
                             .text_size(px(14.0))
                             .text_color(move || theme().muted_foreground),
                     )
-                    .children(contacts.get().iter().map(|c| hex_text(c.clone(), 16)))
+                    .children({
+                        directory
+                            .with(|d| d.contacts().get())
+                            .into_iter()
+                            .map(|record| {
+                                let label = match &record.display_name {
+                                    Some(name) => format!("{name} — {}", record.identity_hex),
+                                    None => record.identity_hex.clone(),
+                                };
+                                hex_text(label, 16)
+                            })
+                            .collect::<Vec<_>>()
+                    })
             },
         ))
 }
@@ -759,10 +803,11 @@ fn documents_view(
     doc_anchors: Signal<Vec<String>>,
     doc_handles: Stored<Vec<DocHandle>>,
     sync_handle: Stored<Option<SyncHandle>>,
-    error_msg: Signal<Option<String>>,
     open_doc: Signal<Option<usize>>,
     fetch_input: Signal<String>,
     vault_session: Stored<Option<UnlockedVault>>,
+    error_msg: Signal<Option<String>>,
+    namestore: Stored<NameStoreBinding>,
 ) -> View {
     view()
         .gap_2()
@@ -864,6 +909,20 @@ fn documents_view(
                             .enumerate()
                             .map(|(i, a)| {
                                 let a = a.to_string();
+                                // Petnames from the synced namestore (Q5-a):
+                                // a named document shows its first petname
+                                // path next to the anchor.
+                                let named = namestore.with(|ns| {
+                                    ns.entries()
+                                        .get()
+                                        .into_iter()
+                                        .find(|entry| entry.target == a)
+                                        .map(|entry| entry.path)
+                                });
+                                let display = match named {
+                                    Some(path) => format!("{path} — {a}"),
+                                    None => a.clone(),
+                                };
                                 let open_doc = open_doc;
                                 view()
                                     .flex_row()
@@ -879,9 +938,11 @@ fn documents_view(
                                             .active(|s| s.bg(move || theme().accent))
                                             .on_press(move || open_doc.set(Some(i)))
                                             .child(
-                                                // Show the full anchor (no truncation)
-                                                // so text selection + Ctrl+C works.
-                                                text(a.clone())
+                                                // Show the label (petname when
+                                                // pinned, else the full anchor)
+                                                // so text selection + Ctrl+C
+                                                // works.
+                                                text(display)
                                                     .text_size(px(11.0))
                                                     .text_color(move || theme().accent),
                                             ),
@@ -1048,6 +1109,7 @@ fn petnames_view(
 fn connections_view(
     keyhive: Stored<Option<KeyhiveHandle>>,
     sync_handle: Stored<Option<SyncHandle>>,
+    directory: Stored<DirectoryBinding>,
     connection_card: Signal<String>,
     connect_input: Signal<String>,
     connected_peers: Signal<Vec<String>>,
@@ -1134,34 +1196,51 @@ fn connections_view(
                                 spawn_detached(async move {
                                     // 1. Receive the contact card (register identity).
                                     tracing::info!("connect: receiving contact card");
-                                    if let Err(e) =
-                                        kh.receive_contact_card(&card.contact_card).await
-                                    {
-                                        tracing::error!(?e, "connect: receive_contact_card failed");
-                                        error_msg.set(Some(e.to_string()));
-                                        return;
-                                    }
-                                    tracing::info!("connect: contact card received, dialing");
-                                    // 2. Dial the endpoint.
-                                    let addr = match card.endpoints.first() {
-                                        Some(addr) => addr.clone(),
-                                        None => {
-                                            error_msg.set(Some(
-                                                "connection card has no endpoints"
-                                                    .to_string(),
-                                            ));
-                                            return;
-                                        }
-                                    };
-                                    match sh.dial(addr).await {
-                                        Ok(peer_id) => {
-                                            tracing::info!(peer_id = %peer_id, "connect: dial succeeded");
-                                            connected_peers
-                                                .update(|p| p.push(peer_id.to_string()));
-                                            connect_input.set(String::new());
+                                    match kh.receive_contact_card(&card.contact_card).await {
+                                        Ok(identity_hex) => {
+                                            tracing::info!("connect: contact card received, dialing");
+                                            // 2. Dial the endpoint.
+                                            let addr = match card.endpoints.first() {
+                                                Some(addr) => addr.clone(),
+                                                None => {
+                                                    error_msg.set(Some(
+                                                        "connection card has no endpoints"
+                                                            .to_string(),
+                                                    ));
+                                                    return;
+                                                }
+                                            };
+                                            match sh.dial(addr).await {
+                                                Ok(peer_id) => {
+                                                    tracing::info!(peer_id = %peer_id, "connect: dial succeeded");
+                                                    connected_peers
+                                                        .update(|p| p.push(peer_id.to_string()));
+                                                    connect_input.set(String::new());
+                                                    // Record the full connection card on
+                                                    // the synced directory (Q5-a): it is
+                                                    // the warm re-dial affordance after a
+                                                    // restart. Upsert keeps any existing
+                                                    // fields (e.g. a contact card).
+                                                    let record = ContactRecord {
+                                                        identity_hex,
+                                                        contact_card_hex: None,
+                                                        connection_card: Some(raw.clone()),
+                                                        display_name: None,
+                                                    };
+                                                    if let Err(e) =
+                                                        directory.with(|d| d.add_contact(record))
+                                                    {
+                                                        error_msg.set(Some(e.to_string()));
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    tracing::error!(?e, "connect: dial failed");
+                                                    error_msg.set(Some(e.to_string()));
+                                                }
+                                            }
                                         }
                                         Err(e) => {
-                                            tracing::error!(?e, "connect: dial failed");
+                                            tracing::error!(?e, "connect: receive_contact_card failed");
                                             error_msg.set(Some(e.to_string()));
                                         }
                                     }
