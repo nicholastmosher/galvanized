@@ -27,6 +27,7 @@ use directory::DirectoryBinding;
 use doc_binding::{AnchoredDoc, DocHandle};
 use galvanized_store::{StoreBundle, data_dir as store_data_dir};
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
+use iroh::SecretKey;
 use keyhive::KeyhiveHandle;
 use nsh_base::{alert_dialog, theme};
 use nsh_core::prelude::*;
@@ -273,6 +274,34 @@ fn spawn_special_republish_effect(
     });
 }
 
+/// Resolve the endpoint secret this launch binds (ticket 003 item C): a
+/// queued rotation promotes here (clearing `endpoint_next`), a first boot
+/// mints one and records it, otherwise the stored secret binds unchanged.
+/// The bool reports whether the session payload changed, so the caller
+/// re-seals the row (`store_snapshot`) and makes the change durable.
+/// The endpoint id is the public half of this secret — the "phone number"
+/// peers dial — and rotating it never touches the Keyhive identity.
+pub(crate) fn resolve_endpoint_secret(session: &mut UnlockedVault) -> ([u8; 32], bool) {
+    let mut changed = false;
+    let secret = match session.endpoint_next() {
+        Some(queued) => {
+            session.record_endpoint_secret(queued);
+            changed = true;
+            queued
+        }
+        None => match session.endpoint_secret() {
+            Some(current) => current,
+            None => {
+                let fresh = SecretKey::generate().to_bytes();
+                session.record_endpoint_secret(fresh);
+                changed = true;
+                fresh
+            }
+        },
+    };
+    (secret, changed)
+}
+
 /// Bring the session online (ticket 008): `SyncHandle::create` over the
 /// durable `StoreBundle`, the live-sync receiver loop, and the startup
 /// sweep re-materializing every known document from the durable blob store —
@@ -298,6 +327,8 @@ fn spawn_session_boot(
     peer_tx: tokio::sync::mpsc::Sender<String>,
     disconn_tx: tokio::sync::mpsc::Sender<String>,
     invite_tx: tokio::sync::mpsc::Sender<crate::sync::InviteRequest>,
+    peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
+    redial_unreachable: Signal<Vec<String>>,
     stores: StoreBundle,
 ) {
     let Some(session) = vault_session.get() else {
@@ -312,11 +343,19 @@ fn spawn_session_boot(
     };
     spawn_detached(async move {
         let signer_key = session.payload().signer_key;
+        let mut session = session;
+        // Endpoint identity (ticket 003 item C): bind the persisted secret;
+        // first boot mints and records one, a queued rotation promotes — so
+        // the endpoint id is the same "phone number" every session until the
+        // user rotates it.
+        let (endpoint_secret, endpoint_changed) = resolve_endpoint_secret(&mut session);
         match SyncHandle::create(
             peer_tx,
             disconn_tx,
             invite_tx,
+            peer_ticket_tx,
             signer_key,
+            endpoint_secret,
             handle.hive(),
             stores,
         )
@@ -326,6 +365,18 @@ fn spawn_session_boot(
                 sync_handle.with(|sh| *sh = Some(s.clone()));
                 identity.set(handle.identity_hex());
                 creating.set(false);
+
+                // Make a minted or promoted endpoint secret durable right
+                // away — a quick exit before the periodic snapshot loop must
+                // not re-mint the number (that is a silent rotation).
+                if endpoint_changed {
+                    let archive = handle.archive_snapshot().await.unwrap_or_default();
+                    if let Err(e) = session.store_snapshot(&archive).await {
+                        error_msg.set(Some(format!(
+                            "vault: persisting the endpoint secret failed: {e}"
+                        )));
+                    }
+                }
 
                 // Live-sync receiver (ticket 004): when the
                 // RemoteHeadsObserver fires (a remote peer pushed new data),
@@ -501,7 +552,6 @@ fn spawn_session_boot(
                 // regardless of mint failure, so a seal that failed after
                 // recording gets resealed by the periodic loop instead of
                 // re-minted.
-                let mut session = session;
                 let specials = ensure_special_documents(
                     &mut session,
                     &handle,
@@ -541,24 +591,56 @@ fn spawn_session_boot(
                         );
                         continue;
                     };
-                    let kh = handle.clone();
                     let vault_session = vault_session.clone();
                     let keyhive = keyhive.clone();
+                    let redial_unreachable = redial_unreachable.clone();
+                    let directory = directory.clone();
                     let s = s.clone();
+                    let record_hex = record.identity_hex.clone();
                     spawn_detached(async move {
                         // connect_from_card exchanges the contact cards so
-                        // grants work toward the restored contact; the
-                        // exchange may rotate our prekey, so re-seal the
-                        // archive after a successful redial.
+                        // grants work toward the restored contact, and both
+                        // sides trade current endpoint lines — our line
+                        // re-teaches a post-rotation number to the peer, and
+                        // theirs re-aims our stored ticket onto their
+                        // newest address. The exchange may rotate our
+                        // prekey, so re-seal the archive after a successful
+                        // redial.
                         match s.connect_from_card(&card).await {
-                            Ok(peer) => {
-                                tracing::info!(peer = %peer, "redial: directory contact connected");
+                            Ok((peer, peer_line)) => {
+                                tracing::info!(
+                                    peer = %peer,
+                                    "redial: directory contact connected"
+                                );
+                                if let Some(line) = peer_line {
+                                    let refresh = crate::directory::ContactRecord {
+                                        identity_hex: record_hex.clone(),
+                                        ticket: Some(line.to_string()),
+                                        display_name: None,
+                                    };
+                                    if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "redial: re-aiming the stored ticket failed"
+                                        );
+                                    }
+                                }
+                                redial_unreachable.update(|list| {
+                                    list.retain(|id| id != &record_hex);
+                                });
                                 crate::spawn_vault_snapshot(vault_session, keyhive);
                             }
-                            Err(e) => tracing::warn!(
-                                error = %e,
-                                "redial: dialing a directory contact failed"
-                            ),
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    "redial: dialing a directory contact failed"
+                                );
+                                redial_unreachable.update(|list| {
+                                    if !list.contains(&record_hex) {
+                                        list.push(record_hex);
+                                    }
+                                });
+                            }
                         }
                     });
                 }
@@ -658,6 +740,11 @@ pub fn App() -> impl IntoElement {
     let connected_peers = signal(Vec::<String>::new());
     let fetch_input = signal(String::new());
 
+    // Endpoint identity (ticket 003 item C): contacts this launch could not
+    // reach at their stored number, and the status of a queued rotation.
+    let redial_unreachable = signal(Vec::<String>::new());
+    let rotate_status = signal(None::<String>);
+
     // Channel(s) for connection notifications (accept loop → UI).
     // the introduction gate (accept loop → UI decision per connection).
     // Special-document republish (Q5-a): when the synced namestore or
@@ -690,6 +777,9 @@ pub fn App() -> impl IntoElement {
     let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel::<String>(16);
     let (disconn_tx, mut disconn_rx) = tokio::sync::mpsc::channel::<String>(16);
     let (invite_tx, mut invite_rx) = tokio::sync::mpsc::channel::<crate::sync::InviteRequest>(16);
+    // Endpoint lines delivered by the contacts exchange (accept loop → UI).
+    let (peer_ticket_tx, mut peer_ticket_rx) =
+        tokio::sync::mpsc::channel::<crate::sync::ConnectionCard>(16);
     {
         let connected_peers = connected_peers;
         spawn_detached(async move {
@@ -708,13 +798,49 @@ pub fn App() -> impl IntoElement {
             }
         });
     }
+    // The endpoint-line drain (ticket 003 item C): a peer's current line
+    // arrives on every successful exchange. Known contacts get their stored
+    // ticket re-aimed onto it right away; a first sighting's line is stashed
+    // until the invite gate consents (then the new record carries a
+    // redialable ticket instead of `None`).
+    let exchanged_tickets = stored(std::collections::HashMap::<String, String>::new());
+    {
+        let directory = directory.clone();
+        let exchanged_tickets = exchanged_tickets.clone();
+        spawn_detached(async move {
+            while let Some(line) = peer_ticket_rx.recv().await {
+                let known = directory.with(|d| {
+                    d.contacts()
+                        .get()
+                        .iter()
+                        .any(|r| r.identity_hex == line.keyhive_id)
+                });
+                if known {
+                    let exchange_refresh = directory::ContactRecord {
+                        identity_hex: line.keyhive_id.clone(),
+                        ticket: Some(line.to_string()),
+                        display_name: None,
+                    };
+                    if let Err(e) = directory.with(|d| d.add_contact(exchange_refresh)) {
+                        tracing::warn!(
+                            error = %e,
+                            "exchange: re-aiming the contact's ticket failed"
+                        );
+                    }
+                } else {
+                    exchanged_tickets.with(|m| m.insert(line.keyhive_id.clone(), line.to_string()));
+                }
+            }
+        });
+    }
     // The introduction gate: known Contacts are admitted without a
     // prompt; a first dial shows the incoming invite and only on
     // acceptance registers the Contact (the session is already up — the
     // connection is closed on decline). The card exchange itself runs on
     // the contacts protocol, so grants work right after consent.
     {
-        let directory = directory;
+        let directory = directory.clone();
+        let exchanged_tickets = exchanged_tickets.clone();
         spawn_detached(async move {
             while let Some(request) = invite_rx.recv().await {
                 let known = directory.with(|d| {
@@ -730,6 +856,7 @@ pub fn App() -> impl IntoElement {
                     continue;
                 }
                 let directory = directory.clone();
+                let exchanged_tickets = exchanged_tickets.clone();
                 spawn_detached(async move {
                     let prompt = alert_dialog()
                         .title("Incoming Contact invite")
@@ -750,9 +877,14 @@ pub fn App() -> impl IntoElement {
                     if !accepted {
                         return;
                     }
+                    // The exchange delivered the peer's current endpoint
+                    // line, so the accepted record can warm-redial them
+                    // (ticket 003 item C) instead of sitting identity-only.
+                    let peer_id = request.peer_id.clone();
+                    let ticket = exchanged_tickets.with(|m| m.get(&peer_id).cloned());
                     let record = directory::ContactRecord {
-                        identity_hex: request.peer_id,
-                        ticket: None,
+                        identity_hex: peer_id,
+                        ticket,
                         display_name: None,
                     };
                     if let Err(e) = directory.with(|d| d.add_contact(record)) {
@@ -833,6 +965,8 @@ pub fn App() -> impl IntoElement {
                                 peer_tx.clone(),
                                 disconn_tx.clone(),
                                 invite_tx.clone(),
+                                peer_ticket_tx.clone(),
+                                redial_unreachable.clone(),
                             )
                         },
                     )
@@ -859,6 +993,8 @@ pub fn App() -> impl IntoElement {
                             error_msg,
                             keyhive,
                             vault_session,
+                            redial_unreachable,
+                            rotate_status,
                         )
                     }),
                 ),

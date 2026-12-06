@@ -7,7 +7,10 @@
 //!   CGKA ops, subduction handshakes are signed with it);
 //! - the **keyhive archive snapshot** (`Archive::encode_zeroizing` bytes —
 //!   prekey secrets, content keys, certificates, pending events), so a
-//!   restart restores full capability via `Keyhive::try_from_archive`.
+//!   restart restores full capability via `Keyhive::try_from_archive`;
+//! - the **Iroh endpoint secret**, whose public half is the endpoint id —
+//!   the peer's reachable address, a stable "phone number" across sessions
+//!   until the user rotates it (ticket 003 item C).
 //!
 //! The SUK event store (FsKeyhiveStorage) intentionally holds only
 //! safe-at-rest events; the archive snapshot — the only plaintext-secret
@@ -23,11 +26,12 @@ use zeroize::Zeroizing;
 /// The decrypted payload of a vault row.
 ///
 /// The identity's core durable state: the Ed25519 signing key, the keyhive
-/// archive snapshot, and (after first boot) the anchors of the two special
-/// app documents — the namestore and the directory (ticket 008 Q5-a). The
-/// anchors are immutable once minted, so they ride the row without a sync
-/// burden; the pointers make boot identification exact and prevent
-/// re-minting when a materialization merely fails.
+/// archive snapshot, (after first boot) the anchors of the two special app
+/// documents — the namestore and the directory (ticket 008 Q5-a) — and the
+/// Iroh endpoint secret whose public half is the endpoint id (ticket 003
+/// item C). The anchors are immutable once minted, so they ride the row
+/// without a sync burden; the pointers make boot identification exact and
+/// prevent re-minting when a materialization merely fails.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultPayload {
     /// The Ed25519 signing key bytes (identity root).
@@ -36,12 +40,25 @@ pub struct VaultPayload {
     pub archive: Vec<u8>,
     /// The namestore document's id (hex; == sedimentree id) the identity
     /// owns, when it has been minted.
+    /// An optional display name.
     #[serde(default)]
     pub namestore_doc: Option<String>,
     /// The directory document's id (hex; == sedimentree id) the identity
     /// owns, when it has been minted.
     #[serde(default)]
     pub directory_doc: Option<String>,
+    /// The Iroh `SecretKey` bytes the endpoint binds at launch (ticket 003
+    /// item C). The secret is the identity of the *address* only — the
+    /// keyhive signing key above stays the root of authority — so rotating
+    /// it invalidates no grants or documents. `None` on legacy rows; boot
+    /// mints and records one on first launch after the upgrade.
+    #[serde(default)]
+    pub endpoint_secret: Option<[u8; 32]>,
+    /// A user-requested rotation's new key: applies at the next launch
+    /// (endpoints bind their key at `bind()`), then boot promotes it over
+    /// `endpoint_secret` and clears it.
+    #[serde(default)]
+    pub endpoint_next: Option<[u8; 32]>,
 }
 
 /// A sqlite-backed identity vault at `path`.
@@ -282,6 +299,18 @@ impl UnlockedVault {
         self.payload.namestore_doc.clone()
     }
 
+    /// The endpoint secret bound at this launch (ticket 003 item C).
+    #[must_use]
+    pub fn endpoint_secret(&self) -> Option<[u8; 32]> {
+        self.payload.endpoint_secret
+    }
+
+    /// The queued rotation's key, applying at the next launch.
+    #[must_use]
+    pub fn endpoint_next(&self) -> Option<[u8; 32]> {
+        self.payload.endpoint_next
+    }
+
     /// The directory document's id (hex), when minted.
     #[must_use]
     pub fn directory_doc(&self) -> Option<String> {
@@ -294,6 +323,23 @@ impl UnlockedVault {
     pub fn record_special_documents(&mut self, namestore_hex: String, directory_hex: String) {
         self.payload.namestore_doc = Some(namestore_hex);
         self.payload.directory_doc = Some(directory_hex);
+    }
+
+    /// Record this launch's endpoint secret (and clear any queued rotation)
+    /// in the session payload, in memory. Boot calls this on first launch
+    /// (mint) or when promoting a queued rotation; `store_snapshot` with a
+    /// fresh archive makes it durable.
+    pub fn record_endpoint_secret(&mut self, secret: [u8; 32]) {
+        self.payload.endpoint_secret = Some(secret);
+        self.payload.endpoint_next = None;
+    }
+
+    /// Queue a user-requested endpoint rotation (the UI's "new address"
+    /// button): the queued key applies at the next launch, when boot
+    /// promotes it over the current secret. The caller reseals the row
+    /// (`store_snapshot`) to make the queue durable.
+    pub fn request_endpoint_rotation(&mut self, next: [u8; 32]) {
+        self.payload.endpoint_next = Some(next);
     }
 
     /// The Ed25519 signing key from the payload.
@@ -347,6 +393,8 @@ mod tests {
             archive: b"archive-bytes".to_vec(),
             namestore_doc: None,
             directory_doc: None,
+            endpoint_secret: None,
+            endpoint_next: None,
         }
     }
 
@@ -450,5 +498,43 @@ mod tests {
             Some("bb".repeat(32).as_str())
         );
         assert_eq!(session2.payload().archive, b"resnapped-archive");
+    }
+
+    #[tokio::test]
+    async fn endpoint_secret_and_rotation_survive_reopen() {
+        // The endpoint secret (ticket 003 item C) is part of the sealed
+        // payload: boot records it, a UI rotation queues into `endpoint_next`,
+        // and a fresh unlock sees both. Rows created before the fields
+        // existed deserialize with `None` (serde default).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vaults.sqlite");
+        let vault = Vault::open(&path).await.unwrap();
+        vault
+            .create("identity-1", PASSWORD, &payload())
+            .await
+            .unwrap();
+
+        let mut session = vault.unlock("identity-1", PASSWORD).await.unwrap();
+        assert!(session.endpoint_secret().is_none());
+        assert!(session.endpoint_next().is_none());
+        // First boot: mint and record; a rotation queued on top; reseal.
+        session.record_endpoint_secret([1u8; 32]);
+        session.request_endpoint_rotation([2u8; 32]);
+        session
+            .store_snapshot(b"endpoint-resnapped-archive")
+            .await
+            .unwrap();
+
+        let vault2 = Vault::open(&path).await.unwrap();
+        let session2 = vault2.unlock("identity-1", PASSWORD).await.unwrap();
+        assert_eq!(session2.endpoint_secret(), Some([1u8; 32]));
+        assert_eq!(session2.endpoint_next(), Some([2u8; 32]));
+        assert_eq!(session2.payload().archive, b"endpoint-resnapped-archive");
+
+        // Boot promotion: recording the queued key clears the queue.
+        let mut session2 = session2;
+        session2.record_endpoint_secret([2u8; 32]);
+        assert_eq!(session2.endpoint_secret(), Some([2u8; 32]));
+        assert_eq!(session2.endpoint_next(), None);
     }
 }

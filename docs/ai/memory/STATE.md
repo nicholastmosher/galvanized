@@ -158,10 +158,18 @@ now holds the implementation investigation:
   fetch triggers, bookmarks/display-name/record deletion (by scope).
   **NEW arc: `tickets/003-nsh-ui-flows` (active).** Nick ruled item A
   (combined ticket + consent + contacts/0 protocol) on 2026-12-03 and it
-  LANDED incl. the ported two-peer dial test; the endpoint ID rotates
-  every launch until item C persists the endpoint secret; answering-side
-  records hold no ticket (never received). Items B (address-book pages;
-  needs D1/D3 confirms) + C (endpoint identity; D4/D5) remain; 001/002
+  LANDED incl. the ported two-peer dial test; **item C (endpoint
+  identity) LANDED 2026-12-05** — the Iroh endpoint secret persists in
+  the vault payload (`endpoint_secret` + queued `endpoint_next`; boot
+  mints/promotes/binds), rotation is an explicit "Get a New Address"
+  button that queues and applies at next launch (Nick: an Endpoint ID
+  is like a phone number — rotating means freshly making connections
+  again), the contacts/0 exchange is now SYMMETRIC (endpoint lines
+  travel both ways, so the answering side of any introduction holds a
+  redialable ticket) and boot redials teach a post-rotation number to
+  every contact; unreachable contacts surface on the dashboard.
+  Answering-side records hold identity + a exchanged ticket now.
+  Items B (address-book pages; needs D1/D3 confirms) remain; 001/002
   tickets copied verbatim from the `yto` workspace.
   Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE
   refresh, Willow-era open-questions consolidation.

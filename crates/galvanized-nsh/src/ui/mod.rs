@@ -11,6 +11,7 @@ use crate::{
 };
 use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
+use iroh::SecretKey;
 use nsh_base::{alert_dialog, theme};
 use nsh_core::{element::input, prelude::*};
 
@@ -186,6 +187,8 @@ pub fn vault_screen_view(
     peer_tx: tokio::sync::mpsc::Sender<String>,
     disconn_tx: tokio::sync::mpsc::Sender<String>,
     invite_tx: tokio::sync::mpsc::Sender<crate::sync::InviteRequest>,
+    peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
+    redial_unreachable: Signal<Vec<String>>,
 ) -> View {
     view()
         .flex_1()
@@ -222,6 +225,7 @@ pub fn vault_screen_view(
                 let peer_tx = peer_tx.clone();
                 let disconn_tx = disconn_tx.clone();
                 let invite_tx = invite_tx.clone();
+                let peer_ticket_tx = peer_ticket_tx.clone();
                 move || {
                     let stores = stores.clone();
                     let vault_db = vault_db.clone();
@@ -238,6 +242,7 @@ pub fn vault_screen_view(
                     let peer_tx = peer_tx.clone();
                     let disconn_tx = disconn_tx.clone();
                     let invite_tx = invite_tx.clone();
+                    let peer_ticket_tx = peer_ticket_tx.clone();
                     view()
                         .items_center()
                         .gap_2()
@@ -295,6 +300,7 @@ pub fn vault_screen_view(
                                 let peer_tx = peer_tx.clone();
                                 let disconn_tx = disconn_tx.clone();
                                 let invite_tx = invite_tx.clone();
+                                let peer_ticket_tx = peer_ticket_tx.clone();
                                 spawn_detached(async move {
                                     match KeyhiveHandle::create().await {
                                         Ok((handle, signer_bytes)) => {
@@ -307,6 +313,8 @@ pub fn vault_screen_view(
                                                 archive: snapshot,
                                                 namestore_doc: None,
                                                 directory_doc: None,
+                                                endpoint_secret: None,
+                                                endpoint_next: None,
                                             };
                                             let Some(db) = vault_db.with(|v| v.clone()) else {
                                                 creating.set(false);
@@ -340,6 +348,8 @@ pub fn vault_screen_view(
                                                         doc_anchors.clone(),
                                                         namestore, directory,
                                                         peer_tx.clone(), disconn_tx.clone(), invite_tx.clone(),
+                                                        peer_ticket_tx.clone(),
+                                                        redial_unreachable.clone(),
                                                         stores,
                                                     );
                                                 }
@@ -378,6 +388,7 @@ pub fn vault_screen_view(
                 let peer_tx = peer_tx.clone();
                 let disconn_tx = disconn_tx.clone();
                 let invite_tx = invite_tx.clone();
+                let peer_ticket_tx = peer_ticket_tx.clone();
                 let vault_id = vault_id.clone();
                 view()
                     .items_center()
@@ -426,6 +437,7 @@ pub fn vault_screen_view(
                             let peer_tx = peer_tx.clone();
                             let disconn_tx = disconn_tx.clone();
                             let invite_tx = invite_tx.clone();
+                            let peer_ticket_tx = peer_ticket_tx.clone();
                             spawn_detached(async move {
                                 let Some(vault_id) = vault_id.with(|v| v.clone()) else {
                                     vault_error.set(Some("no vault yet".to_string()));
@@ -456,6 +468,8 @@ pub fn vault_screen_view(
                                                 peer_tx.clone(),
                                                 disconn_tx.clone(),
                                                 invite_tx.clone(),
+                                                peer_ticket_tx.clone(),
+                                                redial_unreachable.clone(),
                                                 stores.clone(),
                                             );
                                         }
@@ -509,6 +523,8 @@ pub fn dashboard_view(
     error_msg: Signal<Option<String>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
     vault_session: Stored<Option<UnlockedVault>>,
+    redial_unreachable: Signal<Vec<String>>,
+    rotate_status: Signal<Option<String>>,
 ) -> View {
     view()
         .gap_4()
@@ -573,6 +589,8 @@ pub fn dashboard_view(
                 vault_session,
                 keyhive,
                 error_msg,
+                redial_unreachable,
+                rotate_status,
             )
         }))
         // ── Error display ──
@@ -1045,6 +1063,8 @@ fn connections_view(
     vault_session: Stored<Option<UnlockedVault>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
     error_msg: Signal<Option<String>>,
+    redial_unreachable: Signal<Vec<String>>,
+    rotate_status: Signal<Option<String>>,
 ) -> View {
     view()
         .gap_2()
@@ -1082,6 +1102,104 @@ fn connections_view(
                             .text_color(move || theme().muted_foreground),
                     )
                     .child(hex_text(connection_card.get(), 32).text_size(px(13.0)))
+            },
+        ))
+        // Your connection address (ticket 003 item C): the endpoint id is
+        // like a phone number — stable across restarts until the user gets
+        // a new one. Rotation queues into the vault and applies next boot;
+        // contacts learn it from the first dial (contacts exchange), or
+        // from a fresh ticket sent out-of-band.
+        .child(when(
+            move || sync_handle.with(|s| s.is_some()),
+            move || {
+                let rotate_status = rotate_status;
+                let vault_session = vault_session;
+                let keyhive = keyhive;
+                let error_msg = error_msg;
+                view()
+                    .gap_1()
+                    .child(
+                        text("Your connection address:")
+                            .text_size(px(14.0))
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .child(
+                        text(move || {
+                            sync_handle
+                                .with(|s| s.as_ref().map(|h| h.endpoint_id()))
+                                .unwrap_or_default()
+                        })
+                        .text_size(px(13.0)),
+                    )
+                    .child(action_button(
+                        "Get a New Address",
+                        move || theme().secondary,
+                        move || theme().secondary_foreground,
+                        {
+                            let vault_session = vault_session;
+                            let keyhive = keyhive;
+                            let rotate_status = rotate_status;
+                            let error_msg = error_msg;
+                            move || {
+                                let Some(mut session) =
+                                    vault_session.with(|v| v.clone())
+                                else {
+                                    error_msg.set(Some(
+                                        "the vault session is not open".to_string(),
+                                    ));
+                                    return;
+                                };
+                                let next = SecretKey::generate().to_bytes();
+                                session.request_endpoint_rotation(next);
+                                vault_session.with(|v| *v = Some(session.clone()));
+                                rotate_status.set(Some(format!(
+                                    "New address queued: it applies the next time you open Galvanized. Contacts learn it from your first dial after that, or send them a fresh ticket."
+                                )));
+                                // Reseal from THIS session (with the queue
+                                // already in the payload) so a quick exit
+                                // before the periodic snapshot loop cannot
+                                // drop the queued rotation.
+                                let Some(handle) = keyhive.with(|k| k.clone()) else {
+                                    error_msg.set(Some(
+                                        "the keyhive handle is missing".to_string(),
+                                    ));
+                                    return;
+                                };
+                                let error_msg = error_msg;
+                                spawn_detached(async move {
+                                    let archive = handle
+                                        .archive_snapshot()
+                                        .await
+                                        .unwrap_or_default();
+                                    if let Err(e) =
+                                        session.store_snapshot(&archive).await
+                                    {
+                                        tracing::error!(
+                                            error = %e,
+                                            "queueing the endpoint rotation failed"
+                                        );
+                                        error_msg.set(Some(format!(
+                                            "queueing the new address failed: {e}"
+                                        )));
+                                    } else {
+                                        tracing::info!(
+                                            "endpoint rotation queued and sealed"
+                                        );
+                                    }
+                                });
+                            }
+                        },
+                    ))
+                    .child(when(
+                        move || rotate_status.get().is_some(),
+                        move || {
+                            view().child(
+                                text(move || rotate_status.get().unwrap_or_default())
+                                    .text_size(px(13.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                        },
+                    ))
             },
         ))
         // Exchange a ticket with a peer. A known contact connects
@@ -1136,6 +1254,7 @@ fn connections_view(
                         connect_and_record(
                             sh.expect("checked above"),
                             card,
+                            directory.clone(),
                             connected_peers.clone(),
                             connect_input,
                             vault_session.clone(),
@@ -1179,6 +1298,7 @@ fn connections_view(
                                 .with(|s| s.clone())
                                 .expect("sync handle missing after the prompt"),
                             card,
+                            directory.clone(),
                             connected_peers,
                             connect_input,
                             vault_session.clone(),
@@ -1208,14 +1328,40 @@ fn connections_view(
                     )
             },
         ))
+        // Peers whose stored number could not be dialed this boot (ticket
+        // 003 item C): they may have rotated — exchange tickets with them
+        // again, or wait for their first dial to teach the new number.
+        .child(when(
+            move || !redial_unreachable.get().is_empty(),
+            move || {
+                view()
+                    .gap_1()
+                    .child(
+                        text("Not reachable (they may have a new address — exchange tickets again):")
+                            .text_size(px(14.0))
+                            .text_color(move || theme().muted_foreground),
+                    )
+                    .children(
+                        redial_unreachable
+                            .get()
+                            .iter()
+                            .map(|id| {
+                                text(format!("* {}…", &id[..12.min(id.len())]))
+                                    .text_size(px(13.0))
+                            }),
+                    )
+            },
+        ))
 }
 
 /// Dial a peer from their verified ticket and bookkeep: push the peer id,
-/// clear the input, and re-seal the vault (the contacts exchange may have
-/// rotated our prekey).
+/// clear the input, re-aim the stored ticket onto their current address
+/// (the exchange reply, ticket 003 item C), and re-seal the vault (the
+/// contacts exchange may have rotated our prekey).
 fn connect_and_record(
     sh: SyncHandle,
     card: ConnectionCard,
+    directory: Stored<DirectoryBinding>,
     connected_peers: Signal<Vec<String>>,
     connect_input: Signal<String>,
     vault_session: Stored<Option<UnlockedVault>>,
@@ -1224,9 +1370,19 @@ fn connect_and_record(
 ) -> Spawned<()> {
     spawn_detached(async move {
         match sh.connect_from_card(&card).await {
-            Ok(peer_id) => {
+            Ok((peer_id, peer_line)) => {
                 connected_peers.update(|p| p.push(peer_id.to_string()));
                 connect_input.set(String::new());
+                if let Some(line) = peer_line {
+                    let refresh = ContactRecord {
+                        identity_hex: line.keyhive_id.clone(),
+                        ticket: Some(line.to_string()),
+                        display_name: None,
+                    };
+                    if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
+                        error_msg.set(Some(e.to_string()));
+                    }
+                }
                 crate::spawn_vault_snapshot(vault_session, keyhive);
             }
             Err(e) => {

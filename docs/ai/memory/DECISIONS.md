@@ -339,3 +339,20 @@ Nick's rulings (chat, 2026-11-28), verbatim:
    through the sync path** (multi-device-ready), NOT local-only cutouts;
    the ticket carries the app-on-Onomancy design details (schema, restart
    loading, doc listing).
+
+## 2026-12-05 — RATIFIED (ticket 003 item C: endpoint identity)
+Nick's rulings (chat, 2026-12-05), verbatim:
+
+1. "Let's do the work to persiste Iroh Endpoint IDs."
+2. "We should think about an Endpoint ID like a phone number: it's an
+   address by which somebody can be reached. At any time, somebody can get
+   a new EndpointID, just like getting a new phone number. After that,
+   they'll need to freshly make their connections again"
+3. On the scoped decisions: "1) No need to automatically rotate the
+   EndpointID, but make it a button in UI for the user to opt into rotating
+   it when they'd like" (rotation is explicit-only — no auto-rotation;
+   queued, applies at next launch), "2) Ok" (the contacts exchange becomes
+   symmetric: the dialer's endpoint line now travels to the answering side,
+   superseding the 2026-12-03 note that the answering side never receives a
+   ticket), "3) Temporary UI on home is fine" (the rotate control lives on
+   the current dashboard until D3's tabs land).

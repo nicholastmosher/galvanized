@@ -120,8 +120,9 @@ namestore), and metadata fields (phone/email/notes). The endpoint field
 supports multiple stored addresses (relay + direct lines; a rotated
 endpoint = a new value).
 
-**C. Endpoint identity — persist, rotate, notify (NEW; `yto` had none
-of this).**
+**C. Endpoint identity — persist, rotate, notify: LANDED (2026-12-05,
+D4/D5 ruled, see the decisions table; Nick's "phone number" model in
+DECISIONS 2026-12-05).**
 - **Default stable**: persist the Iroh `SecretKey` (32 bytes; the
   `EndpointId` is its public key) in the vault payload (encrypted at
   rest, rides the existing snapshot/reseal path, exactly like the
@@ -140,6 +141,26 @@ of this).**
   is ticket 001 decision 1's **iroh-gossip discovery** (ruled:
   opt-in, off by default, encrypted) — a separate later ticket if
   wanted (D5).
+
+**Landed shape (2026-12-05):** the secret rides the vault payload as
+`endpoint_secret` + a queued `endpoint_next` (serde-defaulted — legacy
+rows deserialize); boot resolves it (mint-and-record on first boot,
+promote-and-clear a queue, or bind the stored secret) and reseals
+immediately so a quick exit can't re-mint the number. The dashboard's
+Connections section shows the endpoint id and a **"Get a New Address"
+button** that queues a rotation and reseals at once (D5's
+explicit-only ruling). The contacts/0 exchange is now **symmetric**:
+each side sends its keyhive card AND its current `ConnectionCard` line;
+known contacts get their stored ticket re-aimed automatically, a first
+sighting's line is stashed until the invite consent, and the answering
+side of ANY introduction now holds a redialable ticket (supersedes the
+"answering side never receives a ticket" note above). Redial failures
+surface on the dashboard as "not reachable — they may have a new
+address — exchange tickets again". Tests: `endpoint_id_is_stable_across_restart`,
+`endpoint_rotation_applies_at_next_boot`, vault round-trip
+`endpoint_secret_and_rotation_survive_reopen`, and the two-peer dial
+test extends to assert the bi-directional line trade. GUI smoke by Nick
+remains.
 
 **D. Persistence carrier for the address book (D1 — decision).**
 Candidates:
@@ -179,8 +200,8 @@ the dialer's bytes today, which is exactly the gap contacts/0 fills).
 | D1 | Address-book carrier | (a) directory doc fields ★recommended (newer 008 Q5-a ruling; multi-device ready) vs (b) per-Contact local docs (`yto` 2026-11-24 ruling, not multi-device) vs (c) both (metadata local-only, registry in directory) |
 | D2 | Ticket shape | `yto`-style `{keyhive_id, endpoints}` + contacts/0 card exchange ★recommended (one kind of ticket — matches the ask) vs current bytes-embedded card (keep `contact_card_hex` semantics) |
 | D3 | Navigation | Three tabs (ruled in 001, built at `yto`) ★recommended vs graft into current single-page dashboard first |
-| D4 | Endpoint secret persistence home | vault payload field ★recommended (encrypted, rides reseal) vs plaintext file in the data dir (simpler, weaker) |
-| D5 | Rotation + notify scope | (a) persist + explicit rotate + best-effort dial-notify ★recommended now / (b) also build iroh-gossip discovery now / (c) rotation later (keep per-launch rotation as today) |
+| D4 | Endpoint secret persistence home | vault payload field ★recommended (encrypted, rides reseal) vs plaintext file in the data dir (simpler, weaker) — RULED 2026-12-05: vault payload |
+| D5 | Rotation + notify scope | (a) persist + explicit rotate + best-effort dial-notify ★recommended now / (b) also build iroh-gossip discovery now / (c) rotation later — RULED 2026-12-05: (a), rotation explicit-button-only (no auto-rotation), notify via the now-symmetric contacts/0 exchange |
 | D6 | Port mechanics | fresh implementation on the current tree (reconciled, ★recommended — the trees diverged at `zyvw`) vs cherry-picking `yto` commits and resolving onto the current tree |
 
 ## Porting inventory (what actually moves)

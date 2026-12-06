@@ -38,7 +38,7 @@ use futures::{
 };
 use galvanized_store::{FsKeyhiveStorage, StoreBundle};
 use iroh::{
-    Endpoint, EndpointAddr, Watcher,
+    Endpoint, EndpointAddr, SecretKey, Watcher,
     endpoint::{Incoming, presets::N0, quic::VarInt},
     protocol::{AcceptError, ProtocolHandler},
 };
@@ -728,11 +728,19 @@ impl SyncHandle {
     ///
     /// Must be called from a tokio runtime context (NSH's `spawn` tasks
     /// enter one).
+    ///
+    /// The endpoint binds the secret the caller resolved from the vault
+    /// (ticket 003 item C): the same "phone number" every session until the
+    /// user rotates it. `on_peer_ticket` delivers a dialer's current line to
+    /// the app on every contacts exchange, so the answering side of an
+    /// introduction holds a redialable ticket too.
     pub async fn create(
         on_connected: tokio::sync::mpsc::Sender<String>,
         on_disconnected: tokio::sync::mpsc::Sender<String>,
         on_invite: tokio::sync::mpsc::Sender<InviteRequest>,
+        on_peer_ticket: tokio::sync::mpsc::Sender<ConnectionCard>,
         signer_bytes: [u8; 32],
+        endpoint_secret: [u8; 32],
         hive: crate::keyhive::Hive,
         stores: StoreBundle,
     ) -> Result<(
@@ -745,7 +753,8 @@ impl SyncHandle {
             keyhive,
         } = stores;
         tracing::info!("sync: creating Iroh endpoint");
-        let endpoint = Endpoint::builder(N0).bind().await?;
+        let secret_key = SecretKey::from_bytes(&endpoint_secret);
+        let endpoint = Endpoint::builder(N0).secret_key(secret_key).bind().await?;
         tracing::info!(endpoint_id = %endpoint.id(), "sync: endpoint bound");
         // Relay connectivity is NOT a boot gate: the engine, the durable
         // stores and the startup sweep all work without it, so unlocking
@@ -813,7 +822,11 @@ impl SyncHandle {
             on_disconnected.clone(),
             on_invite,
         ));
-        let contacts_handler = Arc::new(crate::contacts::CardResponder { hive: hive.clone() });
+        let contacts_handler = Arc::new(crate::contacts::CardResponder {
+            endpoint: endpoint.clone(),
+            hive: hive.clone(),
+            peer_tickets: on_peer_ticket,
+        });
         let accept_endpoint = endpoint.clone();
         tokio::spawn(async move {
             while let Some(incoming) = accept_endpoint.accept().await {
@@ -880,10 +893,16 @@ impl SyncHandle {
     /// actually reach this endpoint.
     #[must_use]
     pub fn endpoint_addr(&self) -> EndpointAddr {
-        let mut watcher = self.endpoint.watch_addr();
-        let addr = watcher.get();
-        tracing::info!(addr = ?addr, "sync: endpoint_addr");
-        addr
+        endpoint_addr_of(&self.endpoint)
+    }
+
+    /// This endpoint's Iroh id — the public half of the endpoint secret,
+    /// the "phone number" a peer dials (ticket 003 item C). Stable across
+    /// restarts until the user rotates the secret; unrelated to the
+    /// Keyhive identity, which rotating never touches.
+    #[must_use]
+    pub fn endpoint_id(&self) -> String {
+        self.endpoint.id().to_string()
     }
 
     /// Dial a remote peer by Iroh endpoint address.
@@ -1318,12 +1337,18 @@ impl SyncHandle {
     /// registers the ticket's identity.
     ///
     /// After the verified dial, the contacts protocol exchanges both
-    /// sides' keyhive contact cards (dialer sends its card on a second
-    /// connection, the dialed peer answers with its own) so both keyhives
-    /// know both peers' prekey material and can grant documents to each
-    /// other. Exchange failures are logged, not fatal: the session is
+    /// sides' keyhive contact cards AND current endpoint lines (dialer
+    /// sends its card + line on a second connection, the dialed peer
+    /// answers with its own) so both keyhives know both peers' prekey
+    /// material and each side holds the other's current address. A dial
+    /// made against a peer's stale card therefore returns their fresh
+    /// line: the caller re-aims its stored ticket onto it (ticket 003
+    /// item C). Exchange failures are logged, not fatal: the session is
     /// already live, and the exchange can succeed on a later dial.
-    pub async fn connect_from_card(&self, card: &ConnectionCard) -> Result<PeerId> {
+    pub async fn connect_from_card(
+        &self,
+        card: &ConnectionCard,
+    ) -> Result<(PeerId, Option<ConnectionCard>)> {
         // Dial the first available endpoint.
         let addr = card
             .endpoints
@@ -1340,18 +1365,24 @@ impl SyncHandle {
         }
 
         // Introduction step 2: compose the contacts protocol.
-        if let Err(e) = self.exchange_cards(card).await {
-            tracing::error!(
-                ?e,
-                "card exchange failed; document grants to this peer may fail until a later exchange succeeds"
-            );
-        }
-        Ok(verified)
+        let peer_line = match self.exchange_cards(card).await {
+            Ok(line) => line,
+            Err(e) => {
+                tracing::error!(
+                    ?e,
+                    "card exchange failed; document grants to this peer may fail until a later exchange succeeds"
+                );
+                None
+            }
+        };
+        Ok((verified, peer_line))
     }
 
     /// Runs the contacts-protocol exchange with the peer named by
-    /// `card`, so this keyhive knows their prekey material.
-    async fn exchange_cards(&self, card: &ConnectionCard) -> Result<()> {
+    /// `card`, so this keyhive knows their prekey material and they learn
+    /// this endpoint's current address (ticket 003 item C). Returns the
+    /// peer's current endpoint line when they traded one back.
+    async fn exchange_cards(&self, card: &ConnectionCard) -> Result<Option<ConnectionCard>> {
         let addr = card
             .endpoints
             .first()
@@ -1360,8 +1391,9 @@ impl SyncHandle {
         // Keyhive clones share state (Arc'd); lock only as long as the
         // clone takes, so the contacts exchange doesn't hold the UI out.
         let hive = self.hive.lock().await.clone();
-        crate::contacts::exchange(&self.endpoint, &addr, &hive)
+        crate::contacts::exchange(&self.endpoint, &addr, &hive, &self.connection_card())
             .await
+            .map(Some)
             .map_err(|e| anyhow!(e.to_string()))
     }
 }
@@ -1374,6 +1406,16 @@ impl SyncHandle {
             tracing::warn!(error = %e, "suk: sync request after dial failed");
         }
     }
+}
+
+/// This endpoint's current Iroh address (relay + direct candidates), used
+/// for connection cards: the SyncHandle's own ticket and the contacts
+/// responder's reply line both ride it (ticket 003 item C).
+pub(crate) fn endpoint_addr_of(endpoint: &Endpoint) -> EndpointAddr {
+    let mut watcher = endpoint.watch_addr();
+    let addr = watcher.get();
+    tracing::info!(addr = ?addr, "sync: endpoint_addr");
+    addr
 }
 
 /// Handle an incoming Iroh connection: read its negotiated ALPN and
@@ -1682,6 +1724,7 @@ mod restart_tests {
     use automerge::{Automerge, ReadDoc, transaction::Transactable};
     use galvanized_store::StoreBundle;
     use galvanized_vault::{UnlockedVault, Vault as IdentityVault, VaultPayload};
+    use iroh::SecretKey;
     use sedimentree_core::{id::SedimentreeId, loose_commit::id::CommitId};
     use subduction_keyhive::change_id::ChangeId;
 
@@ -1714,6 +1757,8 @@ mod restart_tests {
             archive: snapshot,
             namestore_doc: None,
             directory_doc: None,
+            endpoint_secret: None,
+            endpoint_next: None,
         };
         vault_db
             .create(&handle.identity_hex(), password, &payload)
@@ -1755,6 +1800,12 @@ mod restart_tests {
         .await
         .expect("keyhive restore");
         let signer_key = vault_session.payload().signer_key;
+        // Endpoint identity (ticket 003 item C): the same resolve the app
+        // boot runs — mint+record on first boot, promote a queued rotation,
+        // or bind the stored secret.
+        let mut vault_session = vault_session;
+        let (endpoint_secret, endpoint_changed) =
+            crate::resolve_endpoint_secret(&mut vault_session);
         let (connected_tx, _connected_rx) = tokio::sync::mpsc::channel::<String>(16);
         let (disconnected_tx, _disconnected_rx) = tokio::sync::mpsc::channel::<String>(16);
         let (invite_tx, mut invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
@@ -1764,16 +1815,26 @@ mod restart_tests {
                 let _ = request.reply.send(true);
             }
         });
+        let (peer_ticket_tx, _peer_ticket_rx) = tokio::sync::mpsc::channel::<ConnectionCard>(16);
         let (sync, _heads_rx) = SyncHandle::create(
             connected_tx,
             disconnected_tx,
             invite_tx,
+            peer_ticket_tx,
             signer_key,
+            endpoint_secret,
             handle.hive(),
             bundle.clone(),
         )
         .await
         .expect("sync create");
+        if endpoint_changed {
+            let archive = handle.archive_snapshot().await.unwrap_or_default();
+            vault_session
+                .store_snapshot(&archive)
+                .await
+                .expect("persist the endpoint secret");
+        }
         BootedSession {
             bundle,
             vault_db,
@@ -2161,13 +2222,16 @@ mod restart_tests {
         let (a_conn_tx, mut a_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
         let (a_disc_tx, mut a_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
         let (invite_tx, mut invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
+        let (a_line_tx, mut a_line_rx) = tokio::sync::mpsc::channel::<ConnectionCard>(16);
         let dir_a = tempfile::tempdir().expect("a stores");
         let bundle_a = StoreBundle::open(dir_a.path().to_path_buf()).expect("a bundle");
         let (a, _heads_rx) = SyncHandle::create(
             a_conn_tx,
             a_disc_tx,
             invite_tx,
+            a_line_tx,
             a_signer,
+            SecretKey::generate().to_bytes(),
             a_keyhive.hive(),
             bundle_a,
         )
@@ -2185,13 +2249,16 @@ mod restart_tests {
         let (b_conn_tx, _b_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
         let (b_disc_tx, mut b_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
         let (b_invite_tx, mut b_invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
+        let (b_line_tx, _b_line_rx) = tokio::sync::mpsc::channel::<ConnectionCard>(16);
         let dir_b = tempfile::tempdir().expect("b stores");
         let bundle_b = StoreBundle::open(dir_b.path().to_path_buf()).expect("b bundle");
         let (b, _b_heads_rx) = SyncHandle::create(
             b_conn_tx,
             b_disc_tx,
             b_invite_tx,
+            b_line_tx,
             b_signer,
+            SecretKey::generate().to_bytes(),
             b_keyhive.hive(),
             bundle_b,
         )
@@ -2210,7 +2277,7 @@ mod restart_tests {
             a_keyhive.identity_hex(),
             "the ticket claims the sender's Keyhive identity"
         );
-        let verified = tokio::time::timeout(
+        let (verified, a_reply) = tokio::time::timeout(
             std::time::Duration::from_secs(30),
             b.connect_from_card(&card),
         )
@@ -2240,6 +2307,31 @@ mod restart_tests {
             seen,
             b_keyhive.identity_hex(),
             "the gate sees the dialer's identity"
+        );
+
+        // The symmetric endpoint-line trade (ticket 003 item C): the
+        // responder A received B's current line for its address book, and
+        // the dialer B holds A's reply line (same identity the pasted
+        // ticket claimed).
+        let a_got = tokio::time::timeout(std::time::Duration::from_secs(10), a_line_rx.recv())
+            .await
+            .expect("exchange delivered B's line")
+            .expect("line present");
+        assert_eq!(
+            a_got.keyhive_id,
+            b_keyhive.identity_hex(),
+            "A (responder) holds B's fresh line"
+        );
+        assert!(!a_got.endpoints.is_empty(), "B's line dials somewhere");
+        let a_reply = a_reply.expect("the exchange returned A's line to the dialer");
+        assert_eq!(
+            a_reply.keyhive_id,
+            a_keyhive.identity_hex(),
+            "B (dialer) holds A's fresh line"
+        );
+        assert_eq!(
+            a_reply.keyhive_id, card.keyhive_id,
+            "the reply line matches the pasted ticket's identity"
         );
 
         // The card exchange makes both keyhives know both peers, so
@@ -2277,5 +2369,92 @@ mod restart_tests {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         assert!(b_disc_rx.try_recv().is_err(), "dialer session stable");
         assert!(a_disc_rx.try_recv().is_err(), "sender session stable");
+    }
+
+    /// The endpoint id is the public half of the vaulted endpoint secret
+    /// (ticket 003 item C): the same "phone number" binds every session
+    /// until the user rotates it.
+    #[test]
+    fn endpoint_id_is_stable_across_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+
+        let first_id = {
+            let runtime = tokio::runtime::Runtime::new().expect("session-1 runtime");
+            let session = runtime.block_on(boot_create(&root, PASSWORD));
+            assert!(
+                session.vault_session.endpoint_secret().is_some(),
+                "first boot mints and records the endpoint secret"
+            );
+            let id = session.sync.endpoint_id();
+            drop(session);
+            id
+        };
+
+        // Give the OS a beat to release the redb/sqlite file locks.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let runtime = tokio::runtime::Runtime::new().expect("session-2 runtime");
+        runtime.block_on(async move {
+            let session = boot_unlock(&root, PASSWORD).await;
+            assert_eq!(
+                session.sync.endpoint_id(),
+                first_id,
+                "the endpoint id survived the restart"
+            );
+            assert_eq!(
+                session.vault_session.endpoint_next(),
+                None,
+                "no rotation is queued"
+            );
+        });
+    }
+
+    /// A user-requested rotation (the connections view's "Get a New
+    /// Address" flow) queues into the vault and applies at the next
+    /// launch: boot binds the queued key and promotes it over the old
+    /// secret, clearing the queue.
+    #[test]
+    fn endpoint_rotation_applies_at_next_boot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+
+        let (original_id, queued_key) = {
+            let runtime = tokio::runtime::Runtime::new().expect("session-1 runtime");
+            let mut session = runtime.block_on(boot_create(&root, PASSWORD));
+            let id = session.sync.endpoint_id();
+            let queued = SecretKey::generate();
+            runtime.block_on(async {
+                session
+                    .vault_session
+                    .request_endpoint_rotation(queued.to_bytes());
+                let archive = session.handle.archive_snapshot().await.unwrap_or_default();
+                session
+                    .vault_session
+                    .store_snapshot(&archive)
+                    .await
+                    .expect("seal the queued rotation");
+            });
+            drop(session);
+            (id, queued)
+        };
+
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let runtime = tokio::runtime::Runtime::new().expect("session-2 runtime");
+        runtime.block_on(async move {
+            let session = boot_unlock(&root, PASSWORD).await;
+            assert_eq!(
+                session.vault_session.endpoint_secret(),
+                Some(queued_key.to_bytes()),
+                "boot promoted the queued rotation over the old secret"
+            );
+            assert_eq!(session.vault_session.endpoint_next(), None);
+            assert_ne!(
+                session.sync.endpoint_id(),
+                original_id,
+                "the endpoint id rotated"
+            );
+        });
     }
 }

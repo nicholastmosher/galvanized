@@ -3,94 +3,68 @@
 > Refreshed each session. Overwrite old content — this is scratch, not record.
 > Durable decisions go in `DECISIONS.md`; durable traps in `KNOWN_TRAPS.md`.
 
-## Session: 2026-12-03 — vault persistence (008) through ticket A (003-nsh-ui-flows)
+## Session: 2026-12-05 — endpoint identity persistence (003 item C)
 
-**Timeline this session (all on ticket 008 unless noted):**
+**Ruled by Nick this session (verbatim in DECISIONS 2026-12-05):** do the
+work to persist Iroh Endpoint IDs; treat an Endpoint ID like a phone
+number (an address — rotating means freshly making connections again);
+rotation is explicit-only via a UI button; the symmetric exchange and the
+temporary dashboard UI home both approved.
 
-1. **Doc-persistence root cause found + fixed** (Nick's smoke: vault
-   persisted/unlocked, created docs vanished). Headless restart tests in
-   `crates/galvanized-nsh/src/sync.rs` (`mod restart_tests`) lock the
-   mechanism: commits land in redb immediately; **content keys reach the
-   next session only via the vault's archive snapshot**, and doc
-   creation/publish had no snapshot hook. Fix: `spawn_vault_snapshot`
-   after `create_document` and after successful auto-republish. Trap
-   recorded in KNOWN_TRAPS (stale-by-one-mint entry).
-2. **Live-sync heads loop restored** — the RemoteHeads receiver
-   (coalesce → per-doc refetch → CRDT `merge_remote`) was dropped by
-   commit `420ab17f`'s boot restructure; restored from `123fcf8b`.
-3. **Password masking** — `.masked(true)` + `auto_fill(NewPassword/
-   Password)` on vault inputs (nsh-core 0.5.1; macOS → NSSecureTextField).
-4. **Per-peer dev data dirs** — `--data-dir <path>` / `--peer <label>`
-   CLI + `GALVANIZED_DATA_DIR`/`GALVANIZED_PEER` env
-   (`galvanized_store::data_dir`); redb holds an exclusive per-data-dir
-   file lock, so peers need separate dirs.
-5. **Boot immediacy** — sweep uses `SyncHandle::materialize_local`
-   (stops at the `StorageChecked` scan marker instead of the 5s
-   peer-window); `create` no longer awaits relay `online()` on the boot
-   path.
-6. **Q5-a LANDED** — namestore + directory are real sealed app docs;
-   `ensure_special_documents` (lib.rs) mints on first boot / adopts on
-   restart; identification via the vault payload's
-   `namestore_doc`/`directory_doc` anchors (agent decision: fails closed
-   — a pointer whose doc fails to materialize degrades, never re-mints;
-   alternatives considered: content-marker scan, directory
-   self-reference). Petnames + contact records + warm re-dial +
-   petname-decorated doc list; heads merges into the bindings. Caveat
-   surfaced to Nick: the vault-pointer decision needs his confirm.
-7. **Scoping (rev `ytolosvy` port study, no code)** — the `yto`-based
-   workspace arc (combined ticket, consent, contacts/0 protocol,
-   contacts UI) read end to end; tickets 001/002 copied verbatim into
-   `docs/ai/tickets/003-nsh-ui-flows/`; NEW ticket 003 scopes the port
-   with decisions D1–D6 (carrier, ticket shape, tabs, endpoint-secret
-   home, rotation/notify scope, port mechanics). Discovery: the Iroh
-   endpoint secret is never persisted — **the endpoint ID rotates every
-   launch today**, so stored cards were already stale and warm re-dial
-   could not survive restart until C lands.
-8. **Ticket 003 item A LANDED (Nick ruled "go ahead with A")** —
-   **one ticket**: `ConnectionCard { keyhive_id, endpoints }` (base32;
-   the bytes-embedded card retired); the `galvanized/contacts/0`
-   protocol (`crates/galvanized-nsh/src/contacts.rs`: CardResponder +
-   `exchange`) composed onto the SAME endpoint (two ALPNs,
-   ALPN-routed `handle_incoming`); the invite gate in
-   `SubductionHandler::accept` (session-up-then-decide:
-   `InviteRequest` oneshot; decline closes nothing-registered — xvrl's
-   fix); the paste flow is unified (known contact → auto-connect +
-   the fresh ticket re-aims the redial; unknown → "Add this Contact?"
-   alert → register into the directory doc); the answering side's invite
-   alert auto-accepts known peers; the manual contact-card generator is
-   gone (cards travel live — the prekey-snapshot hook moved onto
-   successful exchanges, paste-connect and warm re-dial);
-   directory record schema v3 (`ticket` replaces
-   `contactCard`/`connectionCard`).
-   **Nick's note ruled:** the ANSWERING side never receives a ticket —
-   its record holds identity only; its re-dial waits for item C
-   (endpoint identity) or a symmetric ticket exchange.
-9. **D1 status:** A registers contacts into the EXISTING directory-doc
-   records (no carrier restructure). B needs D1 (carrier) + D3 (tabs vs
-   dashboard) + D4/D5 (endpoint identity shape) confirmations.
+**LANDED (item C, ticket 003-nsh-ui-flows/003):**
 
-**Verified (EXECUTED this session):**
-- `cargo test -p galvanized-nsh` — **34 passed** (restart suite incl.
-  `namestore_and_directory_persist_across_restart` with a ticket
-  parse-back assertion).
-- `cargo test -p galvanized-nsh dial_flow_two_peer -- --ignored` — the
-  ported `pkol` two-peer test: ticket → verified handshake → contacts/0
-  card exchange → **bilateral Admin grants after the exchange** → invite
-  gate admission → stable sessions. 3.3s over the real relay.
-- `cargo test -p galvanized-vault` — 8 passed; `-p galvanized-store` —
-  5 passed; `cargo fmt --check` clean; `cargo check --workspace` green.
-- Clippy NOT run (standing 2026-07-30 ruling).
+1. **Vault payload** (`galvanized-vault/vault.rs`): `endpoint_secret`
+   (the in-use Iroh `SecretKey` bytes) + `endpoint_next` (a queued
+   rotation), both serde-defaulted — legacy rows deserialize. Session
+   methods `record_endpoint_secret` (promote + clear) /
+   `request_endpoint_rotation` / accessors; both ride every
+   `store_snapshot` reseal. Test `endpoint_secret_and_rotation_survive_reopen`.
+2. **Boot resolve** (`lib.rs::resolve_endpoint_secret`, shared with the
+   restart-test boot helper): queued rotation promotes (binding the new
+   key, clearing the queue), first boot mints-and-records, otherwise the
+   stored secret binds. Boot reseals immediately when changed — a quick
+   exit before the periodic snapshot loop must not silently re-mint the
+   number (= an accidental rotation). `SyncHandle::create` now takes the
+   `[u8; 32]` secret and binds `secret_key(...)`; `endpoint_id()` added
+   for display.
+3. **Symmetric contacts/0 exchange** (`contacts.rs`): each side sends its
+   keyhive contact card AND its current `ConnectionCard` line (the
+   "phone number"). Responder-side delivery via a new `peer_tickets`
+   mpsc — known contacts get their stored ticket re-aimed at once
+   (`drain` in App), a first sighting's line is stashed in
+   `exchanged_tickets` until the invite consent, and the answering side
+   of ANY introduction now holds a redialable ticket (supersedes the
+   2026-12-03 "answering side never receives a ticket" note). Dialer
+   side: `connect_from_card` returns `(PeerId, Option<ConnectionCard>)`
+   and every caller re-aims its stored ticket onto the fresh line (paste
+   path, boot redial). `endpoint_addr_of` free fn shared by ticket +
+   responder reply.
+4. **UI**: dashboard Connections section shows "Your connection
+   address:" + **Get a New Address** (button queues `endpoint_next` and
+   reseals immediately, status text confirms); redial failures land in
+   `redial_unreachable` ("Not reachable (they may have a new address —
+   exchange tickets again)"). Temporary home per D3-pending ruling.
+5. **Tests**: `endpoint_id_is_stable_across_restart`,
+   `endpoint_rotation_applies_at_next_boot`, dial test extended to
+   assert the bi-directional line trade (`a_line_rx`).
+
+**Verified (EXECUTED this session):** `cargo test -p galvanized-vault`
+— 9 passed; `cargo test -p galvanized-nsh` — 36 passed, 1 ignored (the
+relay dial test); `cargo fmt --check` clean; `cargo check --workspace`
+green. One flake seen once and not reproducible:
+`decompose_large_document_stays_change_level` (60 vs 64 level-0 commits;
+automerge fragment-cache behavior, KNOWN_TRAPS call-order note; passed
+on the immediately following run) — unrelated to this diff.
 
 **Handing to next session:**
-- **Runtime hand verification by Nick (two peers, GUI):** exchange
-  tickets both ways — consent prompts, auto-connect for known peers,
-  address book persists via the directory doc across restart.
+- **Runtime hand verification by Nick (two peers, GUI):** restart
+  stability (same address), rotate A → restart → A's redial teaches B
+  the new number (B's record updates), unreachable list shows when a
+  peer has rotated and cannot be told.
 - **Ticket 003 item B** (address-book rows + per-contact page): needs
   D1 confirm (directory-doc fields ★ recommended), D3 (tabs ★ vs
-  dashboard), petname assignment (`~/contacts/...`) wired to the
-  namestore binding, `ConnState` bridge (on_disconnected already fires).
-- **Item C** (endpoint identity: persist the endpoint SecretKey in the
-  vault payload ★, explicit rotate, dial-notify; gossip is 001 decision
-  1, separate ticket).
+  dashboard), petname assignment, ConnState bridge.
 - 008 remainders: multi-peer restart/kill smoke w/ `--peer` dirs; Q2
   compact cadence; then Onomancy 002 scope ruling.
+- The decompose flake (above): if it recurs, root-cause before trusting
+  the suite.
