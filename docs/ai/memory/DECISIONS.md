@@ -356,3 +356,20 @@ Nick's rulings (chat, 2026-12-05), verbatim:
    superseding the 2026-12-03 note that the answering side never receives a
    ticket), "3) Temporary UI on home is fine" (the rotate control lives on
    the current dashboard until D3's tabs land).
+
+## 2026-12-05 — RATIFIED (ticket 003 item B: contacts port reconciliations,
+first slice approved)
+Nick's ruling (chat, 2026-12-05), verbatim: "Go ahead" — approving the
+scoped reconciliations for porting 001/002's Contacts UI onto this tree:
+
+1. **D1 → directory-record fields (option a)**: phone/email/notes live on
+   `ContactRecord` (directory schema v4) — private by construction (the
+   directory doc's CGKA group is the owner alone; never synced to peers),
+   synced across the user's own devices.
+2. **Contact petname = a record field** (row fallback: petname → display
+   name → short key), dropping the `~/contacts/…` Onomancy pin for
+   contacts — records carry no per-contact anchor. Onomancy pins remain
+   for documents.
+3. **D3 → three tabs (Contacts / Documents / Settings)** as ruled at
+   `yto`; the first slice lands the status bridge + pressable rows on the
+   current dashboard, re-homed under the tab split next.

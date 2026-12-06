@@ -2,13 +2,15 @@
 
 ## Status
 
-DRAFT — investigation complete; awaiting Nick's decisions before any
-implementation. Scoped against the current tree (`@`, 2026-12-03, post
-ticket 008 window: vault persistence, immediate boot materialization,
-synced namestore + directory docs) and the implemented arc code at rev
-`ytolosvy` (commits `ywur` combined cards → `unyw` single copy/paste →
-`xvrl` mutual-consent fix → `pkol` status bridge + two-peer dial test →
-`suwl` `galvanized/contacts/0` protocol).
+IN_PROGRESS — A LANDED 2026-12-03; item C LANDED 2026-12-05; **item B's
+first slice LANDED 2026-12-05** (the scoped reconciliations below ruled:
+D1-a + petname-as-record-field + D3-tabs; directory schema v4, the
+per-contact status bridge, pressable address-book rows, and the per-contact
+page stub). Remaining in B: the full per-contact page body (002 port:
+metadata editor, petname actions, redial, copy, remove) and the D3 tab
+split. Scoped against the current tree (`@`, 2026-12-03+, post ticket 008
+window: vault persistence, immediate boot materialization, synced namestore
++ directory docs).
 
 ## What `yto` proved (the idea to replicate)
 
@@ -112,6 +114,18 @@ subduction handler; the endpoint already serves one ALPN today —
 `set_alpns` becomes a two-entry list).
 
 **B. First-class address book (port the Contacts UI of 001/002).**
+
+**First slice LANDED (2026-12-05, D1-a/D3 ruled — DECISIONS 2026-12-05):**
+directory schema v4 (`petname`/`phone`/`email`/`notes` fields; read is
+field-tolerant so v3 docs adopt unchanged); per-contact connection state
+from the existing connect/disconnect channels (two states; dial-in-flight
+arrives later); `add_contact_view` → `address_book_view` — pressable rows
+(status dot + petname → display name → short key + state label, the `open_doc`
+navigation pattern) with `open_contact: Signal<Option<String>>` and a
+drill-in page stub (Back, identity full-key copy, live state, ticket
+presence) that replaces the roster while open, as 002 rules. The full page
+body (notes editor, petname actions, redial, remove, shared-documents
+section) is the next slice.
 Rows (status dot + display name / petname / short key + state), press →
 per-contact page: identity (full key + Copy), their card [Copy],
 connection line (endpoint address as just another field, like a phone
@@ -197,12 +211,12 @@ the dialer's bytes today, which is exactly the gap contacts/0 fills).
 
 | # | Decision | Options |
 |---|----------|---------|
-| D1 | Address-book carrier | (a) directory doc fields ★recommended (newer 008 Q5-a ruling; multi-device ready) vs (b) per-Contact local docs (`yto` 2026-11-24 ruling, not multi-device) vs (c) both (metadata local-only, registry in directory) |
-| D2 | Ticket shape | `yto`-style `{keyhive_id, endpoints}` + contacts/0 card exchange ★recommended (one kind of ticket — matches the ask) vs current bytes-embedded card (keep `contact_card_hex` semantics) |
-| D3 | Navigation | Three tabs (ruled in 001, built at `yto`) ★recommended vs graft into current single-page dashboard first |
+| D1 | Address-book carrier | (a) directory doc fields ★recommended (newer 008 Q5-a ruling; multi-device ready) vs (b) per-Contact local docs (`yto` 2026-11-24 ruling, not multi-device) vs (c) both (metadata local-only, registry in directory) — RULED 2026-12-05: (a); petname = record field (no per-contact anchor to pin) |
+| D2 | Ticket shape | `yto`-style `{keyhive_id, endpoints}` + contacts/0 card exchange ★recommended (one kind of ticket — matches the ask) vs current bytes-embedded card (keep `contact_card_hex` semantics) — RULED: landed as the former with A (2026-12-03) |
+| D3 | Navigation | Three tabs (ruled in 001, built at `yto`) ★recommended vs graft into current single-page dashboard first — RULED 2026-12-05: three tabs; the bridge + rows land on the dashboard first and re-home under the tab split |
 | D4 | Endpoint secret persistence home | vault payload field ★recommended (encrypted, rides reseal) vs plaintext file in the data dir (simpler, weaker) — RULED 2026-12-05: vault payload |
 | D5 | Rotation + notify scope | (a) persist + explicit rotate + best-effort dial-notify ★recommended now / (b) also build iroh-gossip discovery now / (c) rotation later — RULED 2026-12-05: (a), rotation explicit-button-only (no auto-rotation), notify via the now-symmetric contacts/0 exchange |
-| D6 | Port mechanics | fresh implementation on the current tree (reconciled, ★recommended — the trees diverged at `zyvw`) vs cherry-picking `yto` commits and resolving onto the current tree |
+| D6 | Port mechanics | fresh implementation on the current tree (reconciled, ★recommended — the trees diverged at `zyvw`) vs cherry-picking `yto` commits and resolving onto the current tree — in effect: A/C/B landed as fresh reconciled ports |
 
 ## Porting inventory (what actually moves)
 

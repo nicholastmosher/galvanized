@@ -525,6 +525,7 @@ pub fn dashboard_view(
     vault_session: Stored<Option<UnlockedVault>>,
     redial_unreachable: Signal<Vec<String>>,
     rotate_status: Signal<Option<String>>,
+    open_contact: Signal<Option<String>>,
 ) -> View {
     view()
         .gap_4()
@@ -541,9 +542,9 @@ pub fn dashboard_view(
         }))
         // ── Address Book (the synced directory doc, Q5-a) ──
         .child(section("Address Book", {
-            let keyhive = keyhive;
             let directory = directory;
-            add_contact_view(directory)
+            let connected_peers = connected_peers;
+            address_book_view(directory, connected_peers, open_contact)
         }))
         // ── Documents ──
         .child(section("Documents", {
@@ -707,43 +708,186 @@ pub fn dashboard_view(
 /// The address book roster: known contacts from the synced directory
 /// document (ticket 008 Q5-a). The per-contact pages (ticket 003 item B)
 /// land next; for now a row is the display name / identity.
-fn add_contact_view(directory: Stored<DirectoryBinding>) -> View {
+/// The address book (ticket 001 decision 2 / 002): the synced directory's
+/// roster — pressable rows with a live status dot, petname → display name
+/// → short key, and state. Press opens the per-contact page (the
+/// `open_doc` pattern), which replaces the roster until ← Back.
+fn address_book_view(
+    directory: Stored<DirectoryBinding>,
+    connected_peers: Signal<Vec<String>>,
+    open_contact: Signal<Option<String>>,
+) -> View {
     view()
         .gap_2()
+        // While a Contact is open, the page replaces the roster (002).
         .child(when(
-            move || directory.with(|d| d.contacts().get().is_empty()),
+            move || open_contact.get().is_some(),
             move || {
-                text("No contacts yet — exchange a ticket in Connections below.")
-                    .text_size(px(13.0))
-                    .text_color(move || theme().muted_foreground)
-            },
-        ))
-        .child(when(
-            move || !directory.with(|d| d.contacts().get().is_empty()),
-            move || {
-                let directory = directory;
+                let identity_hex =
+                    open_contact.get().unwrap_or_default();
+                let record = directory
+                    .with(|d| {
+                        d.contacts()
+                            .get()
+                            .into_iter()
+                            .find(|r| r.identity_hex == identity_hex)
+                    });
+                let Some(record) = record else {
+                    // The record went away while open (another surface's
+                    // write): fall back to the list.
+                    open_contact.set(None);
+                    return view();
+                };
+                let display_name = record
+                    .petname
+                    .clone()
+                    .or(record.display_name.clone())
+                    .unwrap_or_else(||
+                        truncate_hex(&record.identity_hex, 12));
+                let state = move || connected_peers_state(&connected_peers, &identity_hex);
                 view()
-                    .gap_1()
+                    .gap_2()
+                    .child(action_button(
+                        "← Back",
+                        move || theme().secondary,
+                        move || theme().secondary_foreground,
+                        move || open_contact.set(None),
+                    ))
                     .child(
-                        text("Known contacts (from the synced directory):")
+                        text(display_name.clone())
+                            .text_size(px(18.0))
+                            .text_color(move || theme().foreground),
+                    )
+                    .child(
+                        text("Identity (full key, click to copy):")
                             .text_size(px(14.0))
                             .text_color(move || theme().muted_foreground),
                     )
-                    .children({
-                        directory
-                            .with(|d| d.contacts().get())
-                            .into_iter()
-                            .map(|record| {
-                                let label = match &record.display_name {
-                                    Some(name) => format!("{name} — {}", record.identity_hex),
-                                    None => record.identity_hex.clone(),
-                                };
-                                hex_text(label, 16)
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                    .child(hex_text(record.identity_hex.clone(), 64))
+                    .child(
+                        text(move || format!("Connection: {}", state()))
+                            .text_size(px(13.0)),
+                    )
+                    .child(
+                        text(move || match &record.ticket {
+                            Some(_) => "Their ticket: stored (redial-ready)".to_string(),
+                            None => "No ticket stored yet".to_string(),
+                        })
+                        .text_size(px(13.0))
+                        .text_color(move || theme().muted_foreground),
+                    )
+                    .child(
+                        text("Metadata editing, petname actions, redial and\nremove contact land with the full contact page.")
+                            .text_size(px(13.0))
+                            .text_color(move || theme().muted_foreground),
+                    )
             },
         ))
+        .child(when(
+            move || open_contact.get().is_none(),
+            move || {
+                view()
+                    .gap_1()
+                    .child(when(
+                        move || directory.with(|d| d.contacts().get().is_empty()),
+                        move || {
+                            text("No contacts yet — exchange a ticket in Connections below.")
+                                .text_size(px(13.0))
+                                .text_color(move || theme().muted_foreground)
+                        },
+                    ))
+                    .child(when(
+                        move || !directory.with(|d| d.contacts().get().is_empty()),
+                        move || {
+                            view()
+                                .gap_1()
+                                .child(
+                                    text("Known contacts (from the synced directory):")
+                                        .text_size(px(14.0))
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .children({
+                                    directory
+                                        .with(|d| d.contacts().get())
+                                        .into_iter()
+                                        .map(|record| {
+                                            let identity_hex =
+                                                record.identity_hex.clone();
+                                            let open_contact = open_contact;
+                                            let label =
+                                                record.petname.clone()
+                                                    .or(record.display_name.clone())
+                                                    .unwrap_or_else(|| {
+                                                        truncate_hex(&identity_hex, 12)
+                                                    });
+                                            let id_for_press = identity_hex.clone();
+                                            let id_for_dot = identity_hex.clone();
+                                            let id_for_state = identity_hex.clone();
+                                            view()
+                                                .flex_1()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded(px(4.0))
+                                                .flex_row()
+                                                .gap_2()
+                                                .items_center()
+                                                .hover(|s| s.bg(move || theme().muted))
+                                                .active(|s| s.bg(move || theme().accent))
+                                                .on_press(move || {
+                                                    open_contact.set(Some(
+                                                        id_for_press.clone(),
+                                                    ))
+                                                })
+                                                .child(
+                                                    text("●")
+                                                        .text_size(px(14.0))
+                                                        .text_color(move || {
+                                                            if connected_peers
+                                                                .get()
+                                                                .iter()
+                                                                .any(|p| p == &id_for_dot)
+                                                            {
+                                                                theme().primary
+                                                            } else {
+                                                                theme().muted_foreground
+                                                            }
+                                                        }),
+                                                )
+                                                .child(
+                                                    text(label)
+                                                        .text_size(px(14.0))
+                                                        .text_color(move || theme().foreground),
+                                                )
+                                                .child(view().flex_1())
+                                                .child(
+                                                    text(move ||
+                                                        connected_peers_state(
+                                                            &connected_peers,
+                                                            &id_for_state,
+                                                        ))
+                                                    .text_size(px(13.0))
+                                                    .text_color(move ||
+                                                        theme().muted_foreground),
+                                                )
+                                                .child(text("▸").text_color(move ||
+                                                    theme().muted_foreground))
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                        },
+                    ))
+            },
+        ))
+}
+
+/// A contact's connection-state label (two states today: the dial-in-flight
+/// state arrives with the status bridge rework).
+fn connected_peers_state(connected_peers: &Signal<Vec<String>>, identity_hex: &str) -> String {
+    if connected_peers.get().iter().any(|p| p == identity_hex) {
+        "Connected".to_string()
+    } else {
+        "Disconnected".to_string()
+    }
 }
 
 fn documents_view(
@@ -1247,6 +1391,10 @@ fn connections_view(
                             identity_hex: card.keyhive_id.clone(),
                             ticket: Some(raw.clone()),
                             display_name: None,
+                            petname: None,
+                            phone: None,
+                            email: None,
+                            notes: None,
                         };
                         if let Err(e) = directory.with(|d| d.add_contact(record)) {
                             error_msg.set(Some(e.to_string()));
@@ -1284,12 +1432,16 @@ fn connections_view(
                         };
                         if answer.action.as_deref() != Some("add") {
                             return;
-                        }
-                        let record = ContactRecord {
-                            identity_hex: card.keyhive_id.clone(),
-                            ticket: Some(raw.clone()),
-                            display_name: None,
-                        };
+                    }
+                    let record = ContactRecord {
+                        identity_hex: card.keyhive_id.clone(),
+                        ticket: Some(raw.clone()),
+                        display_name: None,
+                        petname: None,
+                        phone: None,
+                        email: None,
+                        notes: None,
+                    };
                         if let Err(e) = directory.with(|d| d.add_contact(record)) {
                             error_msg.set(Some(e.to_string()));
                         }
@@ -1378,6 +1530,10 @@ fn connect_and_record(
                         identity_hex: line.keyhive_id.clone(),
                         ticket: Some(line.to_string()),
                         display_name: None,
+                        petname: None,
+                        phone: None,
+                        email: None,
+                        notes: None,
                     };
                     if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
                         error_msg.set(Some(e.to_string()));

@@ -617,6 +617,10 @@ fn spawn_session_boot(
                                         identity_hex: record_hex.clone(),
                                         ticket: Some(line.to_string()),
                                         display_name: None,
+                                        petname: None,
+                                        phone: None,
+                                        email: None,
+                                        notes: None,
                                     };
                                     if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
                                         tracing::warn!(
@@ -745,6 +749,10 @@ pub fn App() -> impl IntoElement {
     let redial_unreachable = signal(Vec::<String>::new());
     let rotate_status = signal(None::<String>);
 
+    // The open Contact's full page (ticket 001 decision 5 / 002): the
+    // address book's drill-in target, the `open_doc` pattern.
+    let open_contact = signal(None::<String>);
+
     // Channel(s) for connection notifications (accept loop → UI).
     // the introduction gate (accept loop → UI decision per connection).
     // Special-document republish (Q5-a): when the synced namestore or
@@ -820,6 +828,10 @@ pub fn App() -> impl IntoElement {
                         identity_hex: line.keyhive_id.clone(),
                         ticket: Some(line.to_string()),
                         display_name: None,
+                        petname: None,
+                        phone: None,
+                        email: None,
+                        notes: None,
                     };
                     if let Err(e) = directory.with(|d| d.add_contact(exchange_refresh)) {
                         tracing::warn!(
@@ -886,6 +898,10 @@ pub fn App() -> impl IntoElement {
                         identity_hex: peer_id,
                         ticket,
                         display_name: None,
+                        petname: None,
+                        phone: None,
+                        email: None,
+                        notes: None,
                     };
                     if let Err(e) = directory.with(|d| d.add_contact(record)) {
                         tracing::warn!(error = %e, "invite: registering the contact failed");
@@ -995,6 +1011,7 @@ pub fn App() -> impl IntoElement {
                             vault_session,
                             redial_unreachable,
                             rotate_status,
+                            open_contact,
                         )
                     }),
                 ),

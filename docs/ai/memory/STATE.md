@@ -169,10 +169,16 @@ now holds the implementation investigation:
   redialable ticket) and boot redials teach a post-rotation number to
   every contact; unreachable contacts surface on the dashboard.
   Answering-side records hold identity + a exchanged ticket now.
-  Items B (address-book pages; needs D1/D3 confirms) remain; 001/002
-  tickets copied verbatim from the `yto` workspace.
-  Then: Onomancy 002 scope ruling, domain-modeling UX, ARCHITECTURE
-  refresh, Willow-era open-questions consolidation.
+  **Item B's first slice LANDED 2026-12-05** (D1-a + petname-as-record-field
+  + D3-three-tabs ruled "Go ahead"): directory schema v4 with petname/
+  phone/email/notes on the record; per-contact status bridged from the
+  existing connect/disconnect channels; the address book renders
+  pressable rows (status dot + petname → display name → short key +
+  state) with an `open_contact` drill-in page stub (Back, full-key copy,
+  live state, ticket presence). B remainder: the page body (metadata
+  editor, petname actions, redial, copy, remove — the 002 port) + the
+  three-tab split. Then: Onomancy 002 scope ruling, domain-modeling UX,
+  ARCHITECTURE refresh, Willow-era open-questions consolidation.
 
 ## Don't (without checking with Nick)
 

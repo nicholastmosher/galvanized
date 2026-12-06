@@ -7,29 +7,37 @@
 //! and syncs E2EE across the owner's devices by construction. It holds the
 //! state that has no upstream plumbing today:
 //!
-//! - per-contact records: the identity hex, the contact **card bytes** the
-//!   peer sent, and the full **connection card** encoding (for re-dial);
-//! - an optional display name per contact.
+//! - per-contact records: the identity hex, the peer's current **ticket**
+//!   (`ConnectionCard`, re-aimed on every exchange and redial, ticket 003
+//!   item C); an optional display name, petname, and the private contact
+//!   **metadata** (phone/email/notes — the 2026-11-24 ruling keeps these
+//!   away from peers; one owner-only doc does exactly that while syncing
+//!   across the user's own devices).
 //!
 //! Schema (Automerge root map, key [`DIRECTORY_KEY`]):
 //!
 //! ```text
 //! "galvanized.directory" → {
-//!     "schema": 3,
+//!     "schema": 4,
 //!     "namestore": "<doc-id hex>",
 //!     "contacts": {
 //!         "<identity hex>": {
-//!             "ticket": "<the peer's ticket>" // when a ticket was pasted
-//!             "name": "<display name>",        // when set
+//!             "ticket": "<the peer's ticket>",  // when a ticket arrived
+//!             "name": "<display name>",          // when set
+//!             "petname": "<petname>",            // when set
+//!             "phone": "<phone>",                // when set
+//!             "email": "<email>",                // when set
+//!             "notes": "<notes>",                // when set
 //!         },
 //!         ...
 //!     },
 //! }
 //! ```
 //!
-//! One schema (v3): the directory holds ONE ticket per contact — the
-//! ticket is the only card (ticket 003; contact-card bytes no longer ride
-//! records; the contacts/0 protocol exchanges them live).
+//! v4 adds the petname + metadata fields (v3 kept one ticket per contact
+//! — the contact-card bytes no longer ride records; the contacts/0
+//! protocol exchanges them live). `read` is field-tolerant: v3 documents
+//! adopt unchanged and the new fields hydrate as `None`.
 
 use automerge::{Automerge, ObjType, ReadDoc, transaction::Transactable};
 
@@ -41,7 +49,7 @@ use nsh_core::prelude::*;
 pub const DIRECTORY_KEY: &str = "galvanized.directory";
 
 /// The schema marker stored under the directory map.
-const SCHEMA: u64 = 3;
+const SCHEMA: u64 = 4;
 
 /// One durable contact record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,12 +58,24 @@ pub struct ContactRecord {
     /// `IndividualId` the hive knows).
     pub identity_hex: String,
     /// The peer's ticket (the combined contact/connection card, base32 —
-    /// `ConnectionCard` with their Keyhive ID + endpoint line), from the
-    /// last paste that introduced or refreshed them. An incoming invite
-    /// carries none: that side never receives a ticket.
+    /// `ConnectionCard` with their Keyhive ID + endpoint line): the last
+    /// pasted ticket, or the line their exchange/redial delivered (ticket
+    /// 003 item C — every introduction now trades lines symmetrically).
     pub ticket: Option<String>,
     /// An optional display name.
     pub display_name: Option<String>,
+    /// An optional petname: the name this user calls the contact by (a
+    /// record field, not an Onomancy pin — the record carries no document
+    /// anchor of its own; petname → display name → short key is the row
+    /// fallback order).
+    pub petname: Option<String>,
+    /// Private contact metadata — phone. Never synchronized to peers: the
+    /// directory doc's CGKA group is the owner alone.
+    pub phone: Option<String>,
+    /// Private contact metadata — email.
+    pub email: Option<String>,
+    /// Private contact metadata — freeform notes.
+    pub notes: Option<String>,
 }
 
 /// Why a directory write failed.
@@ -147,6 +167,10 @@ pub fn read(doc: &Automerge) -> DirectoryData {
             identity_hex,
             ticket: field("ticket"),
             display_name: field("name"),
+            petname: field("petname"),
+            phone: field("phone"),
+            email: field("email"),
+            notes: field("notes"),
         });
     }
     contacts.sort_by(|a, b| a.identity_hex.cmp(&b.identity_hex));
@@ -198,6 +222,22 @@ pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(),
     }
     if let Some(name) = &record.display_name {
         tx.put(&contact, "name", name)
+            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+    }
+    if let Some(petname) = &record.petname {
+        tx.put(&contact, "petname", petname)
+            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+    }
+    if let Some(phone) = &record.phone {
+        tx.put(&contact, "phone", phone)
+            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+    }
+    if let Some(email) = &record.email {
+        tx.put(&contact, "email", email)
+            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+    }
+    if let Some(notes) = &record.notes {
+        tx.put(&contact, "notes", notes)
             .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
     }
     tx.commit();
@@ -287,6 +327,10 @@ mod tests {
             identity_hex: identity.to_string(),
             ticket: None,
             display_name: None,
+            petname: None,
+            phone: None,
+            email: None,
+            notes: None,
         }
     }
 
@@ -333,6 +377,52 @@ mod tests {
                 "the earlier field survives the upsert"
             );
             assert_eq!(stored.ticket.as_deref(), Some("EP ticket"));
+        });
+    }
+
+    #[test]
+    fn petname_and_metadata_fields_round_trip_and_keep() {
+        let runtime = Runtime::default();
+        let _guard = runtime.enter();
+        Owner::detached().run(|| {
+            let doc = initial_doc(&"aa".repeat(32)).expect("initial doc");
+            let records = signal(Vec::new());
+            let mut binding = DirectoryBinding::new(records);
+            binding.set_doc(AnchoredDoc::new(
+                "bb".repeat(32),
+                crate::doc_binding::DocHandle::from_doc(doc),
+            ));
+
+            // Full v4 record: petname + metadata all round-trip.
+            let full = ContactRecord {
+                petname: Some("alice".to_string()),
+                phone: Some("555 0100".to_string()),
+                email: Some("alice@localhost".to_string()),
+                notes: Some("met her at the relay".to_string()),
+                ..record("cc".repeat(32).as_str())
+            };
+            binding.add_contact(full).expect("add full record");
+            let stored = binding.contacts().get()[0].clone();
+            assert_eq!(stored.petname.as_deref(), Some("alice"));
+            assert_eq!(stored.phone.as_deref(), Some("555 0100"));
+            assert_eq!(stored.email.as_deref(), Some("alice@localhost"));
+            assert_eq!(stored.notes.as_deref(), Some("met her at the relay"));
+
+            // A ticket-only refresh keeps petname + metadata (upsert
+            // semantics: None means untouched).
+            let mut refresh = record("cc".repeat(32).as_str());
+            refresh.ticket = Some("fresh ticket".to_string());
+            binding.add_contact(refresh).expect("refresh");
+            let stored = binding.contacts().get()[0].clone();
+            assert_eq!(stored.ticket.as_deref(), Some("fresh ticket"));
+            assert_eq!(stored.petname.as_deref(), Some("alice"));
+            assert_eq!(stored.phone.as_deref(), Some("555 0100"));
+            assert_eq!(stored.notes.as_deref(), Some("met her at the relay"));
+
+            // A v3-era document (no petname/metadata keys) reads with the
+            // fields as None.
+            let legacy = read(&initial_doc(&"aa".repeat(32)).expect("doc"));
+            assert!(legacy.contacts.is_empty());
         });
     }
 

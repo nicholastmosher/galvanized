@@ -2108,6 +2108,10 @@ mod restart_tests {
                         .to_string(),
                     ),
                     display_name: None,
+                    petname: None,
+                    phone: None,
+                    email: None,
+                    notes: None,
                 };
                 dir.add_contact(record.clone()).expect("add contact");
                 let dir_hex = directory_hex.clone();
