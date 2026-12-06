@@ -526,6 +526,7 @@ pub fn dashboard_view(
     redial_unreachable: Signal<Vec<String>>,
     rotate_status: Signal<Option<String>>,
     open_contact: Signal<Option<String>>,
+    contact_records: Signal<Vec<ContactRecord>>,
 ) -> View {
     view()
         .gap_4()
@@ -542,9 +543,8 @@ pub fn dashboard_view(
         }))
         // ── Address Book (the synced directory doc, Q5-a) ──
         .child(section("Address Book", {
-            let directory = directory;
             let connected_peers = connected_peers;
-            address_book_view(directory, connected_peers, open_contact)
+            address_book_view(contact_records, connected_peers, open_contact)
         }))
         // ── Documents ──
         .child(section("Documents", {
@@ -712,39 +712,59 @@ pub fn dashboard_view(
 /// roster — pressable rows with a live status dot, petname → display name
 /// → short key, and state. Press opens the per-contact page (the
 /// `open_doc` pattern), which replaces the roster until ← Back.
+/// The address book (ticket 001 decision 2 / 002): pressable rows with a
+/// live status dot, petname → display name → short key, and state.
+/// Press opens the per-contact page (the `open_doc` pattern), which
+/// replaces the roster until ← Back. Reads go through the hoisted
+/// `records` signal — see the comment in [`address_book_view`].
 fn address_book_view(
-    directory: Stored<DirectoryBinding>,
+    records: Signal<Vec<ContactRecord>>,
     connected_peers: Signal<Vec<String>>,
     open_contact: Signal<Option<String>>,
 ) -> View {
+    // Read state through the hoisted `records` signal DIRECTLY — a read
+    // through the `directory` Stored is untracked (nsh-core: Stored reads
+    // subscribe nothing), so neither a `when` flip nor a `dynamic` region
+    // below would ever re-run on boot's rehydrate. `Signal::set` from the
+    // directory binding's rehydrate notifies these tracked reads.
+    // One dynamic region re-running whenever any read changes: the rows
+    // re-make on a hydrate, a ticket re-aim, a connect, or a disconnect.
     view()
         .gap_2()
-        // While a Contact is open, the page replaces the roster (002).
-        .child(when(
-            move || open_contact.get().is_some(),
-            move || {
-                let identity_hex =
-                    open_contact.get().unwrap_or_default();
-                let record = directory
-                    .with(|d| {
-                        d.contacts()
-                            .get()
-                            .into_iter()
-                            .find(|r| r.identity_hex == identity_hex)
-                    });
+        .child(dynamic(move || match open_contact.get() {
+            None => {
+                roster_view(records, connected_peers, open_contact).into_element()
+            }
+            Some(identity_hex) => {
+                let record = records
+                    .get()
+                    .into_iter()
+                    .find(|r| r.identity_hex == identity_hex);
                 let Some(record) = record else {
-                    // The record went away while open (another surface's
-                    // write): fall back to the list.
-                    open_contact.set(None);
-                    return view();
+                    // The record vanished while open (another surface's or
+                    // peer's write): show it; ← Back returns to the list.
+                    return view()
+                        .gap_2()
+                        .child(action_button(
+                            "← Back",
+                            move || theme().secondary,
+                            move || theme().secondary_foreground,
+                            move || open_contact.set(None),
+                        ))
+                        .child(
+                            text("This contact is no longer in the directory.")
+                                .text_size(px(13.0))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .into_element();
                 };
                 let display_name = record
                     .petname
                     .clone()
                     .or(record.display_name.clone())
-                    .unwrap_or_else(||
-                        truncate_hex(&record.identity_hex, 12));
-                let state = move || connected_peers_state(&connected_peers, &identity_hex);
+                    .unwrap_or_else(|| truncate_hex(&record.identity_hex, 12));
+                let state =
+                    move || connected_peers_state(&connected_peers, &identity_hex);
                 view()
                     .gap_2()
                     .child(action_button(
@@ -777,107 +797,80 @@ fn address_book_view(
                         .text_color(move || theme().muted_foreground),
                     )
                     .child(
-                        text("Metadata editing, petname actions, redial and\nremove contact land with the full contact page.")
+                        text("Metadata editing, petname actions, redial and remove\ncontact land with the full contact page.")
                             .text_size(px(13.0))
                             .text_color(move || theme().muted_foreground),
                     )
-            },
-        ))
-        .child(when(
-            move || open_contact.get().is_none(),
-            move || {
-                view()
-                    .gap_1()
-                    .child(when(
-                        move || directory.with(|d| d.contacts().get().is_empty()),
-                        move || {
-                            text("No contacts yet — exchange a ticket in Connections below.")
-                                .text_size(px(13.0))
-                                .text_color(move || theme().muted_foreground)
-                        },
-                    ))
-                    .child(when(
-                        move || !directory.with(|d| d.contacts().get().is_empty()),
-                        move || {
-                            view()
-                                .gap_1()
-                                .child(
-                                    text("Known contacts (from the synced directory):")
-                                        .text_size(px(14.0))
-                                        .text_color(move || theme().muted_foreground),
-                                )
-                                .children({
-                                    directory
-                                        .with(|d| d.contacts().get())
-                                        .into_iter()
-                                        .map(|record| {
-                                            let identity_hex =
-                                                record.identity_hex.clone();
-                                            let open_contact = open_contact;
-                                            let label =
-                                                record.petname.clone()
-                                                    .or(record.display_name.clone())
-                                                    .unwrap_or_else(|| {
-                                                        truncate_hex(&identity_hex, 12)
-                                                    });
-                                            let id_for_press = identity_hex.clone();
-                                            let id_for_dot = identity_hex.clone();
-                                            let id_for_state = identity_hex.clone();
-                                            view()
-                                                .flex_1()
-                                                .px_2()
-                                                .py_1()
-                                                .rounded(px(4.0))
-                                                .flex_row()
-                                                .gap_2()
-                                                .items_center()
-                                                .hover(|s| s.bg(move || theme().muted))
-                                                .active(|s| s.bg(move || theme().accent))
-                                                .on_press(move || {
-                                                    open_contact.set(Some(
-                                                        id_for_press.clone(),
-                                                    ))
-                                                })
-                                                .child(
-                                                    text("●")
-                                                        .text_size(px(14.0))
-                                                        .text_color(move || {
-                                                            if connected_peers
-                                                                .get()
-                                                                .iter()
-                                                                .any(|p| p == &id_for_dot)
-                                                            {
-                                                                theme().primary
-                                                            } else {
-                                                                theme().muted_foreground
-                                                            }
-                                                        }),
-                                                )
-                                                .child(
-                                                    text(label)
-                                                        .text_size(px(14.0))
-                                                        .text_color(move || theme().foreground),
-                                                )
-                                                .child(view().flex_1())
-                                                .child(
-                                                    text(move ||
-                                                        connected_peers_state(
-                                                            &connected_peers,
-                                                            &id_for_state,
-                                                        ))
-                                                    .text_size(px(13.0))
-                                                    .text_color(move ||
-                                                        theme().muted_foreground),
-                                                )
-                                                .child(text("▸").text_color(move ||
-                                                    theme().muted_foreground))
-                                        })
-                                        .collect::<Vec<_>>()
-                                })
-                        },
-                    ))
-            },
-        ))
+                    .into_element()
+            }
+        }))
+}
+
+/// The contact roster: the empty state or the pressable status rows (ticket
+/// 001 decision 2 / 002). Reads tracked by the caller's `dynamic` region:
+/// rows re-make on every record or connection change.
+fn roster_view(
+    records: Signal<Vec<ContactRecord>>,
+    connected_peers: Signal<Vec<String>>,
+    open_contact: Signal<Option<String>>,
+) -> View {
+    let contacts = records.get();
+    if contacts.is_empty() {
+        return view().child(
+            text("No contacts yet — exchange a ticket in Connections below.")
+                .text_size(px(13.0))
+                .text_color(move || theme().muted_foreground),
+        );
+    }
+    view()
+        .gap_1()
+        .child(
+            text("Known contacts (from the synced directory):")
+                .text_size(px(14.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .children(contacts.into_iter().map(|record| {
+            let identity_hex = record.identity_hex.clone();
+            let open_contact = open_contact.clone();
+            let label = record
+                .petname
+                .clone()
+                .or(record.display_name.clone())
+                .unwrap_or_else(|| truncate_hex(&identity_hex, 12));
+            let id_for_press = identity_hex.clone();
+            let id_for_dot = identity_hex.clone();
+            let id_for_state = identity_hex.clone();
+            view()
+                .flex_1()
+                .px_2()
+                .py_1()
+                .rounded(px(4.0))
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .hover(|s| s.bg(move || theme().muted))
+                .active(|s| s.bg(move || theme().accent))
+                .on_press(move || open_contact.set(Some(id_for_press.clone())))
+                .child(text("●").text_size(px(14.0)).text_color(move || {
+                    if connected_peers.get().iter().any(|p| p == &id_for_dot) {
+                        theme().primary
+                    } else {
+                        theme().muted_foreground
+                    }
+                }))
+                .child(
+                    text(label)
+                        .text_size(px(14.0))
+                        .text_color(move || theme().foreground),
+                )
+                .child(view().flex_1())
+                .child(
+                    text(move || connected_peers_state(&connected_peers, &id_for_state))
+                        .text_size(px(13.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(text("▸").text_color(move || theme().muted_foreground))
+        }))
 }
 
 /// A contact's connection-state label (two states today: the dial-in-flight

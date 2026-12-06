@@ -50,6 +50,27 @@ flake seen once: `decompose_large_document_stays_change_level` (automerge
 fragment-cache call-order; passed on the following runs — root-cause if it
 recurs).
 
+**Same-session follow-up — the address book bug:** Nick reported the
+address book "never shows any contacts/connections" (first with the rows,
+then the dynamic rewrite — both inert). Root cause PINNED in nsh-core's
+own docs/source: **`Stored::with` is untracked** — reads through the
+`directory` Stored subscribed to nothing, so neither nesting nor `dynamic`
+could react to the directory binding's rehydrate (`contacts.set` DID
+notify). Fix: the view reads the hoisted `contact_records` signal directly
+(the same reason the doc list works — `doc_anchors` is a plain Signal).
+Corrections applied: my first trap entry (nested-when depth-2 mechanism)
+was disproven; KNOWN_TRAPS now records the Stored-read rule. FLAGGED: all
+`namestore.with(...)` reads (petname rows, pinned-petname display) share
+the dormant defect — fix when petname actions land. Verification:
+37 + 1 ignored green, fmt clean. Needs Nick's GUI re-check.
+
+**Decompose flake mechanism (further observation):** the two `decompose`
+tests fail ALTERNATELY across runs (one fails, the other passes, next run
+swaps) but ALL pass serially (`-- --test-threads=1`). Consistent with the
+documented call-order dependence: parallel test threads interleave calls
+across docs. Test-infra flake, not a code defect; serial is the clean
+verification for that module.
+
 **Handing to next session:**
 - **Item B next slice**: the per-contact page body — metadata editor
   (phone/email/notes → the v4 record fields), petname set/replace/remove,

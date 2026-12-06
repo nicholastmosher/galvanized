@@ -1012,6 +1012,7 @@ pub fn App() -> impl IntoElement {
                             redial_unreachable,
                             rotate_status,
                             open_contact,
+                            contact_records,
                         )
                     }),
                 ),

@@ -3,6 +3,30 @@
 Gotchas with evidence. Read before touching the relevant area. Add as you hit
 new ones; edit in place.
 
+## Reading reactive state through a `Stored` is untracked — views must read the hoisted signal
+
+**Evidence:** the address book roster (ticket 003 item B, 2026-12-05). It
+read `directory.with(|d| d.contacts().get())` where `directory` is a
+`Stored<DirectoryBinding>`: boot's `set_doc` → `rehydrate` → `contacts.set`
+did notify, but nothing was listening — `Stored::with` runs its closure via
+`with_untracked` (nsh-core `reactive.rs`: "a value … that is not reactive:
+reading it subscribes nothing, changing it notifies nothing"), so EVERY
+read through the binding — the first `when(!empty)` roster AND the rewritten
+`dynamic` region — was inert. Nick saw only "No contacts yet…" after
+exchanging a ticket. The documents list works because its list is carried
+by the direct `doc_anchors` Signal (`Signal::get` tracks; `Stored::with`
+does not). First suspect (nested `when(depth 2)`) was wrong: the mechanism
+was never the nesting — it is the untracked read path, at any depth.
+
+**Fix:** App hoists the reactive signals out of the binding at creation
+(`contact_records`, `petname_entries`) and the UI reads those with
+`.get()`; the Stored stays a write handle (`add_contact` etc. are
+untracked by nature — rehydrate's `Signal::set` notifies the tracked
+readers). The address book reads `records.get()` directly now. Same latent
+bug: every reactive read through `namestore.with(...)` (petname rows,
+pinned-petname display in the doc list) share this shape — fix on contact
+when the per-contact petname actions land (002's next slice).
+
 ## A vault archive stale by one doc mint: the commits persist, the doc doesn't
 
 **Evidence:** Ticket-008 restart window. A created document's sealed commits
