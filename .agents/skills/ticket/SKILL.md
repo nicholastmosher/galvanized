@@ -1,0 +1,162 @@
+---
+name: ticket
+description: "Manage Galvanized's local markdown tickets (docs/ai/tickets/): route, place, name, write and INDEX-sync new work, and update ticket statuses / landing notes. Runs explicitly via /ticket, or on its own when described work looks like a good ticket candidate — in the automatic case, assess and ask before writing anything; never file an unbidden ticket. Does not implement the ticket's work."
+---
+
+# /ticket — file a ticket in Galvanized's ticket system
+
+Galvanized's work units live in `docs/ai/tickets/`: ordered **arc folders**
+(`XXX-brief-description/`), each holding per-arc-sequenced ticket files
+(`YYY-<ticket-name>.md`) and an `INDEX.md` with the dependency graph and
+status table. The full convention is documented in
+`docs/ai/tickets/000-initial-design/INDEX.md` ("Folder convention").
+This skill files new work and keeps tickets current. It does **not** start
+implementing a newly filed ticket — filed work enters `DRAFT` and awaits
+Nick before it is picked up.
+
+## The two ways this skill runs
+
+- **Explicit** — Nick invoked `/ticket`. Run the full flow (Steps 0–4),
+  including writing the ticket and syncing the arc INDEX without a
+  separate ask. New arcs are still propose-and-wait (Step 1).
+- **Auto-detected** — you loaded this skill on your own because described
+  work looks ticket-worthy. Do **not** write anything yet. Assess
+  candidacy honestly (not every idea should become a ticket — Step 0
+  still applies; if it routes elsewhere, say so and ask before writing
+  there too), then present a filing proposal (arc + ticket name + a
+  one-line shape) and wait for Nick's explicit go-ahead. Only on his yes
+  do you execute Steps 1–4. A no, or a shrug, ends it — don't press.
+
+## Step 0 — Route the work (a ticket is not always the answer)
+
+Decide where the described work belongs. Route in this order:
+
+1. **Design-open question** (a choice needing Nick's ruling, no work
+   describable yet) → `docs/ai/memory/OPEN_QUESTIONS.md`, not a ticket.
+   Tell Nick what you did and why.
+2. **Dev-ergonomics tool idea** (a script removing a repetitive/heavy/
+   error-prone task) → a Goodie proposal in
+   `docs/ai/memory/GOODIES.md`, not a ticket.
+3. **Small in-flight chore** not worth its own file → the "Likely next"
+   list in `docs/ai/memory/STATE.md` (mention it to Nick).
+4. **Real work unit** → a ticket (continue below).
+
+## Step 1 — Decide the place (which arc)
+
+- Skim every arc folder's `INDEX.md` under `docs/ai/tickets/`. Place the
+  ticket in the arc whose **purpose statement** covers the work — don't
+  match on topic keywords alone. An arc whose work is superseded or
+  complete is the wrong home even if topics rhyme; check how the arc
+  presents its current status first.
+- When two arcs could take it, prefer the arc holding the tickets this
+  new work depends on or extends.
+- **No arc fits → propose a new arc, don't create it.** Starting a new
+  arc fragments the project's phase structure; that's Nick's call, and
+  this skill never creates arc folders on its own — propose (next `XXX`
+  number, one-line purpose, why existing arcs don't fit) and wait, even
+  on an explicit `/ticket` run.
+
+## Step 2 — Decide the name and sequence
+
+- Resolve the sequence: glob `docs/ai/tickets/<arc>/*.md`, take the
+  highest existing `YYY` prefix, add 1, zero-pad to 3 digits. Restarting
+  at `001` is per-arc only — the `YYY` prefix is independent of the arc's
+  `XXX`.
+- Filename: `YYY-kebab-case-descriptive-name.md`. Name it after the work
+  (what will exist / change when done), not its process ("port of...",
+  "investigate..." are allowed but weaker). The path is the ticket's ID —
+  it must be readable without opening the file.
+- If the ticket continues landed work described in an existing ticket
+  (an arc's item A/B/C pattern), prefer **filing into that existing
+  ticket** (`IN_PROGRESS` + scoped continuation in its Status/Proposal)
+  over spawning a sibling ticket about the same work.
+
+## Step 3 — Write the ticket
+
+Use this skeleton (it matches the corpus; fill every section you honestly
+can, and say "unresolved" where you can't):
+
+```markdown
+# YYY — <Descriptive title>
+
+**Status:** DRAFT
+**Depends on:** <ticket paths or —>
+**Blocks:** <ticket paths or —>
+
+## Why
+
+<What needs doing and why. Ground it in the current tree — cite files
+and describe observed behavior, not only intent.>
+
+## Current state (anchors — re-derive before leaning on)
+
+<file:line anchors for the code this touches, re-derived at write time
+against the active worktree. If there are none, write so explicitly.>
+
+## Proposal
+
+<The shape in as much detail as is honest — including the parts still
+open. Mark inferred claims INFERRED.>
+
+## Design questions for Nick
+
+<Numbered questions for anything shape- or security-shaped. If none,
+write "None — proceed as proposed once Nick reviews.">
+
+## Verification plan
+
+<What must be checked: cargo fmt / clippy / test for the touched
+crates; runtime smoke if the change is behavioral.>
+```
+
+Rules for the body:
+
+- New tickets are **DRAFT**. Never self-assign `DECIDED`/`REFINED` —
+  only Nick's explicit sign-off upgrades a status.
+- Anything security- or privacy-adjacent is said so prominently in "Why"
+  and blocks implementation pending Nick.
+- No invented defaults: state what you inferred, and don't write
+  assumptions as settled fact.
+
+## Step 4 — Sync the arc INDEX.md
+
+In the same edit as writing the ticket:
+
+- Append a row to the arc's status table (ID = the `YYY` prefix, title,
+  status `DRAFT`, dependencies).
+- If the ticket depends on other tickets in the arc, extend the mermaid
+  dependency graph. Skip the graph edit when there are no real
+  dependencies.
+- Keep the INDEX's status table a **view**: it must match the ticket
+  file's status header. The ticket file is the authority.
+
+## Updating an existing ticket (when Nick asks)
+
+- Edit the ticket's `**Status:**` header **and** its INDEX row in the
+  same edit; mismatched pairs are the drift to avoid.
+- Landed work gets a dated note in the Status section body
+  ("… LANDED 2026-12-09 …"), matching the corpus's style.
+- `DONE` requires checks you actually ran and saw pass (AGENTS.md
+  honesty bar) — state what was run; never claim green you didn't see.
+- Work considered and rejected gets a `DECLINED` status: kept on disk,
+  struck through in the INDEX row, one line on why (same pattern as the
+  Goodies registry's declined entries).
+
+## Boundaries
+
+- Filing a ticket is the end of this skill. Starting its implementation
+  is a separate, explicitly-requested step (and a `DRAFT` ticket isn't
+  even implementable yet — it needs Nick's review first).
+- In auto-detected runs nothing is written until Nick approves the
+  filing proposal. An explicit `/ticket` is the only run that files
+  without asking first (Nick, 2026-12-09).
+- Never write ticket numbers, AI-session references, or agent notes into
+  code, doc comments, or `README.md` (AGENTS.md hard rule). Tickets are
+  process records; the source is the code's own rationale.
+- Use the editor's read/write tools for ticket and memory files — never
+  scripted appends (`cat >>`, `sed`, Python writes).
+- Edit only the active worktree (default
+  `~/git/github.com/nicholastmosher/galvanized`); re-derive anchors
+  against it before leaning on them.
+- Report where you filed what at the end of the run (turn-final text),
+  including anything you routed elsewhere and why.
