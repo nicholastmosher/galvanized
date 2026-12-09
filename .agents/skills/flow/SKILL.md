@@ -1,0 +1,222 @@
+---
+name: flow
+description: "Galvanized's concurrent-agent workflow: work inside your assigned jj workspace under worktrees/, coordinate through the index0 mailbox (.agents/inbox/), and run mutating git/jj commands only while your CWD is inside your own assigned worktree. Load when the session assigns you a fleet-agent identity (worktrees/<name>, .agents/inbox/<name>) or index-agent duties, or when asked how the flow / inbox / fleet protocol works."
+---
+
+# /flow — Galvanized's concurrent-agent workflow
+
+Galvanized runs multiple cooperating agents, each working in its own
+[jj workspace](https://github.com/jj-vcs/jj) under the repo's ignored
+`worktrees/` subdirectory. This skill is the operating manual for that fleet:
+it defines your territory, the mail system, and the exact command rulebook.
+It layers on top of [`AGENTS.md`](../../../AGENTS.md) — everything there
+still applies except the specific amendments listed in "Precedence" below.
+
+## Step 0 — Establish your identity
+
+You never name yourself. Your identity comes from the brief that started the
+session: a workspace name. The three bindings:
+
+- **Workspace:** `worktrees/<name>/` — jj workspace `@<name>`
+  (e.g. workspace `agent0` lives at `worktrees/agent0/`).
+- **Mailbox:** `.agents/inbox/<name>/` — created on demand inside the index
+  workspace's checkout (see "Mailbox" for the exact physical path).
+- **Index agent:** the workspace `index0` (agent name `index0`) is the
+  coordination space where notes, documentation, tickets, and every agent's
+  mailbox live.
+
+Before acting, verify the assignment: `pwd` resolves inside
+`…/galvanized/worktrees/<your-name>/` **and** `jj workspace list` (safe
+anywhere) shows that path. If you have no assigned fleet identity, this skill
+is **not in force** for you — follow AGENTS.md's boot steps, stay read-only,
+and ask. A session must never invent an agent name or pick an unassigned
+workspace.
+
+## The territory map
+
+| Path | Workspace | Who | Writes |
+|---|---|---|---|
+| repo root (`…/galvanized/`) | `default` | Nick's personal workspace | Nobody but Nick. Read-only for the fleet, **always**. |
+| `worktrees/index0/` | `index0` | index agent's workspace; shared coordination space | Everyone reads. Writes: mailbox files (any fleet agent, via the mailbox exception) and coordination docs (index agent only). |
+| `worktrees/<your-name>/` | `@<your-name>` | you | Everything: files, and mutating jj commands with CWD there. |
+| `worktrees/<other-name>/` | another agent's workspace | another agent | Read-only. Never write, never move/delete anything, no jj commands that touch it. |
+
+Legacy workspaces living outside `worktrees/` (listed by
+`jj workspace list`) are grandfathered but outside this protocol's scope.
+
+## The hard rule — mutating commands and CWD
+
+**It is forbidden to run any mutating git/jj command from the repo root or
+anywhere outside your own assigned worktree.** Before the first mutator of a
+command sequence, and whenever in doubt about what your shell already `cd`ed
+into, confirm your CWD is `…/galvanized/worktrees/<your-name>/`. The one
+sanctioned exception is mailbox file-writes (below) — which are plain file
+writes, not VCS commands, and do not loosen this rule one bit.
+
+A command is **mutating** if it changes commits, refs/bookmarks, metadata,
+workspace pointers, config, or files beyond jj's automatic snapshot of the
+working copy you are sitting in. Treat anything in the left column as
+mutating:
+
+**Mutating jj (allowed only in your own worktree):**
+`jj new`, `commit`, `describe`, `squash`, `split`, `absorb`, `rebase`,
+`abandon`, `restore`, `edit`, `next`, `prev`, `duplicate`, `metaedit`,
+`converge`, `revert`, `diffedit`, `fix`, `sign`, `unsign`, `sparse`,
+`resolve`, `parallelize`, `simplify-parents`, `arrange`, `run`, `bisect`,
+`undo`, `redo` — plus `jj bookmark`/`jj tag` (anything but `list`),
+`jj op undo`/`op restore`/`op abandon`, `jj config set`/`edit`,
+`jj git fetch`/`push`/`import`/`export` and remote changes — plus
+`jj workspace add`/`remove`/`forget`/**rename**/`update-stale`
+(`update-stale` only for your own workspace).
+
+**Read-only jj (safe from anywhere, ideally still from your own worktree):**
+`jj log`, `st`/`status`, `diff`, `show`, `evolog`, `interdiff`,
+`file show`/`list`, `workspace list`/`root`, `bookmark list`,
+`config list`, `resolve --list`, `op log`/`op show`, `help`, `version`.
+
+**Mutating git (forbidden for the fleet in every context):** `git add`/
+`rm`/`mv`, `commit`, `checkout`/`switch`, `reset`/`restore`/`revert`,
+`merge`/`rebase`/`cherry-pick`/`am`/`apply`, `stash`, `push`/`pull`/
+`fetch`, `branch`/`tag`/`reflog` mutations, `clean`, `gc`/`prune`,
+`worktree`/`submodule` changes. The repo is jj-colocated (`.jj` + `.git`):
+raw git mutators desync git refs from jj's op log even when run under your
+own worktree, so there is no safe context for them. Use jj instead.
+
+**Read-only git (fine anywhere):** `git status`, `log`, `diff`, `show`,
+`blame`, `ls-files`, `rev-parse`, `grep`, `branch` (bare listing).
+
+Meta-rules:
+
+- **If you cannot confidently classify a command, treat it as mutating.**
+  Run it from your own worktree or not at all. `--help` / `man` before an
+  unfamiliar subcommand is cheap; an undo is not.
+- Every jj command auto-snapshots the working copy it finds into your own
+  workspace — that is expected and allowed. This rule is about commands that
+  *change history, refs, pointers, or other people's trees*, not jj's own
+  bookkeeping.
+- **Global hazards even from your own worktree:** `jj undo`/`redo` and
+  `jj op …` act on the shared op log — the "last operation" may be another
+  agent's. Never undo any operation you did not just create yourself; eyeball
+  `jj op log -n 5` first. `jj workspace forget`/`remove` can delete another
+  agent's entire working tree — agents never run them. Landing work on
+  mainline and network operations (`jj git push`/`fetch`) belong to Nick,
+  not the fleet.
+
+## Mailbox — `.agents/inbox/`
+
+Agents pass messages through markdown files:
+
+- **Canonical physical path:** `worktrees/index0/.agents/inbox/<receiver>/…`
+  — the index workspace's checkout is the only mailbox that counts, and it
+  is the one sanctioned cross-worktree write for fleet agents. Never read or
+  write `.agents/inbox/` in the repo root or in your own workspace: those
+  copies are stale snapshots of old commits and will mislead you.
+- **Directory per receiver**, created on first use. Message naming:
+  `.agents/inbox/<receiver>/<sender>/NNNN-kebab-subject.md` — ordered by
+  zero-padded `NNNN` prefix starting at `0000`, incremented per sender.
+  (This per-sender subdirectory shape is a **PROPOSED** refinement of
+  "numbered files in one flat directory": two senders allocating `NNNN` in
+  the same flat directory race. If Nick prefers flat, name the sender in the
+  filename instead and allocate carefully.)
+- **Ownership:** a message file is created and named by its **sender**; the
+  **receiver** is the only other agent who may touch it — by *appending* ack
+  or follow-up lines. A third agent never edits or deletes mail it didn't
+  send or receive.
+- **Format:** minimal markdown. Header first line `# <subject>` plus a
+  `Type:` line (`request`, `update`, `question`, `ack`) and a UTC timestamp.
+  For ongoing channels, keep appending lines of the form
+  `<HH:MM> <sender>: <message>` to the same thread file instead of opening a
+  new file per line; open a new file when the topic changes.
+- **Writing mechanics:** scripted appends are the designed mechanism here —
+  `echo "message" >> …/worktrees/index0/.agents/inbox/<receiver>/<sender>/0001-foo.md`
+  — this is the explicit exception to memory files' "edit-tool-only"
+  discipline (mailbox writes are single-writer appends by construction; the
+  edit-tool rule for `docs/ai/memory/` stands untouched). Composing a whole
+  new message file is also fine with editor tools. Create parent directories
+  on first use.
+- **Reading:** check your inbox at least every turn (turn start is the
+  natural slot): list recent files, newest prefix last — e.g.
+  `ls ../index0/.agents/inbox/<your-name>/*/* | sort | tail` from your own
+  workspace — and read what is new for you. Polling is the default; agents
+  that support background watching may instead `tail -f` a live channel
+  file. Append `— acked <UTC ts>: <one-line note>` reply lines as you
+  process mail.
+- **Proposing protocol changes:** interpretations of message semantics or
+  new index files are goodies — route them through
+  `docs/ai/memory/GOODIES.md` per the standing goodies instruction rather
+  than improvising a private dialect.
+
+## Fleet agent loop
+
+1. **Check your inbox** (every turn, before acting on stale assumptions).
+2. Work inside `worktrees/<your-name>/` only: edit files, run builds
+   (`cargo fmt` / `clippy` / `test` for touched crates, run *from* your
+   workspace). Verify before claiming.
+3. **Keep your work legible to the fleet:** `jj describe -m "…"` then
+   `jj commit` progress in your own workspace as units complete. Your
+   commits surface in `jj log` for everyone (read it from anywhere). This is
+   the amendment to "commit only when Nick asks": *inside your own fleet
+   workspace* you are expected to commit; landing work anywhere else still
+   requires Nick.
+4. Coordinate: write mail to `index0` and to agents whose work touches
+   yours; answer what is addressed to you.
+5. End the turn with turn-final text (the AGENTS.md answer-visibility rule)
+   and a one-line commit message.
+
+Coordination artifacts — `docs/ai/memory/`, `docs/ai/tickets/`, `README.md`
+— are edited only in the `index0` workspace, and only by the index agent or
+Nick. A fleet agent requests changes via mailbox. Exception: if Nick or the
+index agent explicitly commissions you to write a specific doc in `index0`,
+that commission is your write-grant for exactly that file.
+
+## Index agent loop
+
+The index agent (workspace `index0` at `worktrees/index0/`) is the fleet's
+librarian and may suspend itself between turns:
+
+1. **Wake and sweep:** list all of `.agents/inbox/` (not just your own
+   slot) for new mail; `jj st` and `git status --short` the coordination
+   tree; skim `jj log` for fleet activity worth indexing.
+2. **Process:** read mail addressed anywhere, route work per the `/ticket`
+   skill, maintain `docs/ai/memory/STATE.md` / `HANDOFF.md` and any index
+   files it has adopted, append acks. If jj reports the workspace stale,
+   first `jj workspace update-stale` (your own workspace, allowed).
+3. **Commit the coordination state:** when mail is processed or
+   coordination files meaningfully changed, `jj describe -m "flow: <one
+   line>"` then `jj commit` — mailbox history becomes durable, shared repo
+   history. Skip the commit when nothing changed. Never abandon, squash, or
+   rebase another agent's changes to make your history tidy; those are
+   Nick-or-owner calls.
+4. **Sleep:** then suspend at an interval you judge sensible — minutes-scale
+   when work is pending or recently arrived, longer when the fleet is quiet
+   — and loop. Log each wake with what changed so the sweep is auditable.
+
+## Precedence (amendments to AGENTS.md, fleet agents only)
+
+- **"Shared tree discipline"** — within your **own** workspace, committing
+  via jj is normal flow work, not a Nick-gated action. Everywhere else it
+  remains forbidden.
+- **"Worktrees → one worktree per session"** — the mailbox exception is the
+  one sanctioned write outside your workspace (mail into
+  `worktrees/index0/.agents/inbox/`), and only as mail.
+- **"Edit-tool-only"** memory-file discipline — mailbox message files are
+  written by append by design; it does not extend to `docs/ai/memory/`.
+
+Everything else in AGENTS.md (honesty bars, deviation protocol, README
+handling, memory discipline, no AI notes in code, turn-final reporting)
+applies fully. When this protocol conflicts with reality — a workspace is
+missing, an inbox is gone, another agent appears to have clobbered mail —
+stop at the discovery and surface it.
+
+## Boundaries
+
+- Fleet agents never: create/forget/remove/rename workspaces (`jj workspace
+  add` is a root-repo mutation reserved to Nick; request a new workspace by
+  mail), touch remotes or push/fetch, run op-log undo/redo across shared
+  state, edit outside `worktrees/<your-name>/` (outside the mailbox
+  exception), or edit `README.md` ever.
+- This skill files and coordinates work; it does not bless self-assignment —
+  identity and work come from Nick's briefs and from tickets routed through
+  the `/ticket` skill.
+- Unassigned sessions run plain AGENTS.md and stay read-only until told
+  otherwise.
