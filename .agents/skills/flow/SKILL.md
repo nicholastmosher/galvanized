@@ -1,6 +1,6 @@
 ---
 name: flow
-description: "Galvanized's concurrent-agent workflow: work inside your assigned jj workspace under worktrees/, coordinate through the index0 mailbox (.agents/inbox/), and run mutating git/jj commands only while your CWD is inside your own assigned worktree. Load when the session assigns you a fleet-agent identity (worktrees/<name>, .agents/inbox/<name>) or index-agent duties, or when asked how the flow / inbox / fleet protocol works."
+description: "Galvanized's concurrent-agent fleet workflow. Invoked as /flow <name> — e.g. /flow agent0 means you are assigned to workspace worktrees/agent0; /flow index0 spawns the index agent. Work inside your assigned jj workspace under worktrees/, run mutating git/jj commands only with CWD there and only on revisions you own, and coordinate through the index0 mailbox (.agents/inbox/). Also load when asked how the flow / inbox / fleet protocol works."
 ---
 
 # /flow — Galvanized's concurrent-agent workflow
@@ -14,23 +14,26 @@ still applies except the specific amendments listed in "Precedence" below.
 
 ## Step 0 — Establish your identity
 
-You never name yourself. Your identity comes from the brief that started the
-session: a workspace name. The three bindings:
+You never name yourself. Identity arrives from Nick's brief, canonically as
+the skill invocation: **`/flow <name>`** means *"I am assigned as
+`<name>`"* (e.g. `/flow agent0`), and **`/flow index0`** spawns the index
+agent. The three bindings:
 
-- **Workspace:** `worktrees/<name>/` — jj workspace `@<name>`
-  (e.g. workspace `agent0` lives at `worktrees/agent0/`).
+- **Workspace:** `worktrees/<name>/` — jj workspace `@<name>` (e.g.
+  `agent0` lives at `worktrees/agent0/`).
 - **Mailbox:** `.agents/inbox/<name>/` — created on demand inside the index
   workspace's checkout (see "Mailbox" for the exact physical path).
-- **Index agent:** the workspace `index0` (agent name `index0`) is the
-  coordination space where notes, documentation, tickets, and every agent's
-  mailbox live.
+- **Index agent:** the `/flow index0` invocation works in
+  `worktrees/index0/` — the coordination space where notes, documentation,
+  tickets, and every agent's mailbox live.
 
 Before acting, verify the assignment: `pwd` resolves inside
 `…/galvanized/worktrees/<your-name>/` **and** `jj workspace list` (safe
-anywhere) shows that path. If you have no assigned fleet identity, this skill
-is **not in force** for you — follow AGENTS.md's boot steps, stay read-only,
-and ask. A session must never invent an agent name or pick an unassigned
-workspace.
+anywhere) shows that path — `worktrees/index0` for the index agent. If the
+session carries no `/flow <name>` assignment (or an equivalent brief that
+names you), this skill is **not in force** for you — follow AGENTS.md's
+boot steps, stay read-only, and ask. A session must never invent an agent
+name or pick an unassigned workspace.
 
 ## The territory map
 
@@ -106,6 +109,22 @@ Meta-rules:
   and pushing belong to Nick only — **no fleet agent, including the index
   agent, ever pushes**. The index agent's `git fetch` commission is the one
   network exception; `jj git fetch`/`push` is banned outright.
+
+**Mutation ownership — a second axis beyond CWD.** Agents only ever mutate
+**their own work** (Nick, 2026-12-09). Rebasing your own stack onto current
+main is normal flow work: from your own workspace, `jj rebase -d main`
+(defaults to `-b @`, your line relative to the destination) rewrites the
+revisions between main's fork point and `@` — check `jj log` first that
+every revision it will sweep is yours, and if another agent has stacked
+revisions inside your line, stop and coordinate by mail instead. Equally
+fine: any mutation of revisions you authored in your own workspaces —
+rebase, squash, split, describe, abandon. What you avoid **at all costs**:
+destructive jj operations that edit revisions you don't own — above all
+anything **under main**: mainline history is Nick's alone to rewrite.
+Prefer revision-targeted forms (`jj rebase -r <your-rev> -d …`), and never
+use `--source/-s` or `--branch/-b` with anything but your own line tip.
+Backing out your own immediately-preceding operation with `jj undo` remains
+allowed (the op-log rule above).
 
 ## Mailbox — `.agents/inbox/`
 

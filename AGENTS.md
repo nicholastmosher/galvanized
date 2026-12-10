@@ -232,9 +232,11 @@ layout is fixed:
 - List current workspaces from any worktree: `jj workspace list`.
 - **Fleet work** — multiple cooperating agents, one workspace each under
   `worktrees/`, coordinating through the `index0` mailbox
-  (`.agents/inbox/`) — runs under the [`/flow` skill](.agents/skills/flow/SKILL.md),
-  which defines its own CWD/command rulebook. The rules below are the
-  baseline for sessions outside that fleet protocol.
+  (`.agents/inbox/`) — runs under the [`/flow`
+  skill](.agents/skills/flow/SKILL.md): start a fleet session as
+  `/flow <name>` (e.g. `/flow agent0`; `/flow index0` for the index agent).
+  It defines its own identity bindings and CWD/command rulebook. The rules
+  below are the baseline for sessions outside that fleet protocol.
 
 Rules:
 
