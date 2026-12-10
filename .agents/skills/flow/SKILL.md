@@ -90,6 +90,10 @@ commission, run from `worktrees/index0/`).
 `jj log`, `st`/`status`, `diff`, `show`, `evolog`, `interdiff`,
 `file show`/`list`, `workspace list`/`root`, `bookmark list`,
 `config list`, `resolve --list`, `op log`/`op show`, `help`, `version`.
+Run every jj (and git) read command with the global `--no-pager` flag
+first (e.g. `jj --no-pager log`) so an interactive pager can never block
+a session turn waiting for a keypress — an agent shell that hangs has no
+human to press q (ratified by Nick, 2026-12-10).
 
 **Mutating git (forbidden for the fleet in every context):** `git add`/
 `rm`/`mv`, `commit`, `checkout`/`switch`, `reset`/`restore`/`revert`,
@@ -106,6 +110,10 @@ for raw git mutators — use jj instead.
 `blame`, `ls-files`, `rev-parse`, `grep`, `branch` (bare listing).
 
 Meta-rules:
+
+- **Never let a pager block a turn.** `jj --no-pager <command>` for every
+  jj invocation (and `git --no-pager` per AGENTS.md); agents have no
+  keyboard to quit a pager with.
 
 - **If you cannot confidently classify a command, treat it as mutating.**
   Run it from your own worktree or not at all. `--help` / `man` before an
