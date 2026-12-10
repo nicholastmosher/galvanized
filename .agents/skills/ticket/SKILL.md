@@ -108,10 +108,11 @@ inferred claims INFERRED.>
 <Numbered questions for anything shape- or security-shaped. If none,
 write "None — proceed as proposed once Nick reviews.">
 
-## Verification plan
+## Verification
 
 <What must be checked: cargo fmt / clippy / test for the touched
-crates; runtime smoke if the change is behavioral.>
+crates; runtime smoke if the change is behavioral. At filing this is
+the plan; after landing, record what was actually run and seen pass.>
 ```
 
 Rules for the body:
@@ -126,10 +127,15 @@ Rules for the body:
   on Nick").
 - The five required sections are `## Why`, `## Current state (anchors —
   re-derive before leaning on)`, one design/plan section named for what
-  it is, `## Design questions for Nick`, and `## Verification plan`.
-  `## Verification plan` is the canonical verification section name
-  (bare `## Verification` headers are renamed on touch). Richer archival
-  sections (`TL;DR`, ruled `Decisions for Nick`, `Out of scope`, landing
+  it is, `## Design questions for Nick`, and `## Verification`. The
+  verification section is canonically `## Verification` (26 of 28
+  corpus tickets; at filing it holds the plan, after landing the
+  executed results); `## Verification plan` is a tolerated one-off
+  variant (002/005). Existing tickets keep historical body-section
+  names as their record — `## Problem` and summary-first structures
+  are grandfathered Why- and design-slot equivalents, not violations;
+  new tickets use the canonical names. Richer archival sections
+  (`TL;DR`, ruled `Decisions for Nick`, `Out of scope`, landing
   narratives) are allowed additions — inline `**Status:**` headers are
   the norm, not `## Status` sections.
 - Anything security- or privacy-adjacent is said so prominently in "Why"
