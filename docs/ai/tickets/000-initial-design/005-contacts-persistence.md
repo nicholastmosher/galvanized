@@ -1,6 +1,8 @@
 # T5 — Contacts persistence (ProfileID + last-known EndpointId)
 
-**Status:** DRAFT
+**Status:** SUPERSEDED (recorded 2026-12-10) — contacts persistence landed
+differently: contacts/0 plus the synced namestore/directory docs
+(002/008, 2026-12-03; 003/003).
 **Depends on:** T2 (soft — can ship on explicit `cx.willow()` first,
 migrate to `EntryHandle` when T2 lands)
 

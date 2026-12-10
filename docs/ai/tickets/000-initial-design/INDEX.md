@@ -4,6 +4,13 @@ This directory holds the work units for the current arc: building the
 foundation (Vault → capabilities → Willow FS → p2p messaging → automerge
 gating → Contacts app) that the rest of the platform stacks on.
 
+> **This arc is SUPERSEDED (recorded 2026-12-10).** The 2026-11-10
+> adoption ruling (`002/001`; DECISIONS same day) replaced the Willow-based
+> foundation design with the Subduction/Keyhive stack, and the vault
+> foundation landed through `002/008` (`galvanized-vault` /
+> `galvanized-store`, 2026-12-03). Rows are kept for the record; each
+> points at what replaced it.
+
 Each ticket is a self-contained markdown file. Read the ticket before
 picking up the work; the "Current state" anchors are load-bearing and
 re-derive line numbers before you lean on them.
@@ -42,8 +49,19 @@ Rules:
 - Each arc folder gets its own `INDEX.md` with the dependency graph and
   status table for that arc. The top-level `tickets/` directory holds
   no ticket files directly — only arc folders.
+- Every `YYY-<ticket-name>.md` file in an arc appears in its INDEX
+  status table — no unlisted strays. Arc-supporting non-ticket docs
+  (`BRAINSTORM.md`, `SPEC.md`) are allowed alongside, without `YYY`
+  names.
+- `YYY` prefixes are unique per arc; a collision is fixed by renumbering
+  the stray to the next free number and updating its references in the
+  same edit.
 - When starting a new arc, create `XXX-brief-description/` with an
   `INDEX.md` and add tickets as `YYY-<ticket-name>.md` starting at `001`.
+- New tickets are commonly filed through the project's `/ticket` agent
+  skill (`.agents/skills/ticket/`), which follows this convention: it
+  routes the work, picks the arc and name, writes the ticket as
+  `DRAFT`, and syncs the arc `INDEX.md` in the same edit.
 
 ## Working order & dependencies
 
@@ -78,13 +96,23 @@ graph TD
   (a clean ping request/response), but a minimal ping can be done on the
   existing contacts control stream if T3 is delayed.
 
-## Status legend
+## Status legend (canonical for all arcs)
 
 - `DRAFT` — written, awaiting Nick's feedback.
 - `REFINED` — Nick has signed off the shape; ready to pick up.
+- `DECIDED` — Nick has ruled on the core question; follow-on
+  implementation tickets may still be DRAFT.
 - `IN_PROGRESS` — being implemented.
-- `BLOCKED` — waiting on a decision or another ticket.
 - `DONE` — implemented & verified.
+- `SUPERSEDED` — replaced by later work or a ruling; kept on disk,
+  struck through in the INDEX row, one-line pointer to what replaced it.
+  Read for context, not for work.
+- `DECLINED` — considered and rejected; kept on disk, struck through in
+  the INDEX row, one line on why.
+
+Arc INDEXes point here rather than duplicating the vocabulary. Blocking
+is a qualifier, not a status: write the real status plus its reason
+("DRAFT — blocked on Nick").
 
 ## Open design questions surfaced by these tickets
 
@@ -98,11 +126,11 @@ should move to `DECISIONS.md` once ruled on.
 
 | ID  | Title                                          | Status   | Depends on     |
 |-----|------------------------------------------------|----------|----------------|
-| T1  | Vault as authority root + capability foundation | DRAFT (Q4 confirmation) | —              |
-| T2  | Willow FS object binding (`Willowize`/`EntryHandle`) | REFINED  | T1             |
-| T3  | p2p message-passing framework                  | DRAFT    | T1 (loose)     |
-| T4  | Capability-gated automerge shared objects      | DRAFT    | T1, T3         |
-| T5  | Contacts persistence (ProfileID + last EndpointId) | DRAFT  | T2 (soft)      |
-| T6  | Contacts auto-reconnect + ping display        | DRAFT    | T5, T3         |
-| T7  | `CapCell`-aware view wrapper (auto-hide on lock) | DRAFT   | T1             |
-| T8  | Revisit schema management for `Willowize`      | DRAFT    | T2             |
+| T1  | ~~Vault as authority root + capability foundation~~ | **SUPERSEDED** (recorded 2026-12-10) — vault foundation landed via 002/008 (2026-12-03) on the adopted stack (002/001, 2026-11-10) | —              |
+| T2  | ~~Willow FS object binding (`Willowize`/`EntryHandle`)~~ | **SUPERSEDED** (recorded 2026-12-10) — Willow substrate replaced by the adoption (002/001); the seam question persists in OPEN_QUESTIONS | T1             |
+| T3  | ~~p2p message-passing framework~~ | **SUPERSEDED** (recorded 2026-12-10) — landed as the Subduction Iroh `ProtocolHandler` (002/003) | T1 (loose)     |
+| T4  | ~~Capability-gated automerge shared objects~~ | **SUPERSEDED** (recorded 2026-12-10) — first by arc 001, then by the adoption (002/001) | T1, T3         |
+| T5  | ~~Contacts persistence (ProfileID + last EndpointId)~~ | **SUPERSEDED** (recorded 2026-12-10) — contacts/0 + namestore/directory docs landed (002/008, 003/003) | T2 (soft)      |
+| T6  | ~~Contacts auto-reconnect + ping display~~ | **SUPERSEDED** (recorded 2026-12-10) — redial/reconnect bookkeeping landed via the contacts flows (002/005, 003/003) | T5, T3         |
+| T7  | ~~`CapCell`-aware view wrapper (auto-hide on lock)~~ | **SUPERSEDED** (recorded 2026-12-10) — capability-UI direction superseded by the adoption; interface work lives in 003-nsh-ui-flows | T1             |
+| T8  | ~~Revisit schema management for `Willowize`~~ | **SUPERSEDED** (recorded 2026-12-10) — directory schema v4 landed via 003/003 item B (2026-12-05) | T2             |

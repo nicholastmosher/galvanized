@@ -1,6 +1,7 @@
 # T6 — Contacts auto-reconnect + ping display
 
-**Status:** DRAFT
+**Status:** SUPERSEDED (recorded 2026-12-10) — reconnect/redial bookkeeping
+landed via the contacts flows (002/005; 003/003, 2026-12-05).
 **Depends on:** T5 (persisted last-known EndpointId), T3 (clean ping
 request/response — or fall back to the contacts control stream)
 

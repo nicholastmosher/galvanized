@@ -1,6 +1,9 @@
 # 008 — Read-only `SyncMode` (fast follow)
 
-**Status:** DRAFT (deferred — explicit fast follow per ruling #5)
+**Status:** SUPERSEDED (recorded 2026-12-10) — the from-scratch
+`galvanized-sync` direction was replaced by the Subduction/Keyhive stack
+(ruling 2026-11-10; 002/001, DECISIONS same day). Read-only enforcement
+landed via write-side guards (002/006).
 **Depends on:** 001 (`SyncMode` plumbing lands with the engine core)
 
 ## Why

@@ -72,13 +72,17 @@ across docs. Test-infra flake, not a code defect; serial is the clean
 verification for that module.
 
 **Handing to next session:**
-- **Item B next slice**: the per-contact page body — metadata editor
-  (phone/email/notes → the v4 record fields), petname set/replace/remove,
-  [Redial] via `connect_from_card` + stored ticket, their-card [Copy],
-  Remove Contact (confirm → revoke-all → unregister → unpin), shared-
-  documents section (read-only), then the D3 **three-tab split** (Contacts/
-  Documents/Settings; hover popups after the split).
-- **Nick's GUI verification:** two peers — restart (same address), rotate →
-  notify pass, press a row → page stub, exchange tickets both ways.
-- 008 remainders: multi-peer restart/kill smoke w/ `--peer` dirs; Q2
-  compact cadence; then Onomancy 002 scope ruling.
+- **Item B is CODE-COMPLETE** (page body landed — see ticket 003): remaining
+  UI work = the D3 **three-tab split** (Contacts/Documents/Settings;
+  re-home the address book + connections sections + identity/settings
+  controls) then hover popups on rows.
+- **Nick's GUI verification (the whole contacts surface):** exchange tickets
+  both ways; rows appear live; press row → page (identity copy, their-ticket
+  copy, address line, REDIAL); type phone/notes → persists across restart;
+  set/remove petname → row label updates; shared-documents section shows
+  their access levels; REMOVE → confirm → their grants revoked (verify a
+  revoked peer stops syncing), record gone, vault reseals. PLUS the endpoint
+  identity checks from item C (same address across restart, rotate → first
+  dial teaches contacts).
+- 008 remainders: multi-peer restart/kill smoke w/ `--peer` dirs; Q2 compact
+  cadence; then Onomancy 002 scope ruling.

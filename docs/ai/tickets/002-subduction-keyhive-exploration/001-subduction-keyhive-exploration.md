@@ -1,7 +1,9 @@
 # 001 — Subduction + Keyhive exploration & adoption decision
 
-**Status:** DRAFT — blocked on Nick. This is a decision-framing briefing, not
-an implementation plan. Nothing here is a ruling.
+**Status:** DECIDED — Nick ruled "use the stack" (2026-11-10; recorded in
+`docs/ai/memory/DECISIONS.md`, 2026-11-10, and built out as this arc's
+implementation tickets 003–008). The briefing below is decision history:
+the adopt record carries forward.
 **Depends on:** —
 
 ## Why

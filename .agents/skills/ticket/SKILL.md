@@ -65,7 +65,10 @@ Decide where the described work belongs. Route in this order:
 - Filename: `YYY-kebab-case-descriptive-name.md`. Name it after the work
   (what will exist / change when done), not its process ("port of...",
   "investigate..." are allowed but weaker). The path is the ticket's ID —
-  it must be readable without opening the file.
+  it must be readable without opening the file. Each `YYY` is unique
+  within the arc; if a collision ever exists (arc `002` had two `004`s),
+  the next free number wins — renumber the stray and update its references
+  in the same edit.
 - If the ticket continues landed work described in an existing ticket
   (an arc's item A/B/C pattern), prefer **filing into that existing
   ticket** (`IN_PROGRESS` + scoped continuation in its Status/Proposal)
@@ -81,7 +84,8 @@ can, and say "unresolved" where you can't):
 
 **Status:** DRAFT
 **Depends on:** <ticket paths or —>
-**Blocks:** <ticket paths or —>
+**Blocks:** <ticket paths; omit when nothing depends on this ticket —
+blocks-info lives in the dependents' Depends on>
 
 ## Why
 
@@ -93,10 +97,11 @@ and describe observed behavior, not only intent.>
 <file:line anchors for the code this touches, re-derived at write time
 against the active worktree. If there are none, write so explicitly.>
 
-## Proposal
+## <Design/plan section — named for what it is>
 
-<The shape in as much detail as is honest — including the parts still
-open. Mark inferred claims INFERRED.>
+<`Proposal`, `Design`, `Mechanism`, `Implementation plan`, `Records`,
+whatever the work honestly is — including the parts still open. Mark
+inferred claims INFERRED.>
 
 ## Design questions for Nick
 
@@ -112,7 +117,21 @@ crates; runtime smoke if the change is behavioral.>
 Rules for the body:
 
 - New tickets are **DRAFT**. Never self-assign `DECIDED`/`REFINED` —
-  only Nick's explicit sign-off upgrades a status.
+  only Nick's explicit sign-off upgrades a status. `SUPERSEDED` is set
+  only by executing an already-recorded ruling or landing — cite it.
+- The status vocabulary is defined canonically in the folder convention
+  (`000-initial-design/INDEX.md`, "Status legend"): `DRAFT`, `REFINED`,
+  `DECIDED`, `IN_PROGRESS`, `DONE`, `SUPERSEDED`, `DECLINED`. `BLOCKED`
+  is retired — write the real status plus a qualifier ("DRAFT — blocked
+  on Nick").
+- The five required sections are `## Why`, `## Current state (anchors —
+  re-derive before leaning on)`, one design/plan section named for what
+  it is, `## Design questions for Nick`, and `## Verification plan`.
+  `## Verification plan` is the canonical verification section name
+  (bare `## Verification` headers are renamed on touch). Richer archival
+  sections (`TL;DR`, ruled `Decisions for Nick`, `Out of scope`, landing
+  narratives) are allowed additions — inline `**Status:**` headers are
+  the norm, not `## Status` sections.
 - Anything security- or privacy-adjacent is said so prominently in "Why"
   and blocks implementation pending Nick.
 - No invented defaults: state what you inferred, and don't write
@@ -122,6 +141,9 @@ Rules for the body:
 
 In the same edit as writing the ticket:
 
+- Every ticket file in the arc appears in the INDEX table — no unlisted
+  strays (a brainstorm that isn't tracked work does not carry a `YYY`
+  name).
 - Append a row to the arc's status table (ID = the `YYY` prefix, title,
   status `DRAFT`, dependencies).
 - If the ticket depends on other tickets in the arc, extend the mermaid
@@ -141,6 +163,10 @@ In the same edit as writing the ticket:
 - Work considered and rejected gets a `DECLINED` status: kept on disk,
   struck through in the INDEX row, one line on why (same pattern as the
   Goodies registry's declined entries).
+- Work replaced by later work or a ruling gets `SUPERSEDED`: kept on
+  disk, struck through in the INDEX row, one-line pointer to what
+  replaced it (ticket path or ruling date) — like `DECLINED`, but the
+  record carries forward: read it for context, not for work.
 
 ## Boundaries
 

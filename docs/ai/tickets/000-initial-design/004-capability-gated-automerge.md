@@ -1,6 +1,7 @@
 # T4 — Capability-gated automerge shared objects
 
-**Status:** DRAFT
+**Status:** SUPERSEDED (recorded 2026-12-10) — superseded first by arc 001,
+then by the stack adoption (002/001, 2026-11-10).
 **Depends on:** T1 (signed-data capabilities), T3 (p2p messaging, for
 capability exchange over the peer boundary)
 

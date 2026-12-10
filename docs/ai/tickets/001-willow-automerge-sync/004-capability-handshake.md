@@ -1,6 +1,9 @@
 # 004 — Capability handshake + new protocol/ALPN
 
-**Status:** REFINED (shape signed off by Nick, 2026-11-01; ready to pick up)
+**Status:** SUPERSEDED (recorded 2026-12-10) — the from-scratch
+`galvanized-sync` direction was replaced by the Subduction/Keyhive stack
+(ruling 2026-11-10; 002/001, DECISIONS same day). The design record
+(rulings, seams) carried into the adopted stack; see arc 002's INDEX.
 **Depends on:** 001 (engine + authenticator seam), 002 (cap object), 003
 (store sources caps)
 

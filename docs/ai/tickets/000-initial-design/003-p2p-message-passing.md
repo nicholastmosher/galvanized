@@ -1,6 +1,7 @@
 # T3 — p2p message-passing framework
 
-**Status:** DRAFT
+**Status:** SUPERSEDED (recorded 2026-12-10) — the p2p seam landed as the
+Subduction Iroh `ProtocolHandler` (002/003, 2026-11-10).
 **Depends on:** T1 (loose — profile-scoped authority), `plugin-p2p` actor
 
 ## Why

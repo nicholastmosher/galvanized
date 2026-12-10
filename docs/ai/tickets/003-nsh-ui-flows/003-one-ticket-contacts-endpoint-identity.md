@@ -1,16 +1,15 @@
 # 003 — One ticket: combined contact/connection flow + a first-class address book + endpoint identity (re-port of the `yto` arc onto the current tree)
 
-## Status
-
-IN_PROGRESS — A LANDED 2026-12-03; item C LANDED 2026-12-05; **item B's
-first slice LANDED 2026-12-05** (the scoped reconciliations below ruled:
-D1-a + petname-as-record-field + D3-tabs; directory schema v4, the
-per-contact status bridge, pressable address-book rows, and the per-contact
-page stub). Remaining in B: the full per-contact page body (002 port:
-metadata editor, petname actions, redial, copy, remove) and the D3 tab
-split. Scoped against the current tree (`@`, 2026-12-03+, post ticket 008
-window: vault persistence, immediate boot materialization, synced namestore
-+ directory docs).
+**Status:** IN_PROGRESS — A LANDED 2026-12-03; item C LANDED 2026-12-05; item B's first
+slice LANDED 2026-12-05 (schema v4, status bridge, pressable rows, page
+stub, tracked reads); **item B's page body LANDED 2026-12-05**: the full
+per-contact page — their-ticket [Copy] + [Redial] (unified dial bookkeeping
+with the boot redial), petname set/replace/remove (record field), private
+metadata editor (phone/email/notes write-through), shared-documents probe
+(read-only, effect-guarded), and Remove Contact (confirm → revoke-all →
+remove → snapshot → close; failures surfaced, removal continues — the 002
+rule). Remaining: the D3 three-tab split (re-home rows + page), hover
+popups, and Nick's GUI verification of the whole contacts surface.
 
 ## What `yto` proved (the idea to replicate)
 
@@ -73,7 +72,7 @@ window: vault persistence, immediate boot materialization, synced namestore
 
 ### Implementation status
 
-- **A — TICKET + CONSENT: LANDED (2026-12-03).** One ticket
+- **A — TICKET + CONSENT: LANDED (2026-12-03).**
   `ConnectionCard { keyhive_id, endpoints }` (base32, the ONLY card —
   the old bytes-embedded shape retired); `ConnectionCard::from_str`
   decode; `connect_from_card` (verified dial → `galvanized/contacts/0`
@@ -126,6 +125,28 @@ drill-in page stub (Back, identity full-key copy, live state, ticket
 presence) that replaces the roster while open, as 002 rules. The full page
 body (notes editor, petname actions, redial, remove, shared-documents
 section) is the next slice.
+
+**Page body LANDED (2026-12-05, same day):** the ruled per-contact page in
+full — identity + full-key [Copy]; their-ticket [Copy] + [Redial]
+(`spawn_dial_and_bookkeep`: ONE bookkeeping source for the paste flow, the
+boot redial, and the page — re-aims stored tickets, tracks reachability,
+re-seals the vault after exchanges); petname [Set]/[Remove] on the record
+field (Set replaces, Remove writes empty — display falls back); private
+metadata editor (phone/email/notes — `write_through_input`: every change
+writes the directory doc immediately, upsert keeps the rest; inputs seeded
+from the record snapshot and read untracked so typing never rebuilds the
+page under itself); shared-documents probe (read-only, 002 mechanics 9:
+effect + `access_for_doc` over the doc list, writes guarded to the still-
+open contact, cleared on close); Remove Contact (confirm dialog →
+`revoke_member_everywhere` — NEW on `KeyhiveHandle` — failures surfaced,
+removal continues; `DirectoryBinding::remove_contact` (idempotent doc-op);
+record, petname and metadata go together; vault snapshot re-sealed; page
+closes). The page reads the record snapshot untracked (KNOWN_TRAPS:
+tracked record reads would rebuild the metadata inputs under every
+keystroke); live pieces (connection state, shared docs) are reactive
+closures. Petname/namestore reads (`petnames_view`, doc-list petname
+decoration) got the signal-copy-out-of-Stored fix — pins now update the
+rows live.
 Rows (status dot + display name / petname / short key + state), press →
 per-contact page: identity (full key + Copy), their card [Copy],
 connection line (endpoint address as just another field, like a phone

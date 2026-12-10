@@ -1,6 +1,7 @@
 # T8 — Revisit schema management for `Willowize`
 
-**Status:** DRAFT
+**Status:** SUPERSEDED (recorded 2026-12-10) — directory schema management
+landed as schema v4 via 003/003 item B (2026-12-05).
 **Depends on:** T2 (lands the `Willowize` bound with `JsonSchema` as a
 stand-in)
 

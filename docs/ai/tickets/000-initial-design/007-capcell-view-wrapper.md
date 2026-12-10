@@ -1,6 +1,8 @@
 # T7 — GPUI `CapCell`-aware view wrapper (auto-hide on lock/timeout)
 
-**Status:** DRAFT
+**Status:** SUPERSEDED (recorded 2026-12-10) — superseded by the adopted
+stack (002/001, 2026-11-10); interface work moved to the NSH UI layer
+(003-nsh-ui-flows).
 **Depends on:** T1 (the `CapCell<T, P, S>` primitive in `strict-cap`)
 
 > **Note:** Spawned at T1 refinement (Nick, this session) to keep the

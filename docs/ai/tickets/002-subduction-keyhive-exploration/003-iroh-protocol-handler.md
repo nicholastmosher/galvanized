@@ -1,7 +1,9 @@
 # 003 — Iroh `ProtocolHandler` for Subduction: implementation investigation
 
-**Status:** REFINED — all 8 decisions ruled by Nick (2026-11-10); the two
-compat probes (A, B) are the next agent-runnable step before implementation.
+**Status:** DONE — both compat probes and the handler implementation
+LANDED (2026-11-10; re-pinned post-pull the same day) with all 8 decisions
+ruled by Nick. The handler is exercised end-to-end by 005–007's runtime
+smokes.
 **Depends on:** 001 (the adopt decision is now made — Nick ruled "use the stack");
 this ticket turns that ruling into the first concrete build step.
 

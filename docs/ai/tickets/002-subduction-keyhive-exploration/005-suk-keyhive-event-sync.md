@@ -1,9 +1,10 @@
 # 005 — SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize
 
-**Status:** REFINED — Nick ruled all five decisions (chat, 2026-11-28:
-Q1-A, Q2-A, Q3-A, Q4-A, Q5 "A now, B later"; recorded verbatim in
-`docs/ai/memory/DECISIONS.md`, 2026-11-28 entry). Implementation authorized;
-P0 items are the starting point.
+**Status:** DONE — implemented 2026-11-28 and runtime-verified by Nick's
+two-peer smoke (connect, contacts, create + grant, fetch works iff granted,
+fetch refused iff not). All five decisions were ruled 2026-11-28 (verbatim
+in `docs/ai/memory/DECISIONS.md`); the write-side gap the smoke exposed
+became ticket 006.
 **Depends on:** 003 (the Iroh handler — landed). Unblocks 004
 (live-document sync: nothing syncs until fetch/put gate open) and 004 UX
 (domain modeling assumed grants propagate). Supersedes nothing.
@@ -282,5 +283,5 @@ compiles `Sendable` on the engine thread like the rest of NSH.
 
 Encrypted content transport, persistence of keyhive state, relay
 orchestration, Onomancy/SUK contact-card integration, UI polish for
-membership display. Each has a named follow-on above; 004-domain-modeling
-(arch `002`) overlaps on UX and should be read before UI work.
+membership display. Each has a named follow-on above; 009-domain-modeling
+(arc `002`) overlaps on UX and should be read before UI work.

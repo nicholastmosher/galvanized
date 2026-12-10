@@ -1,12 +1,10 @@
 # 002 — Contact full page (address book view + per-contact page)
 
-## Status
-
-REFINED — all five open questions ruled by Nick on 2026-11-28 (rulings in
-[`DECISIONS`](../../memory/DECISIONS.md), 2026-11-28). **Implemented
-2026-11-28**: all unit + probe tests green; pending Nick's two-peer hand
-verification before DONE. Scoping written against the code as of
-`Add galvanized/contacts/0 protocol` (suwllkun, 2026-11-28) and the
+**Status:** IN_PROGRESS — implemented 2026-11-28 (all unit + probe tests
+green) with all five open questions ruled by Nick (rulings in
+[`DECISIONS`](../../memory/DECISIONS.md), 2026-11-28), pending Nick's
+two-peer hand verification before DONE. Scoping written against the code
+as of `Add galvanized/contacts/0 protocol` (suwllkun, 2026-11-28) and the
 2026-11-24/25 rulings.
 
 ## Problem

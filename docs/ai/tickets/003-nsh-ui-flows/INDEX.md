@@ -14,14 +14,24 @@ Documents & Permissions.
 > namestore docs, immediate boot). Ticket 003 scopes re-porting the arc's
 > ideas onto the current tree and reconciling them with the newer rulings.
 
-## Status legend
+## Statuses
 
-- `DRAFT` — written, awaiting Nick's feedback.
-- `DECIDED` — Nick has ruled; implementation tickets may follow.
-- `REFINED` — signed off; ready to pick up.
-- `IN_PROGRESS` — being implemented.
-- `BLOCKED` — waiting on a decision or another ticket.
-- `DONE` — implemented & verified.
+Defined canonically in the folder convention
+([`../000-initial-design/INDEX.md`](../000-initial-design/INDEX.md),
+"Status legend").
+
+## Dependency graph
+
+```mermaid
+graph TD
+    T1[001: contacts / connections / documents flows]
+    T2[002: contact full page]
+    T3[003: one-ticket contacts + endpoint identity]
+
+    T1 --> T2
+    T2 --> T3
+    S008[002/008: persistence, landed] --> T3
+```
 
 ## Tickets
 
@@ -29,7 +39,7 @@ Documents & Permissions.
 |-----|-------|--------|------------|
 | 001 | Contacts, Connections & Documents: domain model and user flows | REFINED (all 5 decisions ruled by Nick; implemented at `yto`) | — |
 | 002 | Contact full page (address book view + per-contact page) | IN_PROGRESS (implemented at `yto`; pending hand verification) | 001 |
-| 003 | One ticket: combined contact/connection flow + first-class contacts + endpoint identity on the current tree | IN_PROGRESS — **A LANDED 2026-12-03** (one ticket `{keyhive_id, endpoints}`, consent both sides via InviteRequest+alert, `galvanized/contacts/0` exchange on one endpoint, unified paste flow, two-peer dial test `dial_flow_two_peer_gate_admits` green incl. bilateral grants); **C LANDED 2026-12-05** (endpoint secret persisted in the vault payload, explicit Get-a-New-Address rotation button, symmetric contacts/0 endpoint-line exchange, answering side now holds a ticket, unreachable contacts surfaced); **B's FIRST SLICE LANDED 2026-12-05** (schema v4 petname/metadata fields, status bridge, pressable rows, page stub; D1/D3 ruled); B remainder: full page body + tab split | 001, 002 (ideas), 008 (tree) |
+| 003 | One ticket: combined contact/connection flow + first-class contacts + endpoint identity on the current tree | IN_PROGRESS — **A LANDED 2026-12-03** (one ticket `{keyhive_id, endpoints}`, consent both sides via InviteRequest+alert, `galvanized/contacts/0` exchange on one endpoint, unified paste flow, two-peer dial test `dial_flow_two_peer_gate_admits` green incl. bilateral grants); **C LANDED 2026-12-05** (endpoint secret persisted in the vault payload, explicit Get-a-New-Address rotation button, symmetric contacts/0 endpoint-line exchange, answering side now holds a ticket, unreachable contacts surfaced); **B LANDED 2026-12-05** (schema v4 + status bridge + pressable rows + the FULL per-contact page: ticket copy/redial via unified dial bookkeeping, petname set/remove, private metadata editor, shared-docs probe, Remove Contact with revoke-all; Stored-read fix for the petname reads). Remaining: D3 three-tab split + hover popups + Nick's GUI verification | 001, 002 (ideas), 008 (tree) |
 
 ## Relationship to other arcs
 

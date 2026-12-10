@@ -1,6 +1,9 @@
 # 006 — Revocation via `CapabilityStore` tombstones
 
-**Status:** DRAFT
+**Status:** SUPERSEDED (recorded 2026-12-10) — the from-scratch
+`galvanized-sync` direction was replaced by the Subduction/Keyhive stack
+(ruling 2026-11-10; 002/001, DECISIONS same day). The design record
+(rulings, seams) carried into the adopted stack; see arc 002's INDEX.
 **Depends on:** 002 (cap nonce), 003 (`CapabilityStore` + index doc), 005
 (gating consults the revocation view)
 

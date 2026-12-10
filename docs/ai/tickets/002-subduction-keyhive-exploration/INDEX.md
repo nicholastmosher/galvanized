@@ -21,15 +21,15 @@ that problem space — that may change the build-vs-adopt calculus. It does
 **not** assume the answer; it lays out what was found and what it would cost
 to adopt, then asks Nick.
 
-## Status legend
+## Statuses
 
-- `DRAFT` — written, awaiting Nick's feedback.
-- `DECIDED` — Nick has ruled on the core question; follow-on implementation
-  tickets may still be DRAFT.
-- `REFINED` — Nick signed off the shape; ready to pick up.
-- `IN_PROGRESS` — being implemented.
-- `BLOCKED` — waiting on a decision or another ticket.
-- `DONE` — implemented & verified.
+Defined canonically in the folder convention
+([`../000-initial-design/INDEX.md`](../000-initial-design/INDEX.md),
+"Status legend"). Arc note: `DECIDED` here means Nick ruled on the core
+question — the follow-on implementation tickets (003–008) were filed
+separately.
+
+## Dependency graph
 
 ## Tickets
 
@@ -43,12 +43,38 @@ to adopt, then asks Nick.
 | 006 | Write-side access enforcement: Edit-gated materialization + editor guard | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 005 |
 | 007 | E2EE content: seal at publish, decrypt at render | DONE (implemented + runtime-verified by Nick, 2026-11-28, incl. true relay hop) | 004/005/006 |
 | 008 | Persistence: survive a restart | IN_PROGRESS (pure crates + NSH wrapper + startup sweep landed; headless restart tests green; doc-persistence root cause fixed 2026-12-03; boot materialization immediate same day; namestore + directory docs landed same day; multi-peer restart smoke + Q2 compact cadence remain) | 007; pairs with Onomancy 002, vault |
+| 009 | UX & domain-modeling brainstorm (renumbered from duplicate `004` on 2026-12-10) | DRAFT (brainstorm, not a spec) | 001 (adopt), 003 (landed) |
 
-> Note: `004-domain-modeling.md` (UX & domain-model brainstorm, DRAFT) exists
-> in this folder but is not listed here; numbering currently has two `004`s.
-> Ticket 005 takes the next free number; 006 covers the write-side gap found
-> in 005's runtime smoke (Read peers could write), ruled Option 1 on
+> Note: the brainstorm ticket formerly `004-domain-modeling.md` was
+> renumbered to `009-domain-modeling.md` on 2026-12-10 to clear the arc's
+> two-`004` collision. 006 covers the write-side gap found in 005's
+> runtime smoke (Read peers could write), ruled Option 1 on
 > 2026-11-28 (read-time Edit-gated materialization + editor guard).
+
+```mermaid
+graph TD
+    T1[001: exploration and adopt decision]
+    T2[002: Onomancy name system]
+    T3[003: Iroh ProtocolHandler]
+    T4[004: live-document sync]
+    T5[005: SUK keyhive-event sync]
+    T6[006: write-side enforcement]
+    T7[007: E2EE content]
+    T8[008: persistence]
+    T9[009: domain-modeling UX]
+
+    T1 --> T2
+    T1 --> T3
+    T1 --> T9
+    T3 --> T4
+    T3 --> T5
+    T3 --> T9
+    T5 --> T6
+    T4 --> T7
+    T5 --> T7
+    T6 --> T7
+    T7 --> T8
+```
 
 ## Relationship to other arcs
 

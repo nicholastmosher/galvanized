@@ -373,3 +373,55 @@ scoped reconciliations for porting 001/002's Contacts UI onto this tree:
 3. **D3 → three tabs (Contacts / Documents / Settings)** as ruled at
    `yto`; the first slice lands the status bridge + pressable rows on the
    current dashboard, re-homed under the tab split next.
+
+## 2026-12-09 — RATIFIED (/ticket skill: filing discipline)
+Nick's rulings (chat, 2026-12-09), verbatim, on the proposal to draft a
+project-local `/ticket` agent skill (`.agents/skills/ticket/`) for
+filing and maintaining [`docs/ai/tickets/`](../tickets/) work units:
+
+1. "New-arc autonomy off" — the skill never creates new arc folders on
+   its own; new arcs are propose-and-wait, always.
+2. "Auto-invocation is on, but update the skill to say that it can
+   detect and _ask_ whether an idea is a good candidate for a ticket, it
+   should never write a ticket without first asking, unless I explicitly
+   wrote `/ticket`" — in auto-detected runs the skill only assesses
+   candidacy and asks with a filing proposal; nothing is written without
+   Nick's go-ahead. An explicit `/ticket` run files directly.
+3. "Declined status is fine" — `DECLINED` is a ticket status: kept on
+   disk, struck through in the arc INDEX row, one line on why.
+
+## 2026-12-09 — RATIFIED (/flow skill: concurrent-agent fleet workflow)
+Nick's rulings (chat, 2026-12-09), verbatim, on the drafted fleet-workflow
+skill [`.agents/skills/flow/SKILL.md`](../../.agents/skills/flow/SKILL.md)
+(jj workspaces under `worktrees/`, index0 mailbox, CWD command rulebook):
+
+1. "Keep" — skill lives at `.agents/skills/flow/SKILL.md` (directory form,
+   matching Zed skill discovery), not the flat `flow.SKILL.md` he first
+   named.
+2. "Confirm" — the canonical mailbox is write-direct into the index0
+   workspace's checkout (`worktrees/index0/.agents/inbox/`); own-worktree
+   and root copies are never trusted.
+3. "Bless, good idea" — per-sender message subdirectories
+   (`.agents/inbox/<receiver>/<sender>/NNNN-…`) over flat numbering.
+4. "Index agent may run `jj workspace add` to create new agent worktrees."
+5. "Yes, patch that section" — AGENTS.md's Worktrees section now points at
+   the `/flow` skill; its stale path (`…/nicholastmosher/worktrees/gzedX`,
+   missing the repo segment, `workspace create` syntax) fixed in place.
+6. "No fleet push, agents should never push. The index agent may decide to
+   `git fetch` any remotes at any time" — pushing is Nick-only, always; the
+   index agent's `git fetch` (CWD index0) is the sole network exception.
+7. "Maybe a 1 hour cap on sleep intervals, can you do sub-minute sleeps?"
+   — index-agent sleeps capped at one hour; sub-minute wakes are possible
+   (fractional `sleep`), answered as: yes, sleep is an ordinary blocking
+   terminal command, the real floor is turn cost.
+
+## 2026-12-09 — RATIFIED (/flow skill: invocation + mutation ownership)
+Two follow-up rulings (chat, 2026-12-09), verbatim:
+
+1. "The invocation for the flow skill should expect to be called like
+   `/flow agent0`, which is to be interpreted as 'I am assigned as agent0',
+   also valid is `/flow index0` to spawn the index agent."
+2. "Agents should only ever mutate their own work, such as rebasing a stack
+   of revisions it's been working on onto main. But agents should avoid at
+   all costs performing something like a destructive `jj rebase` that edits
+   a revision under main, only I can do that."

@@ -1,8 +1,10 @@
 # T1 — Vault as authority root + capability foundation
 
-**Status:** REFINED
+**Status:** SUPERSEDED (recorded 2026-12-10) — the vault foundation landed
+as `galvanized-vault` + `galvanized-store` via 002/008 (2026-12-03) on the
+adopted Keyhive stack (002/001, ruling 2026-11-10).
+
 **Depends on:** —
-**Blocks:** T2, T4 (capability contract must settle first)
 
 ## Why
 

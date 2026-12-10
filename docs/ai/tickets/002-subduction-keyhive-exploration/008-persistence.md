@@ -1,8 +1,14 @@
 # 008 — Persistence: survive a restart
 
-**Status:** DRAFT — investigation complete (2026-11-28, read-only survey of
-subduction/keyhive/galvanized storage crates). Awaiting Nick's ruling on
-Q1–Q5 before implementation.
+**Status:** IN_PROGRESS — Q1–Q5 CONFIRMED (2026-11-28). Landed through
+2026-12-05: `galvanized-vault`, `galvanized-store`, the NSH wrapper
+(create/unlock screens, sync handle over StoreBundle, startup sweep,
+live-sync heads loop, snapshot hooks), per-peer dev data dirs, immediate
+boot, and the namestore + directory documents; headless restart tests
+green. Root cause of the doc-vanishing fix 2026-12-03 (KNOWN_TRAPS).
+Remaining: runtime multi-peer restart smoke, Q2 compact cadence,
+namestore-driven remote fetch triggers, bookmarks/display-name/record
+deletion (status per STATE and the arc INDEX).
 **Depends on:** 007 (E2EE — DONE; its deferred "restart re-insertion" item
 lands here). Shapes, and is shaped by, Onomancy 002 (the namestore/doc-
 listing question) and the vault (identities).

@@ -1,8 +1,6 @@
 # 001 — Contacts, Connections & Documents: domain model and user flows
 
-## Status
-
-REFINED (all 5 decisions ruled by Nick, 2026-11-23)
+**Status:** REFINED (all 5 decisions ruled by Nick, 2026-11-23)
 
 > **Amendments (2026-11-24, Nick):** there is no separate contact card.
 > The connection card is the only card — it embeds the Keyhive identity

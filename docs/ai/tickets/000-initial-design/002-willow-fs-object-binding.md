@@ -1,6 +1,8 @@
 # T2 — Willow FS object binding (`Willowize` / `EntryHandle`)
 
-**Status:** REFINED
+**Status:** SUPERSEDED (recorded 2026-12-10) — the Willow substrate was
+replaced by the adopted Keyhive stack (002/001, 2026-11-10); the
+`Willowize`/`EntryHandle` seam question remains open in OPEN_QUESTIONS.
 **Depends on:** T1 (capability gate for writes)
 
 ## Why

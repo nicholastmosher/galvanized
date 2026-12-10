@@ -174,10 +174,14 @@ now holds the implementation investigation:
   phone/email/notes on the record; per-contact status bridged from the
   existing connect/disconnect channels; the address book renders
   pressable rows (status dot + petname → display name → short key +
-  state) with an `open_contact` drill-in page stub (Back, full-key copy,
-  live state, ticket presence). B remainder: the page body (metadata
-  editor, petname actions, redial, copy, remove — the 002 port) + the
-  three-tab split. Then: Onomancy 002 scope ruling, domain-modeling UX,
+  state) and the FULL per-contact page (ticket 002 port): their-ticket
+  [Copy] + [Redial] (unified `spawn_dial_and_bookkeep` for paste/boot/\
+redial), petname set/remove, private phone/email/notes editor (write-
+through), shared-documents probe (`access_for_doc` per doc, read-only),
+Remove Contact (`revoke_member_everywhere` + idempotent record removal;
+failures surfaced, removal continues); namestore reads fixed to tracked
+(signal-copy-out-of-Stored). B remainder: the three-tab split + hover
+popups. Then: Onomancy 002 scope ruling, domain-modeling UX,
   ARCHITECTURE refresh, Willow-era open-questions consolidation.
 
 ## Don't (without checking with Nick)
