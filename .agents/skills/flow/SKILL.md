@@ -27,6 +27,15 @@ agent. The three bindings:
   `worktrees/index0/` — the coordination space where notes, documentation,
   tickets, and every agent's mailbox live.
 
+**Fresh spawn.** A newly spawned agent's workspace may not exist yet. With a
+`/flow <name>` brief in hand you may create it yourself (Nick, 2026-12-09):
+run `jj workspace add --name <name> worktrees/<name>` from any existing
+workspace — the checkout you were launched in (often the default worktree) or
+`worktrees/index0/` — then move your session into `worktrees/<name>/` and
+continue with the verification below. This is the only `jj workspace add` a
+fleet agent may ever run, and only for exactly its own workspace; creating
+any other workspace stays with the index agent.
+
 Before acting, verify the assignment: `pwd` resolves inside
 `…/galvanized/worktrees/<your-name>/` **and** `jj workspace list` (safe
 anywhere) shows that path — `worktrees/index0` for the index agent. If the
@@ -52,9 +61,12 @@ Legacy workspaces living outside `worktrees/` (listed by
 **It is forbidden to run any mutating git/jj command from the repo root or
 anywhere outside your own assigned worktree.** Before the first mutator of a
 command sequence, and whenever in doubt about what your shell already `cd`ed
-into, confirm your CWD is `…/galvanized/worktrees/<your-name>/`. The one
-sanctioned exception is mailbox file-writes (below) — which are plain file
-writes, not VCS commands, and do not loosen this rule one bit.
+into, confirm your CWD is `…/galvanized/worktrees/<your-name>/`. The two
+sanctioned exceptions: mailbox file-writes (below) — which are plain file
+writes, not VCS commands — and, for a freshly spawned agent only, the
+spawn-time `jj workspace add` that creates its own workspace (Step 0), the
+one VCS command allowed before you have a worktree to `cd` into. Neither
+loosens this rule one bit.
 
 A command is **mutating** if it changes commits, refs/bookmarks, metadata,
 workspace pointers, config, or files beyond jj's automatic snapshot of the
@@ -70,8 +82,9 @@ mutating:
 `jj op undo`/`op restore`/`op abandon`, `jj config set`/`edit`,
 `jj git fetch`/`push`/`import`/`export` and remote changes — plus
 `jj workspace add`/`remove`/`forget`/**rename**/`update-stale`
-(`update-stale` only for your own workspace; `add` is the index agent's
-ratified commission, run from `worktrees/index0/` — fleet agents never).
+(`update-stale` only for your own workspace; `add` — fresh agents add their
+own workspace at spawn (Nick, 2026-12-09), otherwise the index agent's
+commission, run from `worktrees/index0/`).
 
 **Read-only jj (safe from anywhere, ideally still from your own worktree):**
 `jj log`, `st`/`status`, `diff`, `show`, `evolog`, `interdiff`,
@@ -204,10 +217,13 @@ librarian and may suspend itself between turns:
    standing commission, always with CWD in `worktrees/index0/`.
 2. **Process:** read mail addressed anywhere, route work per the `/ticket`
    skill, maintain `docs/ai/memory/STATE.md` / `HANDOFF.md` and any index
-   files it has adopted, append acks. When a commissioned brief needs a new
-   agent workspace, provision it yourself: `jj workspace add --name <name>
-   ../<name>` with CWD in `worktrees/index0/` (this is your ratified
-   `workspace add` commission). If jj reports the workspace stale, first
+   files it has adopted, append acks. Newly spawned agents now add their
+   **own** workspace themselves at spawn time (fresh-spawn boot-strap, Nick,
+   2026-12-09), so provisioning is normally theirs. Your ratified `workspace
+   add` commission covers the rest: when an agent requests a workspace by
+   mail, or fails to create one, run `jj workspace add --name <name>
+   ../<name>` with CWD in `worktrees/index0/`. If jj reports the workspace
+   stale, first
    `jj workspace update-stale` (your own workspace, allowed).
 3. **Commit the coordination state:** when mail is processed or
    coordination files meaningfully changed, `jj describe -m "flow: <one
@@ -229,9 +245,10 @@ librarian and may suspend itself between turns:
 - **"Shared tree discipline"** — within your **own** workspace, committing
   via jj is normal flow work, not a Nick-gated action. Everywhere else it
   remains forbidden.
-- **"Worktrees → one worktree per session"** — the mailbox exception is the
-  one sanctioned write outside your workspace (mail into
-  `worktrees/index0/.agents/inbox/`), and only as mail.
+- **"Worktrees → one worktree per session"** — the sanctioned writes outside
+  your workspace are exactly two: mail into `worktrees/index0/.agents/inbox/`,
+  and a fresh spawn's `jj workspace add` creating its own workspace before it
+  has one (Step 0, Nick, 2026-12-09). Nothing else.
 - **"Edit-tool-only"** memory-file discipline — mailbox message files are
   written by append by design; it does not extend to `docs/ai/memory/`.
 
@@ -243,9 +260,11 @@ stop at the discovery and surface it.
 
 ## Boundaries
 
-- Fleet agents never: create/forget/remove/rename workspaces (request one
-  by mail — the index agent provisions new agent worktrees with
-  `jj workspace add`), push to any remote ever, run `git fetch` (the index
+- Fleet agents never: create/forget/remove/rename workspaces — beyond a
+  fresh spawn's self-add of exactly its own workspace (Step 0, Nick,
+  2026-12-09); any other workspace work goes by mail — the index agent
+  provisions on request with `jj workspace add` — push to any remote ever,
+  run `git fetch` (the index
   agent's commission), run op-log undo/redo across shared state, edit
   outside `worktrees/<your-name>/` (outside the mailbox exception), or edit
   `README.md` ever.
