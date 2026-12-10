@@ -78,6 +78,23 @@ pub struct ContactRecord {
     pub notes: Option<String>,
 }
 
+impl ContactRecord {
+    /// An all-fields-absent record: the upsert keeps every existing field
+    /// the caller does not set explicitly (ticket 003/002 upsert semantics).
+    #[must_use]
+    pub fn empty(identity_hex: impl Into<String>) -> Self {
+        Self {
+            identity_hex: identity_hex.into(),
+            ticket: None,
+            display_name: None,
+            petname: None,
+            phone: None,
+            email: None,
+            notes: None,
+        }
+    }
+}
+
 /// Why a directory write failed.
 #[derive(Debug, thiserror::Error)]
 pub enum DirectoryError {
@@ -244,6 +261,37 @@ pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(),
     Ok(())
 }
 
+/// Delete a contact's record from the directory map. A no-op when the
+/// identity is absent (idempotent removal — the Remove Contact flow calls
+/// it after revoking grants).
+pub fn remove_contact(doc: &mut Automerge, identity_hex: &str) -> Result<(), DirectoryError> {
+    if identity_hex.is_empty() {
+        return Err(DirectoryError::InvalidRecord(
+            "contact record has no identity".to_string(),
+        ));
+    }
+    let directory = match doc.get(automerge::ROOT, DIRECTORY_KEY) {
+        Ok(Some((automerge::Value::Object(_), directory))) => directory,
+        _ => {
+            return Err(DirectoryError::InvalidRecord(
+                "document has no directory map (not a directory document?)".to_string(),
+            ));
+        }
+    };
+    let contacts = match doc.get(&directory, "contacts") {
+        Ok(Some((automerge::Value::Object(_), contacts))) => contacts,
+        _ => return Ok(()),
+    };
+    if doc.get(&contacts, identity_hex).ok().flatten().is_none() {
+        return Ok(());
+    }
+    let mut tx = doc.transaction();
+    tx.delete(&contacts, identity_hex)
+        .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+    tx.commit();
+    Ok(())
+}
+
 /// A binding between the synced directory document and an NSH signal
 /// (ticket 008 Q5-a), mirroring [`crate::onomancy::NameStoreBinding`].
 /// The binding starts disowned; on boot the app mints or adopts the
@@ -305,6 +353,16 @@ impl DirectoryBinding {
         doc.handle
             .write(|d| upsert_contact(d, &record))
             .map_err(|e| e)?;
+        self.rehydrate();
+        Ok(())
+    }
+
+    /// Remove a contact's record from the synced document, then rehydrate.
+    /// A no-op (Ok) when the identity is absent.
+    pub fn remove_contact(&self, identity_hex: &str) -> Result<(), DirectoryError> {
+        let doc = self.doc.as_ref().ok_or(DirectoryError::NotReady)?;
+        doc.handle
+            .write(|d| crate::directory::remove_contact(d, identity_hex))?;
         self.rehydrate();
         Ok(())
     }
@@ -436,6 +494,41 @@ mod tests {
                 .add_contact(record(&"cc".repeat(32)))
                 .expect_err("disowned");
             assert!(matches!(err, DirectoryError::NotReady));
+        });
+    }
+
+    #[test]
+    fn remove_contact_drops_the_record_and_is_idempotent() {
+        let runtime = Runtime::default();
+        let _guard = runtime.enter();
+        Owner::detached().run(|| {
+            let doc = initial_doc(&"aa".repeat(32)).expect("initial doc");
+            let records = signal(Vec::new());
+            let mut binding = DirectoryBinding::new(records);
+            binding.set_doc(AnchoredDoc::new(
+                "bb".repeat(32),
+                crate::doc_binding::DocHandle::from_doc(doc),
+            ));
+            let identity = "cc".repeat(32);
+            let mut full = ContactRecord::empty(identity.clone());
+            full.petname = Some("alice".to_string());
+            full.notes = Some("before removal".to_string());
+            binding.add_contact(full).expect("add");
+            assert_eq!(binding.contacts().get().len(), 1);
+
+            // Removal drops the record (and its petname/metadata with it).
+            binding.remove_contact(&identity).expect("remove");
+            assert!(binding.contacts().get().is_empty());
+
+            // Idempotent: removing an absent identity is Ok, and a fresh
+            // record for the same identity works.
+            binding
+                .remove_contact(&identity)
+                .expect("idempotent remove");
+            binding
+                .add_contact(ContactRecord::empty(identity))
+                .expect("re-add after removal");
+            assert_eq!(binding.contacts().get().len(), 1);
         });
     }
 

@@ -319,6 +319,31 @@ impl KeyhiveHandle {
             .await
             .map_err(|e| e.to_string())
     }
+
+    /// Revoke `member_hex`'s access on every document in `doc_hexes` where
+    /// the member holds any access. Returns the per-document failures —
+    /// surfaced by the caller, never skipped silently (the Remove Contact
+    /// rule: revoking continues to removal so a half-revoked peer never
+    /// hides).
+    pub async fn revoke_member_everywhere(
+        &self,
+        member_hex: &str,
+        doc_hexes: Vec<String>,
+    ) -> Vec<(String, String)> {
+        let mut failures = Vec::new();
+        for doc_hex in doc_hexes {
+            match self.access_for_doc(member_hex, &doc_hex).await {
+                Ok(Some(_)) => {
+                    if let Err(e) = self.revoke_member(member_hex, &doc_hex).await {
+                        failures.push((doc_hex, e));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => failures.push((doc_hex, e)),
+            }
+        }
+        failures
+    }
 }
 
 #[cfg(test)]

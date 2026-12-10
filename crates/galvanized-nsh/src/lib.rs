@@ -329,6 +329,7 @@ fn spawn_session_boot(
     invite_tx: tokio::sync::mpsc::Sender<crate::sync::InviteRequest>,
     peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
     redial_unreachable: Signal<Vec<String>>,
+    connected_peers: Signal<Vec<String>>,
     stores: StoreBundle,
 ) {
     let Some(session) = vault_session.get() else {
@@ -578,8 +579,9 @@ fn spawn_session_boot(
                 }
 
                 // Warm re-dial (Q5-a): dial every directory contact that
-                // stored a connection card. Best-effort — failures log; the
-                // contacts UI's manual dial surfaces errors to the user.
+                // stored a connection card. Best-effort — the shared dial
+                // bookkeeping re-aims stored tickets, tracks reachability,
+                // and re-seals the vault after each exchange.
                 for record in directory.with(|b| b.contacts().get()) {
                     let Some(ticket_str) = record.ticket else {
                         continue;
@@ -591,62 +593,17 @@ fn spawn_session_boot(
                         );
                         continue;
                     };
-                    let vault_session = vault_session.clone();
-                    let keyhive = keyhive.clone();
-                    let redial_unreachable = redial_unreachable.clone();
-                    let directory = directory.clone();
-                    let s = s.clone();
-                    let record_hex = record.identity_hex.clone();
-                    spawn_detached(async move {
-                        // connect_from_card exchanges the contact cards so
-                        // grants work toward the restored contact, and both
-                        // sides trade current endpoint lines — our line
-                        // re-teaches a post-rotation number to the peer, and
-                        // theirs re-aims our stored ticket onto their
-                        // newest address. The exchange may rotate our
-                        // prekey, so re-seal the archive after a successful
-                        // redial.
-                        match s.connect_from_card(&card).await {
-                            Ok((peer, peer_line)) => {
-                                tracing::info!(
-                                    peer = %peer,
-                                    "redial: directory contact connected"
-                                );
-                                if let Some(line) = peer_line {
-                                    let refresh = crate::directory::ContactRecord {
-                                        identity_hex: record_hex.clone(),
-                                        ticket: Some(line.to_string()),
-                                        display_name: None,
-                                        petname: None,
-                                        phone: None,
-                                        email: None,
-                                        notes: None,
-                                    };
-                                    if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
-                                        tracing::warn!(
-                                            error = %e,
-                                            "redial: re-aiming the stored ticket failed"
-                                        );
-                                    }
-                                }
-                                redial_unreachable.update(|list| {
-                                    list.retain(|id| id != &record_hex);
-                                });
-                                crate::spawn_vault_snapshot(vault_session, keyhive);
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %e,
-                                    "redial: dialing a directory contact failed"
-                                );
-                                redial_unreachable.update(|list| {
-                                    if !list.contains(&record_hex) {
-                                        list.push(record_hex);
-                                    }
-                                });
-                            }
-                        }
-                    });
+                    crate::ui::spawn_dial_and_bookkeep(
+                        s.clone(),
+                        card,
+                        directory.clone(),
+                        connected_peers.clone(),
+                        vault_session.clone(),
+                        keyhive.clone(),
+                        error_msg.clone(),
+                        redial_unreachable.clone(),
+                        None,
+                    );
                 }
 
                 // Vault snapshot loop (ticket 008 Q3): the periodic fallback
@@ -752,6 +709,10 @@ pub fn App() -> impl IntoElement {
     // The open Contact's full page (ticket 001 decision 5 / 002): the
     // address book's drill-in target, the `open_doc` pattern.
     let open_contact = signal(None::<String>);
+    // The opened Contact's access to each document (anchor, power label):
+    // hydrated by the address-book probe while a page is open (002
+    // mechanics 9).
+    let shared_docs = signal(Vec::<(String, String)>::new());
 
     // Channel(s) for connection notifications (accept loop → UI).
     // the introduction gate (accept loop → UI decision per connection).
@@ -983,6 +944,7 @@ pub fn App() -> impl IntoElement {
                                 invite_tx.clone(),
                                 peer_ticket_tx.clone(),
                                 redial_unreachable.clone(),
+                                connected_peers.clone(),
                             )
                         },
                     )
@@ -1013,6 +975,7 @@ pub fn App() -> impl IntoElement {
                             rotate_status,
                             open_contact,
                             contact_records,
+                            shared_docs,
                         )
                     }),
                 ),

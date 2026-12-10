@@ -189,6 +189,7 @@ pub fn vault_screen_view(
     invite_tx: tokio::sync::mpsc::Sender<crate::sync::InviteRequest>,
     peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
     redial_unreachable: Signal<Vec<String>>,
+    connected_peers: Signal<Vec<String>>,
 ) -> View {
     view()
         .flex_1()
@@ -350,6 +351,7 @@ pub fn vault_screen_view(
                                                         peer_tx.clone(), disconn_tx.clone(), invite_tx.clone(),
                                                         peer_ticket_tx.clone(),
                                                         redial_unreachable.clone(),
+                                                        connected_peers.clone(),
                                                         stores,
                                                     );
                                                 }
@@ -470,6 +472,7 @@ pub fn vault_screen_view(
                                                 invite_tx.clone(),
                                                 peer_ticket_tx.clone(),
                                                 redial_unreachable.clone(),
+                                                connected_peers.clone(),
                                                 stores.clone(),
                                             );
                                         }
@@ -527,6 +530,7 @@ pub fn dashboard_view(
     rotate_status: Signal<Option<String>>,
     open_contact: Signal<Option<String>>,
     contact_records: Signal<Vec<ContactRecord>>,
+    shared_docs: Signal<Vec<(String, String)>>,
 ) -> View {
     view()
         .gap_4()
@@ -544,7 +548,60 @@ pub fn dashboard_view(
         // ── Address Book (the synced directory doc, Q5-a) ──
         .child(section("Address Book", {
             let connected_peers = connected_peers;
-            address_book_view(contact_records, connected_peers, open_contact)
+            let error_msg = error_msg;
+            // Shared documents (002 mechanics 9): probe the opened contact's
+            // access to every doc; only written while the same contact stays
+            // open, cleared when none is open.
+            {
+                let shared_docs = shared_docs;
+                let keyhive = keyhive;
+                let doc_anchors = doc_anchors.clone();
+                let open_contact = open_contact;
+                effect(move || {
+                    let Some(identity) = open_contact.get() else {
+                        shared_docs.set(Vec::new());
+                        return;
+                    };
+                    let anchors = doc_anchors.get();
+                    let Some(handle) = keyhive.with(|k| k.clone()) else {
+                        return;
+                    };
+                    spawn_detached(async move {
+                        let mut rows = Vec::new();
+                        for anchor in anchors {
+                            let Ok(parsed) = onomancy::parse_anchor(&anchor) else {
+                                continue;
+                            };
+                            let doc_hex = hex::encode(parsed.verifying_key().to_bytes());
+                            let access = handle
+                                .access_for_doc(&identity, &doc_hex)
+                                .await
+                                .ok()
+                                .flatten();
+                            if let Some(power) = access {
+                                rows.push((anchor, power_label(Some(power))));
+                            }
+                        }
+                        // Only write while the same Contact is still open.
+                        if open_contact.get_untracked().as_deref() == Some(identity.as_str()) {
+                            shared_docs.set(rows);
+                        }
+                    });
+                });
+            }
+            address_book_view(
+                directory,
+                contact_records,
+                connected_peers,
+                open_contact,
+                shared_docs,
+                doc_anchors,
+                sync_handle,
+                keyhive,
+                vault_session,
+                error_msg,
+                redial_unreachable,
+            )
         }))
         // ── Documents ──
         .child(section("Documents", {
@@ -718,9 +775,17 @@ pub fn dashboard_view(
 /// replaces the roster until ← Back. Reads go through the hoisted
 /// `records` signal — see the comment in [`address_book_view`].
 fn address_book_view(
+    directory: Stored<DirectoryBinding>,
     records: Signal<Vec<ContactRecord>>,
     connected_peers: Signal<Vec<String>>,
     open_contact: Signal<Option<String>>,
+    shared_docs: Signal<Vec<(String, String)>>,
+    doc_anchors: Signal<Vec<String>>,
+    sync_handle: Stored<Option<SyncHandle>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    error_msg: Signal<Option<String>>,
+    redial_unreachable: Signal<Vec<String>>,
 ) -> View {
     // Read state through the hoisted `records` signal DIRECTLY — a read
     // through the `directory` Stored is untracked (nsh-core: Stored reads
@@ -732,12 +797,10 @@ fn address_book_view(
     view()
         .gap_2()
         .child(dynamic(move || match open_contact.get() {
-            None => {
-                roster_view(records, connected_peers, open_contact).into_element()
-            }
+            None => roster_view(records, connected_peers, open_contact).into_element(),
             Some(identity_hex) => {
                 let record = records
-                    .get()
+                    .get_untracked()
                     .into_iter()
                     .find(|r| r.identity_hex == identity_hex);
                 let Some(record) = record else {
@@ -758,52 +821,438 @@ fn address_book_view(
                         )
                         .into_element();
                 };
-                let display_name = record
-                    .petname
-                    .clone()
-                    .or(record.display_name.clone())
-                    .unwrap_or_else(|| truncate_hex(&record.identity_hex, 12));
-                let state =
-                    move || connected_peers_state(&connected_peers, &identity_hex);
-                view()
-                    .gap_2()
-                    .child(action_button(
-                        "← Back",
-                        move || theme().secondary,
-                        move || theme().secondary_foreground,
-                        move || open_contact.set(None),
-                    ))
-                    .child(
-                        text(display_name.clone())
-                            .text_size(px(18.0))
-                            .text_color(move || theme().foreground),
-                    )
-                    .child(
-                        text("Identity (full key, click to copy):")
-                            .text_size(px(14.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .child(hex_text(record.identity_hex.clone(), 64))
-                    .child(
-                        text(move || format!("Connection: {}", state()))
-                            .text_size(px(13.0)),
-                    )
-                    .child(
-                        text(move || match &record.ticket {
-                            Some(_) => "Their ticket: stored (redial-ready)".to_string(),
-                            None => "No ticket stored yet".to_string(),
-                        })
-                        .text_size(px(13.0))
-                        .text_color(move || theme().muted_foreground),
-                    )
-                    .child(
-                        text("Metadata editing, petname actions, redial and remove\ncontact land with the full contact page.")
-                            .text_size(px(13.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .into_element()
+                contact_page(
+                    record,
+                    directory,
+                    connected_peers,
+                    open_contact,
+                    shared_docs,
+                    doc_anchors,
+                    sync_handle,
+                    keyhive,
+                    vault_session,
+                    error_msg,
+                    redial_unreachable,
+                )
+                .into_element()
             }
         }))
+}
+
+/// The per-contact page (ticket 002's ruled shape): identity + their ticket
+/// [Copy], connection state + [Redial], petname (one per contact — the
+/// record field, 2026-12-05 ruling), the private metadata editor
+/// (phone/email/notes, edits write immediately — the doc is the store),
+/// the read-only shared-documents section (probe-derived), and Remove
+/// Contact (confirm → revoke-all → unregister → unpin).
+///
+/// The page reads the record snapshot untracked: it re-runs only when the
+/// contact opens/closes, so the metadata inputs survive external record
+/// writes (each keystroke writes the directory, so a tracked record read
+/// would rebuild the input out from under every keystroke). The live
+/// pieces — connection state, shared documents — are reactive closures
+/// inside.
+#[allow(clippy::too_many_arguments)]
+fn contact_page(
+    record: ContactRecord,
+    directory: Stored<DirectoryBinding>,
+    connected_peers: Signal<Vec<String>>,
+    open_contact: Signal<Option<String>>,
+    shared_docs: Signal<Vec<(String, String)>>,
+    doc_anchors: Signal<Vec<String>>,
+    sync_handle: Stored<Option<SyncHandle>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    error_msg: Signal<Option<String>>,
+    redial_unreachable: Signal<Vec<String>>,
+) -> View {
+    let identity_hex = record.identity_hex.clone();
+    let hex_for_state = identity_hex.clone();
+    let hex_for_set = identity_hex.clone();
+    let hex_for_remove_p = identity_hex.clone();
+    let hex_for_fields = identity_hex.clone();
+    let hex_for_remove_c = identity_hex.clone();
+    let display_name = record
+        .petname
+        .clone()
+        .or(record.display_name.clone())
+        .unwrap_or_else(|| truncate_hex(&record.identity_hex, 12));
+    let state = move || connected_peers_state(&connected_peers, &hex_for_state);
+
+    let ticket = record
+        .ticket
+        .as_ref()
+        .and_then(|t| ConnectionCard::from_str(t).ok());
+    let petname_stored = record.petname.clone().filter(|p| !p.is_empty());
+
+    // Metadata inputs: seeded from the record snapshot when the page opens.
+    // Each on_change writes ONE field into the directory doc (upsert
+    // semantics keep every other field); the local signal keeps the input
+    // stable while typing.
+    let phone_input = signal(record.phone.clone().unwrap_or_default());
+    let email_input = signal(record.email.clone().unwrap_or_default());
+    let notes_input = signal(record.notes.clone().unwrap_or_default());
+    let petname_input = signal(record.petname.clone().unwrap_or_default());
+
+    let set_phone = |r: &mut ContactRecord, v: String| {
+        r.phone = Some(v);
+    };
+    let set_email = |r: &mut ContactRecord, v: String| {
+        r.email = Some(v);
+    };
+    let set_notes = |r: &mut ContactRecord, v: String| {
+        r.notes = Some(v);
+    };
+    let set_petname = |r: &mut ContactRecord, v: String| {
+        r.petname = Some(v);
+    };
+
+    view()
+        .gap_2()
+        .child(action_button(
+            "← Back",
+            move || theme().secondary,
+            move || theme().secondary_foreground,
+            move || open_contact.set(None),
+        ))
+        .child(
+            text(display_name.clone())
+                .text_size(px(18.0))
+                .text_color(move || theme().foreground),
+        )
+        .child(
+            text("Identity (full key, click to copy):")
+                .text_size(px(14.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(hex_text(record.identity_hex.clone(), 64))
+        .child(
+            text(move || format!("Connection: {}", state()))
+                .text_size(px(13.0)),
+        )
+        // ── Their ticket (the card they gave / traded) ──
+        .child(match &ticket {
+            Some(_) => view()
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .child(action_button(
+                    "Copy Their Ticket",
+                    move || theme().secondary,
+                    move || theme().secondary_foreground,
+                    {
+                        let raw = record.ticket.clone();
+                        move || {
+                            if let Some(raw) = raw.clone() {
+                                set_clipboard(raw);
+                            }
+                        }
+                    },
+                ))
+                .child(action_button(
+                    "Redial",
+                    move || theme().primary,
+                    move || theme().primary_foreground,
+                    {
+                        let directory = directory;
+                        let connected_peers = connected_peers;
+                        let vault_session = vault_session;
+                        let keyhive = keyhive;
+                        let error_msg = error_msg;
+                        let redial_unreachable = redial_unreachable;
+                        let sh = sync_handle.with(|s| s.clone());
+                        let card = ticket.clone();
+                        move || {
+                            let (Some(sh), Some(card)) = (
+                                sh.as_ref().cloned(),
+                                card.clone(),
+                            ) else {
+                                return;
+                            };
+                            spawn_dial_and_bookkeep(
+                                sh,
+                                card,
+                                directory,
+                                connected_peers,
+                                vault_session,
+                                keyhive,
+                                error_msg,
+                                redial_unreachable,
+                                None,
+                            );
+                        }
+                    },
+                )),
+            None => view().child(
+                text("No ticket stored yet — one travels on the first ticket\nexchange (either side of a paste or invite).")
+                    .text_size(px(13.0))
+                    .text_color(move || theme().muted_foreground),
+            ),
+        })
+        .child(
+            text(match &ticket {
+                Some(card) => match card.endpoints.first() {
+                    Some(addr) => format!("Their address: {addr:?}"),
+                    None => "Their stored ticket carries no endpoint".to_string(),
+                },
+                None => "Their address line is unknown until a ticket exchange.".to_string(),
+            })
+            .text_size(px(13.0))
+            .text_color(move || theme().muted_foreground),
+        )
+        // ── Petname: one per contact — a record field (2026-12-05) ──
+        .child(
+            text("Petname (the name you call them by):")
+                .text_size(px(14.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(input_field(petname_input).placeholder("e.g. alice…"))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(action_button(
+                    "Set Petname",
+                    move || theme().primary,
+                    move || theme().primary_foreground,
+                    {
+                        let directory = directory;
+                        let identity_hex = hex_for_set.clone();
+                        let error_msg = error_msg;
+                        move || {
+                            let name = petname_input.get_untracked();
+                            let name = name.trim().to_string();
+                            if name.is_empty() {
+                                return;
+                            }
+                            set_field(
+                                &directory,
+                                &identity_hex,
+                                &error_msg,
+                                set_petname,
+                                name,
+                            );
+                            petname_input.set(String::new());
+                        }
+                    },
+                ))
+                .child(when(
+                    move || petname_stored.is_some(),
+                    move || {
+                        let directory = directory;
+                        let identity_hex = hex_for_remove_p.clone();
+                        let error_msg = error_msg;
+                        action_button(
+                            "Remove Petname",
+                            move || theme().secondary,
+                            move || theme().secondary_foreground,
+                            move || {
+                                set_field(
+                                    &directory,
+                                    &identity_hex,
+                                    &error_msg,
+                                    set_petname,
+                                    String::new(),
+                                );
+                            },
+                        )
+                    },
+                )),
+        )
+        // ── My notes (private; phone / email / notes, never shared to peers) ──
+        .child(
+            text("My notes (private — the directory doc's group is you alone):")
+                .text_size(px(14.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(write_through_input(phone_input, {
+            let directory = directory;
+            let identity_hex = hex_for_fields.clone();
+            let error_msg = error_msg;
+            move |value| {
+                set_field(
+                    &directory,
+                    &identity_hex,
+                    &error_msg,
+                    set_phone,
+                    value.to_owned(),
+                );
+            }
+        }))
+        .child(write_through_input(email_input, {
+            let directory = directory;
+            let identity_hex = hex_for_fields.clone();
+            let error_msg = error_msg;
+            move |value| {
+                set_field(
+                    &directory,
+                    &identity_hex,
+                    &error_msg,
+                    set_email,
+                    value.to_owned(),
+                );
+            }
+        }))
+        .child(write_through_input(notes_input, {
+            let directory = directory;
+            let identity_hex = hex_for_fields.clone();
+            let error_msg = error_msg;
+            move |value| {
+                set_field(
+                    &directory,
+                    &identity_hex,
+                    &error_msg,
+                    set_notes,
+                    value.to_owned(),
+                );
+            }
+        }))
+        // ── Shared documents (read-only; access probed per doc) ──
+        .child(
+            text("Shared documents (their access to your docs):")
+                .text_size(px(14.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(when(
+            move || shared_docs.get().is_empty(),
+            move || {
+                text("Nothing shared yet — grant access from a document's page.")
+                    .text_size(px(13.0))
+                    .text_color(move || theme().muted_foreground)
+            },
+        ))
+        .children(
+            shared_docs
+                .get()
+                .into_iter()
+                .map(|(anchor, label)| {
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            text(truncate_hex(&anchor, 28))
+                                .text_size(px(13.0))
+                                .text_color(move || theme().foreground),
+                        )
+                        .child(text(label).text_size(px(13.0)).text_color(move ||
+                            theme().muted_foreground))
+                })
+                .collect::<Vec<_>>(),
+        )
+        // ── Remove Contact (destructive; confirm → revoke-all → remove) ──
+        .child(action_button(
+            "Remove Contact",
+            move || theme().destructive,
+            move || theme().popover_foreground,
+            {
+                let directory = directory;
+                let keyhive = keyhive;
+                let doc_anchors = doc_anchors;
+                let vault_session = vault_session;
+                let open_contact = open_contact;
+                let error_msg = error_msg;
+                let redial_unreachable = redial_unreachable;
+                let identity_hex = hex_for_remove_c;
+                move || {
+                    let prompt = alert_dialog()
+                        .title("Remove this Contact?")
+                        .description("Revokes their access to your documents and\nremoves their record (with the petname and notes).")
+                        .cancel("keep", "Keep")
+                        .action("remove", "Remove")
+                        .show();
+                    let identity_hex = identity_hex.clone();
+                    spawn_detached(async move {
+                        let Ok(answer) = prompt.await else {
+                            error_msg
+                                .set(Some("the remove prompt failed".to_string()));
+                            return;
+                        };
+                        if answer.action.as_deref() != Some("remove") {
+                            return;
+                        }
+                        let Some(handle) = keyhive.with(|k| k.clone()) else {
+                            error_msg
+                                .set(Some("the keyhive handle is missing".to_string()));
+                            return;
+                        };
+                        // Revoke their grants on every doc (failures
+                        // surface; revoking continues to removal so the
+                        // row never hides a half-removed peer — 002).
+                        let doc_hexes = doc_anchors
+                            .get_untracked()
+                            .into_iter()
+                            .filter_map(|a| onomancy::parse_anchor(&a).ok())
+                            .map(|parsed| {
+                                hex::encode(parsed.verifying_key().to_bytes())
+                            })
+                            .collect::<Vec<_>>();
+                        let failures = handle
+                            .revoke_member_everywhere(&identity_hex, doc_hexes)
+                            .await;
+                        if !failures.is_empty() {
+                            error_msg.set(Some(format!(
+                                "Removal continues, but {} revocation(s) failed: {}",
+                                failures.len(),
+                                failures
+                                    .iter()
+                                    .map(|(_, e)| e.clone())
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            )));
+                        }
+                        if let Err(e) = directory
+                            .with(|d| d.remove_contact(&identity_hex))
+                        {
+                            error_msg.set(Some(format!(
+                                "removing the record failed: {e}"
+                            )));
+                            return;
+                        }
+                        let gone = identity_hex.clone();
+                        redial_unreachable.update(|l| {
+                            l.retain(|id| id != &gone);
+                        });
+                        // A revocation mints membership ops: re-seal the
+                        // vault archive (the ticket-008 snapshot hooks).
+                        crate::spawn_vault_snapshot(vault_session, keyhive);
+                        open_contact.set(None);
+                    });
+                }
+            },
+        ))
+}
+
+/// Write one field of a contact record (upsert keeps the rest) and surface
+/// a failure on the given error signal.
+fn set_field(
+    directory: &Stored<DirectoryBinding>,
+    identity_hex: &str,
+    error_msg: &Signal<Option<String>>,
+    field: fn(&mut ContactRecord, String),
+    value: String,
+) {
+    let mut update = ContactRecord::empty(identity_hex.to_string());
+    field(&mut update, value);
+    if let Err(e) = directory.with(|d| d.add_contact(update)) {
+        error_msg.set(Some(e.to_string()));
+    }
+}
+
+/// `input_field` plus a write-through callback per change: the per-contact
+/// metadata editor's doc writes.
+fn write_through_input(value: Signal<String>, on_write: impl Fn(&str) + 'static) -> Input {
+    input()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(move || theme().border)
+        .focus(move |s| s.border_color(theme().border.map(|color| color.lighten(0.6))))
+        .value(move || value.get())
+        .on_change(move |v: &str| {
+            value.set(v.to_owned());
+            on_write(v);
+        })
 }
 
 /// The contact roster: the empty state or the pressable status rows (ticket
@@ -880,6 +1329,18 @@ fn connected_peers_state(connected_peers: &Signal<Vec<String>>, identity_hex: &s
         "Connected".to_string()
     } else {
         "Disconnected".to_string()
+    }
+}
+
+/// A power level as a label (the shared-documents rows, ticket 002).
+fn power_label(power: Option<keyline::power::Power>) -> String {
+    use keyline::power::Power;
+    match power {
+        Some(Power::Admin) => "Admin".to_string(),
+        Some(Power::Edit) => "Edit".to_string(),
+        Some(Power::Read) => "Read".to_string(),
+        Some(Power::Relay) => "Relay".to_string(),
+        None => "None".to_string(),
     }
 }
 
@@ -994,20 +1455,15 @@ fn documents_view(
                             .enumerate()
                             .map(|(i, a)| {
                                 let a = a.to_string();
+                                let a_for_label = a.clone();
+                                let a_for_copy = a.clone();
                                 // Petnames from the synced namestore (Q5-a):
                                 // a named document shows its first petname
-                                // path next to the anchor.
-                                let named = namestore.with(|ns| {
-                                    ns.entries()
-                                        .get()
-                                        .into_iter()
-                                        .find(|entry| entry.target == a)
-                                        .map(|entry| entry.path)
-                                });
-                                let display = match named {
-                                    Some(path) => format!("{path} — {a}"),
-                                    None => a.clone(),
-                                };
+                                // path next to the anchor. The binding's
+                                // signal is copied out of the Stored (untracked
+                                // read) so the LABEL closure can track it — a
+                                // pin now updates the label live.
+                                let entries_signal = namestore.with(|ns| ns.entries());
                                 let open_doc = open_doc;
                                 view()
                                     .flex_row()
@@ -1027,16 +1483,28 @@ fn documents_view(
                                                 // pinned, else the full anchor)
                                                 // so text selection + Ctrl+C
                                                 // works.
-                                                text(display)
-                                                    .text_size(px(11.0))
-                                                    .text_color(move || theme().accent),
+                                                text(move || {
+                                                    let named = entries_signal
+                                                        .get()
+                                                        .into_iter()
+                                                        .find(|entry| entry.target == a_for_label)
+                                                        .map(|entry| entry.path);
+                                                    match named {
+                                                        Some(path) => {
+                                                            format!("{path} — {a_for_label}")
+                                                        }
+                                                        None => a_for_label.clone(),
+                                                    }
+                                                })
+                                                .text_size(px(11.0))
+                                                .text_color(move || theme().accent),
                                             ),
                                     )
                                     .child(action_button(
                                         "Copy",
                                         move || theme().secondary,
                                         move || theme().secondary_foreground,
-                                        move || set_clipboard(a.to_string()),
+                                        move || set_clipboard(a_for_copy.clone()),
                                     ))
                             })
                             .collect::<Vec<_>>()
@@ -1155,9 +1623,15 @@ fn petnames_view(
             },
         ))
         .child(when(
-            move || namestore.with(|ns| ns.entries().get().len()) > 0,
             move || {
-                let namestore = namestore;
+                let entries_signal = namestore.with(|ns| ns.entries());
+                !entries_signal.get().is_empty()
+            },
+            move || {
+                // The entries signal is copied out of the Stored (untracked);
+                // the reads below are tracked through it — a pin re-makes
+                // this list.
+                let entries_signal = namestore.with(|ns| ns.entries());
                 view()
                     .gap_1()
                     .child(
@@ -1165,9 +1639,8 @@ fn petnames_view(
                             .text_size(px(14.0))
                             .text_color(move || theme().muted_foreground),
                     )
-                    .children({
-                        let ns = namestore.with(|ns| ns.clone());
-                        ns.entries()
+                    .children(
+                        entries_signal
                             .get()
                             .into_iter()
                             .map(|e| {
@@ -1185,8 +1658,8 @@ fn petnames_view(
                                     .child(text("→").text_color(move || theme().muted_foreground))
                                     .child(hex_text(target, 24).text_size(px(13.0)))
                             })
-                            .collect::<Vec<_>>()
-                    })
+                            .collect::<Vec<_>>(),
+                    )
             },
         ))
 }
@@ -1401,6 +1874,7 @@ fn connections_view(
                             vault_session.clone(),
                             keyhive.clone(),
                             error_msg,
+                            redial_unreachable,
                         );
                         return;
                     }
@@ -1449,6 +1923,7 @@ fn connections_view(
                             vault_session.clone(),
                             keyhive.clone(),
                             error_msg,
+                            redial_unreachable,
                         )
                         .await;
                     });
@@ -1500,9 +1975,58 @@ fn connections_view(
 }
 
 /// Dial a peer from their verified ticket and bookkeep: push the peer id,
-/// clear the input, re-aim the stored ticket onto their current address
-/// (the exchange reply, ticket 003 item C), and re-seal the vault (the
-/// contacts exchange may have rotated our prekey).
+/// re-aim the stored ticket onto their current address (the exchange reply,
+/// ticket 003 item C), surface the reachability state, and re-seal the
+/// vault (the contacts exchange may have rotated our prekey). One source
+/// of truth for the paste flow, the boot redial, and the contact page's
+/// [Redial]; `clear_input_on_ok` is the paste flow's input.
+pub(crate) fn spawn_dial_and_bookkeep(
+    sh: SyncHandle,
+    card: ConnectionCard,
+    directory: Stored<DirectoryBinding>,
+    connected_peers: Signal<Vec<String>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    error_msg: Signal<Option<String>>,
+    redial_unreachable: Signal<Vec<String>>,
+    clear_input_on_ok: Option<Signal<String>>,
+) -> Spawned<()> {
+    spawn_detached(async move {
+        match sh.connect_from_card(&card).await {
+            Ok((peer, peer_line)) => {
+                connected_peers.update(|p| p.push(peer.to_string()));
+                if let Some(line) = peer_line {
+                    let mut refresh = ContactRecord::empty(line.keyhive_id.clone());
+                    refresh.ticket = Some(line.to_string());
+                    if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
+                        error_msg.set(Some(e.to_string()));
+                    }
+                }
+                if let Some(input) = clear_input_on_ok {
+                    input.set(String::new());
+                }
+                let reached = card.keyhive_id.clone();
+                redial_unreachable.update(|l| {
+                    l.retain(|id| id != &reached);
+                });
+                crate::spawn_vault_snapshot(vault_session, keyhive);
+            }
+            Err(e) => {
+                tracing::error!(?e, "connect: dial failed");
+                error_msg.set(Some(e.to_string()));
+                let failed = card.keyhive_id.clone();
+                redial_unreachable.update(|l| {
+                    if !l.contains(&failed) {
+                        l.push(failed);
+                    }
+                });
+            }
+        }
+    })
+}
+
+/// The connect flow's wrapper: [`spawn_dial_and_bookkeep`], plus clearing
+/// the paste input on success.
 fn connect_and_record(
     sh: SyncHandle,
     card: ConnectionCard,
@@ -1512,35 +2036,22 @@ fn connect_and_record(
     vault_session: Stored<Option<UnlockedVault>>,
     keyhive: Stored<Option<KeyhiveHandle>>,
     error_msg: Signal<Option<String>>,
+    redial_unreachable: Signal<Vec<String>>,
 ) -> Spawned<()> {
-    spawn_detached(async move {
-        match sh.connect_from_card(&card).await {
-            Ok((peer_id, peer_line)) => {
-                connected_peers.update(|p| p.push(peer_id.to_string()));
-                connect_input.set(String::new());
-                if let Some(line) = peer_line {
-                    let refresh = ContactRecord {
-                        identity_hex: line.keyhive_id.clone(),
-                        ticket: Some(line.to_string()),
-                        display_name: None,
-                        petname: None,
-                        phone: None,
-                        email: None,
-                        notes: None,
-                    };
-                    if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
-                        error_msg.set(Some(e.to_string()));
-                    }
-                }
-                crate::spawn_vault_snapshot(vault_session, keyhive);
-            }
-            Err(e) => {
-                tracing::error!(?e, "connect: dial failed");
-                error_msg.set(Some(e.to_string()));
-            }
-        }
-    })
+    spawn_dial_and_bookkeep(
+        sh,
+        card,
+        directory,
+        connected_peers,
+        vault_session,
+        keyhive,
+        error_msg,
+        redial_unreachable,
+        Some(connect_input),
+    )
 }
+
+/// A typed document editor: fields bound to a struct via DocView<DocData>.
 
 /// A typed document editor: fields bound to a struct via DocView<DocData>.
 ///
