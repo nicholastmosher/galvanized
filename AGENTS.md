@@ -224,11 +224,17 @@ layout is fixed:
 - **Default worktree:** `~/git/github.com/nicholastmosher/galvanized` — jj
   workspace `@default`. **Every session assumes this worktree unless Nick
   explicitly names another.**
-- **Other worktrees:** `~/git/github.com/nicholastmosher/worktrees/gzedX`
-  (e.g. `worktrees/gzed1`), created via
-  `jj workspace create --name gzedX ../worktrees/gzedX` from the default
-  worktree.
+- **Other worktrees:**
+  `~/git/github.com/nicholastmosher/galvanized/worktrees/<name>`
+  (e.g. `worktrees/agent0`, the index workspace `worktrees/index0`), created
+  via `jj workspace add --name <name> worktrees/<name>` from the default
+  worktree (jj 0.47: `workspace add`, not `create`).
 - List current workspaces from any worktree: `jj workspace list`.
+- **Fleet work** — multiple cooperating agents, one workspace each under
+  `worktrees/`, coordinating through the `index0` mailbox
+  (`.agents/inbox/`) — runs under the [`/flow` skill](.agents/skills/flow/SKILL.md),
+  which defines its own CWD/command rulebook. The rules below are the
+  baseline for sessions outside that fleet protocol.
 
 Rules:
 
