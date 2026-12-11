@@ -30,12 +30,23 @@ graph TD
     T2[002: contact full page]
     T3[003: one-ticket contacts + endpoint identity]
     T4[004: contact gossip discovery]
+    T5[005: document share view]
+    T6[006: share invite protocol]
+    T7[007: notifications inbox]
+    T8[008: petname at document creation]
+    T9[009: periodic redial + dial button]
 
     T1 --> T2
     T2 --> T3
     T1 --> T4
     T3 --> T4
+    T3 --> T5
+    T3 --> T6
+    T5 --> T6
+    T6 --> T7
     S008[002/008: persistence, landed] --> T3
+    S008 --> T8
+    T3 --> T9
 ```
 
 ## Tickets
@@ -46,6 +57,11 @@ graph TD
 | 002 | Contact full page (address book view + per-contact page) | IN_PROGRESS (implemented at `yto`; pending hand verification) | 001 |
 | 003 | One ticket: combined contact/connection flow + first-class contacts + endpoint identity on the current tree | IN_PROGRESS — **A LANDED 2026-12-03** (one ticket `{keyhive_id, endpoints}`, consent both sides via InviteRequest+alert, `galvanized/contacts/0` exchange on one endpoint, unified paste flow, two-peer dial test `dial_flow_two_peer_gate_admits` green incl. bilateral grants); **C LANDED 2026-12-05** (endpoint secret persisted in the vault payload, explicit Get-a-New-Address rotation button, symmetric contacts/0 endpoint-line exchange, answering side now holds a ticket, unreachable contacts surfaced); **B LANDED 2026-12-05** (schema v4 + status bridge + pressable rows + the FULL per-contact page: ticket copy/redial via unified dial bookkeeping, petname set/remove, private metadata editor, shared-docs probe, Remove Contact with revoke-all; Stored-read fix for the petname reads). Remaining: D3 three-tab split + hover popups + Nick's GUI verification | 001, 002 (ideas), 008 (tree) |
 | 004 | Contact gossip discovery (encrypted endpoint re-learning over iroh-gossip) | DRAFT — design fully ruled in chat 2026-12-10 (rendezvous strategy (a) behind a modular trait, crypto deps chacha20poly1305 + x25519-dalek, per-device opt-in toggle in the vault payload, boot + jittered-periodic cadence); iroh fork retired for crates.io `=1.5.0` + `noq` (commit 0852ec04, agent0); awaits Nick's review before implementation | 001, 003 |
+| 005 | Document share view (paired contacts + inline Relay/Read/Edit/Admin) | DRAFT (grant APIs landed, UI missing; waits with 006/007 as the share batch) | 003 |
+| 006 | Document share side-channel protocol + invite acceptance | DRAFT (privacy/security-shaped — prototype of contacts/0 over a new ALPN, signed invite frames, acceptance gate; awaits Nick) | 003, 005 |
+| 007 | Notifications inbox | DRAFT (durable records + unread badge; storage home is the open design question) | 006 |
+| 008 | Petname required at document creation (anchor demoted) | DRAFT | 002/008 (namestore), 003 |
+| 009 | Periodic contact redial + explicit dial button | DRAFT | 003 |
 
 ## Relationship to other arcs
 

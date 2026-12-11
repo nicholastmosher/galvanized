@@ -47,6 +47,8 @@ separately.
 | 008 | Persistence: survive a restart | IN_PROGRESS (pure crates + NSH wrapper + startup sweep landed; headless restart tests green; doc-persistence root cause fixed 2026-12-03; boot materialization immediate same day; namestore + directory docs landed same day; multi-peer restart smoke + Q2 compact cadence remain) | 007; pairs with Onomancy 002, vault |
 | 009 | UX & domain-modeling brainstorm (renumbered from duplicate `004` on 2026-12-10) | DRAFT (brainstorm, not a spec) | 001 (adopt), 003 (landed) |
 | 010 | Iroh bandwidth telemetry: per-protocol, per-peer bytes readable on-device | REFINED (Nick ruled Q1–Q4 + latency in chat 2026-12-10: per-contact rows with rates+totals, per-connection wire-bytes keyed by ALPN, 1 s tick + 60-sample sparkline, galvanized-nsh scope, RTT from `PathStats.rtt`; scope from the docs-verified iroh 1.5.0 API investigation same day) | 003 |
+| 011 | Change a vault's password | DRAFT (re-seal ceremony + Settings UI; awaits review) | 008 |
+| 012 | Vault password recovery (forgotten password) | DRAFT — security-shaped, blocks implementation pending Nick's mechanism ruling | 011 |
 
 > Note: the brainstorm ticket formerly `004-domain-modeling.md` was
 > renumbered to `009-domain-modeling.md` on 2026-12-10 to clear the arc's
@@ -66,6 +68,8 @@ graph TD
     T8[008: persistence]
     T9[009: domain-modeling UX]
     T10[010: iroh bandwidth telemetry]
+    T11[011: change vault password]
+    T12[012: vault password recovery]
 
     T1 --> T2
     T1 --> T3
@@ -79,6 +83,8 @@ graph TD
     T6 --> T7
     T7 --> T8
     T3 --> T10
+    T8 --> T11
+    T11 --> T12
 ```
 
 ## Relationship to other arcs
