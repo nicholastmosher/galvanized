@@ -30,8 +30,12 @@ hex.workspace = true
 bs58.workspace = true
 onomancy_core.workspace = true
 onomancy_automerge.workspace = true
+chacha20poly1305.workspace = true
 ed25519-dalek.workspace = true
 iroh.workspace = true
+iroh-gossip.workspace = true
+noq.workspace = true
+x25519-dalek.workspace = true
 subduction_core = { workspace = true, features = ["system_time"] }
 subduction_iroh.workspace = true
 subduction_crypto.workspace = true

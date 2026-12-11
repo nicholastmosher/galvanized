@@ -7,7 +7,6 @@ use futures::future::join_all;
 use iroh::endpoint::ConnectingError;
 use iroh::endpoint::ConnectionError;
 use iroh::endpoint::RemoteEndpointIdError;
-use iroh::endpoint::quic;
 use thiserror::Error;
 
 use std::sync::Arc;
@@ -57,12 +56,6 @@ impl AcceptError {
 
 impl From<std::io::Error> for AcceptError {
     fn from(err: std::io::Error) -> Self {
-        Self::from_err(err)
-    }
-}
-
-impl From<quic::ClosedStream> for AcceptError {
-    fn from(err: quic::ClosedStream) -> Self {
         Self::from_err(err)
     }
 }

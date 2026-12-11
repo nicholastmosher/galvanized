@@ -39,9 +39,13 @@ use futures::{
 use galvanized_store::{FsKeyhiveStorage, StoreBundle};
 use iroh::{
     Endpoint, EndpointAddr, SecretKey, Watcher,
-    endpoint::{Incoming, presets::N0, quic::VarInt},
+    endpoint::{Incoming, presets::N0},
     protocol::{AcceptError, ProtocolHandler},
 };
+// `connection.close()` takes the wire-error code type from iroh's quic
+// stack; upstream exposes `noq` directly, so we import it here rather than
+// leaning on a patched iroh fork.
+use noq::VarInt;
 use keyhive_codec::traits::{Decode as KcDecode, Encode as KcEncode};
 use keyhive_core::principal::document::{DecryptError, id::DocumentId};
 use keyhive_crypto::identifier::Identifier;
