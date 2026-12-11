@@ -27,9 +27,12 @@ graph TD
     T1[001: contacts / connections / documents flows]
     T2[002: contact full page]
     T3[003: one-ticket contacts + endpoint identity]
+    T4[004: contact gossip discovery]
 
     T1 --> T2
     T2 --> T3
+    T1 --> T4
+    T3 --> T4
     S008[002/008: persistence, landed] --> T3
 ```
 
@@ -40,6 +43,7 @@ graph TD
 | 001 | Contacts, Connections & Documents: domain model and user flows | REFINED (all 5 decisions ruled by Nick; implemented at `yto`) | — |
 | 002 | Contact full page (address book view + per-contact page) | IN_PROGRESS (implemented at `yto`; pending hand verification) | 001 |
 | 003 | One ticket: combined contact/connection flow + first-class contacts + endpoint identity on the current tree | IN_PROGRESS — **A LANDED 2026-12-03** (one ticket `{keyhive_id, endpoints}`, consent both sides via InviteRequest+alert, `galvanized/contacts/0` exchange on one endpoint, unified paste flow, two-peer dial test `dial_flow_two_peer_gate_admits` green incl. bilateral grants); **C LANDED 2026-12-05** (endpoint secret persisted in the vault payload, explicit Get-a-New-Address rotation button, symmetric contacts/0 endpoint-line exchange, answering side now holds a ticket, unreachable contacts surfaced); **B LANDED 2026-12-05** (schema v4 + status bridge + pressable rows + the FULL per-contact page: ticket copy/redial via unified dial bookkeeping, petname set/remove, private metadata editor, shared-docs probe, Remove Contact with revoke-all; Stored-read fix for the petname reads). Remaining: D3 three-tab split + hover popups + Nick's GUI verification | 001, 002 (ideas), 008 (tree) |
+| 004 | Contact gossip discovery (encrypted endpoint re-learning over iroh-gossip) | DRAFT — design fully ruled in chat 2026-12-10 (rendezvous strategy (a) behind a modular trait, crypto deps chacha20poly1305 + x25519-dalek, per-device opt-in toggle in the vault payload, boot + jittered-periodic cadence); iroh fork retired for crates.io `=1.5.0` + `noq` (commit 0852ec04, agent0); awaits Nick's review before implementation | 001, 003 |
 
 ## Relationship to other arcs
 
@@ -53,7 +57,8 @@ graph TD
   Connections are Iroh endpoint links. The ticket exchange is the
   current discovery mechanism; Onomancy petnames are the local naming
   layer; iroh-gossip discovery (ticket 001 decision 1, ruled
-  off-by-default) remains unimplemented.
+  off-by-default) is now scoped as ticket 004 (design ruled
+  2026-12-10, DRAFT).
 - **Supersedes the single-page dashboard.** The current prototype has
   all functionality on one scrollable page. This arc splits it into
   navigable flows (Contacts / Documents / Settings tabs at `yto`).
