@@ -153,6 +153,20 @@ scaled to a solo project):
   text with no tool calls after it**. Mid-turn narration between tool calls is
   not reliably surfaced.
 
+## Long-term knowledge (reference, not state)
+
+Alongside memory, [`docs/ai/knowledge/`](docs/ai/knowledge/README.md) holds
+durable *reference* knowledge — how the tools, crates, libraries,
+platforms, and codebases this project touches actually work, with receipts —
+covering Galvanized itself and external dependencies alike. Consult it when
+working with a tool or dependency the session doesn't know well; verified
+learnings are rolled up into it by the
+[`/harvest` skill](.agents/skills/harvest/SKILL.md) — explicitly for
+default-workspace sessions, and automatically at end-of-task for fleet
+(`/flow`) sessions. It complements — and, per its charter's
+division-of-labor, never duplicates — `memory/`, `ARCHITECTURE.md`,
+`CONVENTIONS.md`, and the tickets.
+
 ## How to boot (every session)
 
 1. **Confirm which worktree you are in.** The default worktree is

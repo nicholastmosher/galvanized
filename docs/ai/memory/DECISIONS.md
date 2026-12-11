@@ -392,7 +392,7 @@ filing and maintaining [`docs/ai/tickets/`](../tickets/) work units:
 
 ## 2026-12-09 — RATIFIED (/flow skill: concurrent-agent fleet workflow)
 Nick's rulings (chat, 2026-12-09), verbatim, on the drafted fleet-workflow
-skill [`.agents/skills/flow/SKILL.md`](../../.agents/skills/flow/SKILL.md)
+skill [`../../../.agents/skills/flow/SKILL.md`](../../../.agents/skills/flow/SKILL.md)
 (jj workspaces under `worktrees/`, index0 mailbox, CWD command rulebook):
 
 1. "Keep" — skill lives at `.agents/skills/flow/SKILL.md` (directory form,
@@ -446,7 +446,7 @@ docs-verified iroh 1.5.0 / noq 1.7.0 API investigation:
 
 ## 2026-12-11 — RATIFIED (/flow skill: self-naming agents + workspace lifecycle)
 Nick's rulings (chat, 2026-12-11), verbatim, amending the fleet workflow
-([`.agents/skills/flow/SKILL.md`](../../.agents/skills/flow/SKILL.md),
+([`../../../.agents/skills/flow/SKILL.md`](../../../.agents/skills/flow/SKILL.md),
 re-edited accordingly the same day):
 
 1. "When spawning a new agent, that agent should name itself after the task
@@ -467,3 +467,54 @@ rename-then-`mv` recipe); `jj workspace remove` snapshots tracked
 working-copy content into a commit before deleting rather than silently
 destroying it, and refuses unsnapshotted (ignored-file) content —
 `forget` + manual directory deletion is the documented fallback.
+
+## 2026-12-11 — RATIFIED (knowledge base: docs/ai/knowledge/ + /harvest skill)
+Nick's directives (chat, 2026-12-11), verbatim:
+
+1. "I want to create a system for knowledge keeping."
+2. "We should use `docs/ai/knowledge/` as a repository for knowledge about
+   repositories, crates, projects, and tools we know about."
+3. "Knowledge should track info about Galvanized itself as well as external
+   tools and codebases."
+4. "Please propose a charter for `knowledge/` and a `/harvest` skill that
+   rolls up learnings from tickets and recent work into the knowledge
+   base."
+
+Filed the same day in response, marked **DRAFT pending Nick's review**:
+the charter [`docs/ai/knowledge/README.md`](../knowledge/README.md), the
+[`/harvest` skill](../../../.agents/skills/harvest/SKILL.md), and two seed
+subjects (`jj/` workspace-lifecycle — verified this day against jj
+0.47.1 source; `iroh/` telemetry facts relayed from ticket
+`002-subduction-keyhive-exploration/010`, docs-verified 2026-12-10).
+Ratified by these directives: the location, the scope (Galvanized +
+external), and the `/harvest` rollout mechanism's existence. The charter's
+specifics (subject/note format, edit discipline, harvest boundaries) and
+its two design questions (other-repo scope; explicit-vs-auto trigger)
+awaited Nick's review before the DRAFT banners came off. Same-day
+follow-up rulings on the charter's two design questions, verbatim:
+
+1. "1) Clarify" — on the other-repo-scope question: not yet a ruling; the
+   question is re-asked in the charter with a concrete test (a fact enters
+   the base when *a galvanized session needed it, verified it, and a
+   future galvanized session will plausibly need it again*, with in/out
+   examples) and awaits his answer before resolving.
+2. "2) Enable auto-harvest for fleet work. Otherwise looks good" —
+   end-of-task auto-harvest is enabled for fleet/flow sessions, and the
+   charter + `/harvest` skill are ratified in everything else.
+
+Implemented accordingly the same day: the charter's DRAFT banner replaced
+by the ratification note (one pending question), a "Harvest runs — two
+modes" section (fleet auto-harvest confined to notes + subject README
+indexes + one log line, riding its workstream to main), the `/harvest`
+skill's fleet mode and updated boundaries, a `/flow` loop step 5
+(auto-harvest before landing) plus the `knowledge/` exception to the
+coordination-artifacts rule, and AGENTS.md's knowledge section naming both
+modes.
+
+Resolution of the remaining scope ruling, verbatim (chat, 2026-12-11):
+"Yes that works" — confirming the admission test (a fact enters the base
+when *a galvanized session needed it, verified it, and a future
+galvanized session will plausibly need it again*, with the in/out
+examples). The charter is now fully ratified: its ratification banner came
+out, the test was folded into "Scope (the admission test)" as normative
+text, and both design questions were struck through in place.

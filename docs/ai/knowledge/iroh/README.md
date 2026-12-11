@@ -1,0 +1,15 @@
+# iroh (with noq)
+
+**What:** n0's p2p transport stack (QUIC-based) — galvanized's sync and
+contacts substrate; endpoints are composed of per-protocol ALPNs and
+connections carry our app protocols.
+**Versions in use (workspace pins, 2026-12-10):** `iroh` =1.5.0,
+`iroh-metrics` 1.0.2, `noq` 1.7.0.
+**Canonical docs:** <https://docs.rs/iroh/1.5.0/iroh/> ·
+<https://docs.rs/noq/1.7.0/noq/>
+**Notes:**
+
+- [telemetry-observability.md](telemetry-observability.md) — per-connection
+  byte/RTT telemetry APIs (`Connection::stats()`, `noq::PathStats.rtt`),
+  the why (one QUIC connection per ALPN ≈ per-protocol-per-peer), and what
+  iroh 1.5.0 does *not* expose.

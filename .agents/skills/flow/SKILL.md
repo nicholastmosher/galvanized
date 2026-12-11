@@ -1,6 +1,6 @@
 ---
 name: flow
-description: "Galvanized's concurrent-agent fleet workflow. Invoked as bare /flow (no name expected): you name yourself — up to four lower-case kebab words drawn from the task or ticket you're on — and work in a jj workspace of that name under worktrees/, claimed on demand. Run mutating git/jj commands only with CWD in your own workspace and only on revisions you own; after your work lands on main, clean up dangling workspaces or rename yours for the next task. Coordinate through Nick, not side channels. Also load when asked how the flow / fleet protocol works."
+description: "Galvanized's concurrent-agent fleet workflow. Invoked as bare /flow (no name expected): you name yourself — up to four lower-case kebab words drawn from the task or ticket you're on — and work in a jj workspace of that name under worktrees/, claimed on demand. Run mutating git/jj commands only with CWD in your own workspace and only on revisions you own; harvest your session's learnings at task end; after your work lands on main, clean up dangling workspaces or rename yours for the next task. Coordinate through Nick, not side channels. Also load when asked how the flow / fleet protocol works."
 ---
 
 # /flow — Galvanized's concurrent-agent workflow
@@ -184,13 +184,22 @@ allowed (the op-log rule above).
    from anywhere, is the shared view of everyone's progress.
 4. End the turn with turn-final text (the AGENTS.md answer-visibility rule)
    and a one-line commit message.
-5. When your task's work has landed on `main` (visible in
+5. **Auto-harvest at task end (before landing).** Once the work is in its
+   resting state, harvest this session's verified learnings into your
+   worktree's `docs/ai/knowledge/` per the [`/harvest`
+   skill](../harvest/SKILL.md)'s fleet mode — notes, subject README
+   indexes, one log line — so the learnings ride your workstream onto
+   `main` with the work that produced them. Nothing verified to record:
+   say so in one line.
+6. When your task's work has landed on `main` (visible in
    `jj --no-pager log`), retire your territory per the next section: clean
    the workspace up, or rename it for your next brief.
 
 Coordination artifacts — `docs/ai/memory/`, `docs/ai/tickets/`, `README.md`
-— are edited only by Nick. A fleet agent requests changes by asking Nick
-directly (see the `/ticket` skill for routing work).
+— are edited only by Nick; a fleet agent requests changes by asking Nick
+directly (see the `/ticket` skill for routing work). The one exception:
+its own end-of-task auto-harvest writes under `docs/ai/knowledge/` in its
+own worktree (loop step 5), riding its workstream to `main`.
 
 ## End of task — clean up or rename
 
