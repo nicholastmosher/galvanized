@@ -126,20 +126,27 @@ plugin-vault = { path = "crates/plugin-vault" }
 plugin-willow = { path = "crates/plugin-willow" }
 strict-cap = { path = "crates/strict-cap" }
 
-# Subduction / Keyhive stack — path deps to local checkouts for the latest API.
-subduction_core = { path = "../../inkandswitch/subduction/subduction_core" }
-subduction_crypto = { path = "../../inkandswitch/subduction/subduction_crypto" }
-subduction_iroh = { path = "../../inkandswitch/subduction/subduction_iroh" }
-subduction_keyhive = { path = "../../inkandswitch/subduction/subduction_keyhive", features = ["handler"] }
-sedimentree_core = { path = "../../inkandswitch/subduction/sedimentree_core" }
+# Subduction / Keyhive stack — git deps pinned at the commits this code
+# was built against (both on origin/main): subduction 9715a472 (its
+# published release set) and keyhive 4fab17be (2026-11-28, rand 0.8.x-era,
+# keyhive_core 0.12.3 — which subduction's graph requires). Source bytes
+# are identical to the former local path-dep checkouts, but any workspace
+# location (jj worktree included) resolves identically. Keyhive's newer
+# commits (2026-12-10+: rand 0.10.4, keyhive_core 0.14.x) need a port of
+# the app's `rand_0_8_5` usage before they are safe to track.
+subduction_core = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
+subduction_crypto = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
+subduction_iroh = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
+subduction_keyhive = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63", features = ["handler"] }
+sedimentree_core = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
 future_form = "0.3"
-keyhive_core = { path = "../../inkandswitch/keyhive/keyhive_core" }
-keyhive_crypto = { path = "../../inkandswitch/keyhive/keyhive_crypto" }
-keyhive_content = { path = "../../inkandswitch/keyhive/keyhive_content" }
-keyhive_codec = { path = "../../inkandswitch/keyhive/keyhive_codec" }
-keyline = { path = "../../inkandswitch/keyhive/keyline" }
-keyline_memory = { path = "../../inkandswitch/keyhive/keyline_memory" }
-beekem = { path = "../../inkandswitch/keyhive/beekem" }
+keyhive_core = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyhive_crypto = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyhive_content = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyhive_codec = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyline = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyline_memory = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+beekem = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
 nonempty = "0.12"
 blake3 = "1.5"
 
@@ -153,20 +160,21 @@ onomancy_automerge = "0.3"
 # the same published crate iroh's quic stack is built on. `iroh` now pins
 # crates.io (=1.5.0; bump deliberately) — iroh-gossip's `^1.4` still holds.
 [patch.crates-io]
-# The keyhive stack: the subduction* crates.io-side requirements resolve to
-# the same local checkouts galvanized's own path deps use, so there is one
-# copy of each type (trait impls must match).
-keyhive_core = { path = "../../inkandswitch/keyhive/keyhive_core" }
-keyhive_crypto = { path = "../../inkandswitch/keyhive/keyhive_crypto" }
-keyhive_content = { path = "../../inkandswitch/keyhive/keyhive_content" }
-keyhive_codec = { path = "../../inkandswitch/keyhive/keyhive_codec" }
-keyline = { path = "../../inkandswitch/keyhive/keyline" }
-keyline_memory = { path = "../../inkandswitch/keyhive/keyline_memory" }
-subduction_core = { path = "../../inkandswitch/subduction/subduction_core" }
-subduction_crypto = { path = "../../inkandswitch/subduction/subduction_crypto" }
-subduction_iroh = { path = "../../inkandswitch/subduction/subduction_iroh" }
-subduction_keyhive = { path = "../../inkandswitch/subduction/subduction_keyhive" }
-sedimentree_core = { path = "../../inkandswitch/subduction/sedimentree_core" }
+# The keyhive-stack patch entries, git-pinned at the same 2026-11-28
+# commit as the direct deps (keyhive_core 0.12.3 satisfies the crates.io
+# side's ^0.12.3 requirements), so any transitive crates.io requirement on
+# the stack resolves to the SAME copy our deps use.
+keyhive_core = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyhive_crypto = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyhive_content = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyhive_codec = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyline = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+keyline_memory = { git = "https://github.com/inkandswitch/keyhive", rev = "4fab17be0a3e71254eafdeea76c54c88987ed4f9" }
+subduction_core = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
+subduction_crypto = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
+subduction_iroh = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
+subduction_keyhive = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
+sedimentree_core = { git = "https://github.com/inkandswitch/subduction", rev = "9715a47259b6e287ef1d79826553a6025a4f3c63" }
 
 # iroh-automerge = { path = "crates/iroh-automerge" }
 # iroh-automerge = { path = "../../../../n0-computer/iroh-examples/iroh-automerge" }
