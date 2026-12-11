@@ -1,5 +1,7 @@
 # Tickets — Subduction + Keyhive exploration
 
+**Standing:** Active
+
 A research/exploration arc, not an implementation arc. The single ticket here
 surveys the Ink & Switch **Keyhive** + **Subduction** Rust stack and frames the
 strategic question for Nick: does Galvanized adopt it as the
@@ -35,13 +37,13 @@ separately.
 
 | ID  | Title | Status | Depends on |
 |-----|-------|--------|------------|
-| 001 | Subduction + Keyhive exploration & adoption decision | DECIDED (Nick ruled "use the stack") | — |
+| 001 _closed | Subduction + Keyhive exploration & adoption decision | DECIDED (Nick ruled "use the stack") | — |
 | 002 | Onomancy name system investigation | DRAFT (blocked: Nick) | 001 (soft — naming sits on Keyhive) |
-| 003 | Iroh `ProtocolHandler` for Subduction: implementation investigation | DONE (probe + handler landed; re-pinned post-pull) | 001 |
-| 004 | Live-document sync over Subduction: signal-driven reconcile/hydrate | DONE (items 1+2 landed + jitter fix; optionals declined w/ findings) | 003; pairs with 005/006 |
-| 005 | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 003; unblocks 004 |
-| 006 | Write-side access enforcement: Edit-gated materialization + editor guard | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 005 |
-| 007 | E2EE content: seal at publish, decrypt at render | DONE (implemented + runtime-verified by Nick, 2026-11-28, incl. true relay hop) | 004/005/006 |
+| 003 _closed | Iroh `ProtocolHandler` for Subduction: implementation investigation | DONE (probe + handler landed; re-pinned post-pull) | 001 |
+| 004 _closed | Live-document sync over Subduction: signal-driven reconcile/hydrate | DONE (items 1+2 landed + jitter fix; optionals declined w/ findings) | 003; pairs with 005/006 |
+| 005 _closed | SUK keyhive-event sync in `galvanized-nsh`: grants travel, fetches authorize | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 003; unblocks 004 |
+| 006 _closed | Write-side access enforcement: Edit-gated materialization + editor guard | DONE (implemented + runtime-verified by Nick, 2026-11-28) | 005 |
+| 007 _closed | E2EE content: seal at publish, decrypt at render | DONE (implemented + runtime-verified by Nick, 2026-11-28, incl. true relay hop) | 004/005/006 |
 | 008 | Persistence: survive a restart | IN_PROGRESS (pure crates + NSH wrapper + startup sweep landed; headless restart tests green; doc-persistence root cause fixed 2026-12-03; boot materialization immediate same day; namestore + directory docs landed same day; multi-peer restart smoke + Q2 compact cadence remain) | 007; pairs with Onomancy 002, vault |
 | 009 | UX & domain-modeling brainstorm (renumbered from duplicate `004` on 2026-12-10) | DRAFT (brainstorm, not a spec) | 001 (adopt), 003 (landed) |
 | 010 | Iroh bandwidth telemetry: per-protocol, per-peer bytes readable on-device | REFINED (Nick ruled Q1–Q4 + latency in chat 2026-12-10: per-contact rows with rates+totals, per-connection wire-bytes keyed by ALPN, 1 s tick + 60-sample sparkline, galvanized-nsh scope, RTT from `PathStats.rtt`; scope from the docs-verified iroh 1.5.0 API investigation same day) | 003 |

@@ -18,7 +18,7 @@ re-arch — samod's stats-only `SyncDirection` limitation does not carry over.
 
 ## Reference points
 
-- `galvanized/docs/ai/tickets/001-willow-automerge-sync/001-sync-engine-core.md`
+- `galvanized/docs/ai/tickets/001-willow-automerge-sync/_closed/001-sync-engine-core.md`
   — the `SyncMode` plumbing (outgoing + incoming paths) lands there.
 - `galvanized/crates/galvanized-cap/src/lib.rs:42` — `WillowRead` / the
   `AutomergeSyncPermission::Read` (002) that selects `ReadOnly`.

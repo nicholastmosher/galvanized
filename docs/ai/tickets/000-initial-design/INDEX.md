@@ -1,5 +1,9 @@
 # Tickets — Galvanized foundation
 
+**Standing:** SUPERSEDED by the Subduction/Keyhive adoption (rule
+`002/001`, ruling 2026-11-10) — all of this arc's tickets live in
+`_closed/`.
+
 This directory holds the work units for the current arc: building the
 foundation (Vault → capabilities → Willow FS → p2p messaging → automerge
 gating → Contacts app) that the rest of the platform stacks on.
@@ -27,10 +31,13 @@ docs/ai/tickets/
     001-vault-capability-foundation.md
     002-willow-fs-object-binding.md
     ...
+    _closed/
+      <terminal-status ticket files, in YYY sequence>
   001-<next-arc-description>/
     INDEX.md
     001-<ticket-name>.md
     ...
+    _closed/
 ```
 
 Rules:
@@ -41,7 +48,7 @@ Rules:
 - Ticket file name: `YYY-<ticket-name>.md`, where `YYY` is a zero-padded
   **per-arc** sequence that restarts at `001` in each arc folder and gives
   intra-folder order. The file prefix is independent of the folder prefix —
-  e.g. `000-initial-design/001-vault-capability-foundation.md`.
+  e.g. `003-nsh-ui-flows/004-contact-gossip-discovery.md`.
 - Drop legacy ticket IDs (e.g. `T1`, `T2`) from filenames; the descriptive
   name plus the `YYY` prefix is the identifier. Existing `T1`…`T8` IDs may
   still appear inside ticket bodies and the dependency graph as logical
@@ -49,13 +56,28 @@ Rules:
 - Each arc folder gets its own `INDEX.md` with the dependency graph and
   status table for that arc. The top-level `tickets/` directory holds
   no ticket files directly — only arc folders.
+- Each arc `INDEX.md` opens with a one-line standing declaration under
+  the title: `**Standing:** Active`, or `**Standing:** SUPERSEDED by
+  <pointer>` — the arc-level analogue of ticket statuses.
 - Every `YYY-<ticket-name>.md` file in an arc appears in its INDEX
-  status table — no unlisted strays. Arc-supporting non-ticket docs
-  (`BRAINSTORM.md`, `SPEC.md`) are allowed alongside, without `YYY`
-  names.
-- `YYY` prefixes are unique per arc; a collision is fixed by renumbering
-  the stray to the next free number and updating its references in the
-  same edit.
+  status table, at the arc root or under `_closed/` alike — no unlisted
+  strays. Arc-supporting non-ticket docs (`BRAINSTORM.md`, `SPEC.md`)
+  are allowed alongside, without `YYY` names.
+- `YYY` prefixes are unique per arc across the root and `_closed/`
+  combined (closed ticket numbers are never reused); a collision is
+  fixed by renumbering the stray to the next free number and updating
+  its references in the same edit.
+- A ticket's ID is its arc-qualified short number (`002/008`); prose
+  references (`Depends on:`, `Blocks:`, landing notes, crossing arcs)
+  use that ID, optionally glossed with the ticket's name. Paths are
+  pure location and never the sole identifier in prose.
+- Terminal statuses (`DONE`, `SUPERSEDED`, `DECLINED`) live under the
+  arc's `_closed/` directory — and so does a `DECIDED` ticket whose
+  deliverable was the ruling itself (its implementation lives in
+  follow-on tickets). The move into `_closed/` happens in the same edit
+  that records the terminal status. `_closed/` files are kept forever
+  and read for context, not for work. Closed rows carry a `_closed`
+  tag in the INDEX ID cell (`| 003 _closed |`).
 - When starting a new arc, create `XXX-brief-description/` with an
   `INDEX.md` and add tickets as `YYY-<ticket-name>.md` starting at `001`.
 - New tickets are commonly filed through the project's `/ticket` agent
@@ -114,6 +136,11 @@ Arc INDEXes point here rather than duplicating the vocabulary. Blocking
 is a qualifier, not a status: write the real status plus its reason
 ("DRAFT — blocked on Nick").
 
+Location follows status: terminal statuses (`DONE`, `SUPERSEDED`,
+`DECLINED`) — and decision-history `DECIDED` — live in the arc's
+`_closed/`; every workable status lives at the arc root. The move is
+part of the same edit as the status change.
+
 ## Open design questions surfaced by these tickets
 
 Each ticket has a "Design questions for Nick" section. The ones that are
@@ -126,11 +153,11 @@ should move to `DECISIONS.md` once ruled on.
 
 | ID  | Title                                          | Status   | Depends on     |
 |-----|------------------------------------------------|----------|----------------|
-| T1  | ~~Vault as authority root + capability foundation~~ | **SUPERSEDED** (recorded 2026-12-10) — vault foundation landed via 002/008 (2026-12-03) on the adopted stack (002/001, 2026-11-10) | —              |
-| T2  | ~~Willow FS object binding (`Willowize`/`EntryHandle`)~~ | **SUPERSEDED** (recorded 2026-12-10) — Willow substrate replaced by the adoption (002/001); the seam question persists in OPEN_QUESTIONS | T1             |
-| T3  | ~~p2p message-passing framework~~ | **SUPERSEDED** (recorded 2026-12-10) — landed as the Subduction Iroh `ProtocolHandler` (002/003) | T1 (loose)     |
-| T4  | ~~Capability-gated automerge shared objects~~ | **SUPERSEDED** (recorded 2026-12-10) — first by arc 001, then by the adoption (002/001) | T1, T3         |
-| T5  | ~~Contacts persistence (ProfileID + last EndpointId)~~ | **SUPERSEDED** (recorded 2026-12-10) — contacts/0 + namestore/directory docs landed (002/008, 003/003) | T2 (soft)      |
-| T6  | ~~Contacts auto-reconnect + ping display~~ | **SUPERSEDED** (recorded 2026-12-10) — redial/reconnect bookkeeping landed via the contacts flows (002/005, 003/003) | T5, T3         |
-| T7  | ~~`CapCell`-aware view wrapper (auto-hide on lock)~~ | **SUPERSEDED** (recorded 2026-12-10) — capability-UI direction superseded by the adoption; interface work lives in 003-nsh-ui-flows | T1             |
-| T8  | ~~Revisit schema management for `Willowize`~~ | **SUPERSEDED** (recorded 2026-12-10) — directory schema v4 landed via 003/003 item B (2026-12-05) | T2             |
+| T1 _closed | ~~Vault as authority root + capability foundation~~ | **SUPERSEDED** (recorded 2026-12-10) — vault foundation landed via 002/008 (2026-12-03) on the adopted stack (002/001, 2026-11-10) | —              |
+| T2 _closed | ~~Willow FS object binding (`Willowize`/`EntryHandle`)~~ | **SUPERSEDED** (recorded 2026-12-10) — Willow substrate replaced by the adoption (002/001); the seam question persists in OPEN_QUESTIONS | T1             |
+| T3 _closed | ~~p2p message-passing framework~~ | **SUPERSEDED** (recorded 2026-12-10) — landed as the Subduction Iroh `ProtocolHandler` (002/003) | T1 (loose)     |
+| T4 _closed | ~~Capability-gated automerge shared objects~~ | **SUPERSEDED** (recorded 2026-12-10) — first by arc 001, then by the adoption (002/001) | T1, T3         |
+| T5 _closed | ~~Contacts persistence (ProfileID + last EndpointId)~~ | **SUPERSEDED** (recorded 2026-12-10) — contacts/0 + namestore/directory docs landed (002/008, 003/003) | T2 (soft)      |
+| T6 _closed | ~~Contacts auto-reconnect + ping display~~ | **SUPERSEDED** (recorded 2026-12-10) — redial/reconnect bookkeeping landed via the contacts flows (002/005, 003/003) | T5, T3         |
+| T7 _closed | ~~`CapCell`-aware view wrapper (auto-hide on lock)~~ | **SUPERSEDED** (recorded 2026-12-10) — capability-UI direction superseded by the adoption; interface work lives in 003-nsh-ui-flows | T1             |
+| T8 _closed | ~~Revisit schema management for `Willowize`~~ | **SUPERSEDED** (recorded 2026-12-10) — directory schema v4 landed via 003/003 item B (2026-12-05) | T2             |

@@ -1,5 +1,7 @@
 # Tickets — NSH UI Flows
 
+**Standing:** Active
+
 Streamline the NSH prototype's UI into distinct user flows, replacing the
 single-page dashboard. Two primary flows: Contacts & Connections, and
 Documents & Permissions.

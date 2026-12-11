@@ -6,10 +6,14 @@ description: "Manage Galvanized's local markdown tickets (docs/ai/tickets/): rou
 # /ticket — file a ticket in Galvanized's ticket system
 
 Galvanized's work units live in `docs/ai/tickets/`: ordered **arc folders**
-(`XXX-brief-description/`), each holding per-arc-sequenced ticket files
-(`YYY-<ticket-name>.md`) and an `INDEX.md` with the dependency graph and
-status table. The full convention is documented in
+(`XXX-brief-description/`), each holding workable ticket files
+(`YYY-<ticket-name>.md`, statuses DRAFT–IN_PROGRESS) at its root, closed
+tickets (DONE / SUPERSEDED / DECLINED) under `_closed/`, and an `INDEX.md`
+with the dependency graph and status table. A ticket's ID is its
+arc-qualified short number (`002/008`), not its path — paths are pure
+location. The full convention is documented in
 `docs/ai/tickets/000-initial-design/INDEX.md` ("Folder convention").
+
 This skill files new work and keeps tickets current. It does **not** start
 implementing a newly filed ticket — filed work enters `DRAFT` and awaits
 Nick before it is picked up.
@@ -58,17 +62,19 @@ Decide where the described work belongs. Route in this order:
 
 ## Step 2 — Decide the name and sequence
 
-- Resolve the sequence: glob `docs/ai/tickets/<arc>/*.md`, take the
-  highest existing `YYY` prefix, add 1, zero-pad to 3 digits. Restarting
-  at `001` is per-arc only — the `YYY` prefix is independent of the arc's
-  `XXX`.
+- Resolve the sequence: take the highest existing `YYY` prefix across the
+  arc root and its `_closed/` combined, add 1, zero-pad to 3 digits;
+  closed ticket numbers are never reused. Restarting at `001` is per-arc
+  only — the `YYY` prefix is independent of the arc's `XXX`.
 - Filename: `YYY-kebab-case-descriptive-name.md`. Name it after the work
   (what will exist / change when done), not its process ("port of...",
-  "investigate..." are allowed but weaker). The path is the ticket's ID —
-  it must be readable without opening the file. Each `YYY` is unique
-  within the arc; if a collision ever exists (arc `002` had two `004`s),
-  the next free number wins — renumber the stray and update its references
-  in the same edit.
+  "investigate..." are allowed but weaker). A ticket's ID is its
+  arc-qualified short number (`002/008`), never its path — reference
+  tickets in prose by that ID, optionally glossed with a name
+  (`002/008 (E2EE content)`); paths are pure location. Each `YYY` is
+  unique within the arc (root and `_closed/` combined); if a collision
+  ever exists (arc `002` had two `004`s), the next free number wins —
+  renumber the stray and update its references in the same edit.
 - If the ticket continues landed work described in an existing ticket
   (an arc's item A/B/C pattern), prefer **filing into that existing
   ticket** (`IN_PROGRESS` + scoped continuation in its Status/Proposal)
@@ -83,7 +89,7 @@ can, and say "unresolved" where you can't):
 # YYY — <Descriptive title>
 
 **Status:** DRAFT
-**Depends on:** <ticket paths or —>
+**Depends on:** <canonical IDs (arc/NNN), optionally name-glossed; —>
 **Blocks:** <ticket paths; omit when nothing depends on this ticket —
 blocks-info lives in the dependents' Depends on>
 
@@ -147,14 +153,18 @@ Rules for the body:
 
 In the same edit as writing the ticket:
 
-- Every ticket file in the arc appears in the INDEX table — no unlisted
-  strays (a brainstorm that isn't tracked work does not carry a `YYY`
-  name).
+- Every ticket file in the arc appears in the INDEX table, at the arc
+  root and under `_closed/` alike — no unlisted strays (a brainstorm
+  that isn't tracked work does not carry a `YYY` name).
+- The INDEX opens with a one-line standing declaration under the title:
+  `**Standing:** Active`, or `**Standing:** SUPERSEDED by <pointer>`.
 - Append a row to the arc's status table (ID = the `YYY` prefix, title,
-  status `DRAFT`, dependencies).
+  status `DRAFT`, dependencies). Workable rows stay untagged; a closed
+  row's ID cell carries a `_closed` tag (`| 003 _closed |`).
 - If the ticket depends on other tickets in the arc, extend the mermaid
-  dependency graph. Skip the graph edit when there are no real
-  dependencies.
+  dependency graph using short IDs. Skip the graph edit when there are
+  no real dependencies. A closed node still referenced by open work may
+  gain `(closed)` in its label (arc `003`'s `S008 --> T3` precedent).
 - Keep the INDEX's status table a **view**: it must match the ticket
   file's status header. The ticket file is the authority.
 
@@ -162,6 +172,12 @@ In the same edit as writing the ticket:
 
 - Edit the ticket's `**Status:**` header **and** its INDEX row in the
   same edit; mismatched pairs are the drift to avoid.
+- Location follows status: a terminal status (`DONE`, `SUPERSEDED`,
+  `DECLINED`) — or a `DECIDED` whose deliverable was the ruling itself
+  (implementation delegated to follow-on tickets, corpus example
+  `002/001`) — moves the file into the arc's `_closed/` **in the same
+  edit** as the status header and INDEX row. Every other status change
+  moves nothing.
 - Landed work gets a dated note in the Status section body
   ("… LANDED 2026-12-09 …"), matching the corpus's style.
 - `DONE` requires checks you actually ran and saw pass (AGENTS.md

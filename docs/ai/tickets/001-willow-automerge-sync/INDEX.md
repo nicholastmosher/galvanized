@@ -1,9 +1,12 @@
 # Tickets — Willow-gated automerge sync
 
+**Standing:** SUPERSEDED by the stack adoption (ruling `002/001`,
+2026-11-10) — all of this arc's tickets live in `_closed/`.
+
 This arc builds **`galvanized-sync`**: a new, from-scratch automerge sync
 engine that only syncs documents between peers who hold and prove valid
 signed Willow capabilities. It supersedes and deepens **T4**
-(`000-initial-design/004-capability-gated-automerge.md`).
+(`000-initial-design/_closed/004-capability-gated-automerge.md`).
 
 > **This arc is SUPERSEDED (ruling 2026-11-10, recorded 2026-12-10).**
 > Nick adopted the Subduction/Keyhive stack instead of building
@@ -107,18 +110,18 @@ Defined canonically in the folder convention
 
 | ID  | Title | Status | Depends on |
 |-----|-------|--------|------------|
-| 001 | ~~`galvanized-sync` engine core + identity + auth seams~~ | **SUPERSEDED** (recorded 2026-12-10) — stack adoption ruling 2026-11-10 (002/001) | — |
-| 002 | ~~`AutomergeSyncCapability` signed object~~ | **SUPERSEDED** (recorded 2026-12-10) — stack adoption ruling 2026-11-10 (002/001) | 001 (soft) |
-| 003 | ~~`CapabilityStore` trait seam + self-sufficient impl~~ | **SUPERSEDED** (recorded 2026-12-10) — stack adoption ruling 2026-11-10 (002/001) | 002 |
-| 004 | ~~Capability handshake + new protocol/ALPN~~ | **SUPERSEDED** (recorded 2026-12-10) — the wire protocol landed via Subduction/iroh (002/003) | 001, 002, 003 |
-| 005 | ~~Per-document gating in the engine~~ | **SUPERSEDED** (recorded 2026-12-10) — enforcement landed via Keyhive policies + SUK (002/005–006) | 001, 002, 004 |
-| 006 | ~~Revocation via `CapabilityStore` tombstones~~ | **SUPERSEDED** (recorded 2026-12-10) — revocation landed via Keyhive grant propagation (002/005–006) | 002, 003, 005 |
-| 007 | ~~Galvanized integration + contacts migration~~ | **SUPERSEDED** (recorded 2026-12-10) — integration landed via the adopted stack + contacts/0 (002/005–008, 003/003) | 004, 005, 006 |
-| 008 | ~~Read-only `SyncMode` (fast follow)~~ | **SUPERSEDED** (recorded 2026-12-10) — read-only enforcement landed via write-side guards (002/006) | 001 |
+| 001 _closed | ~~`galvanized-sync` engine core + identity + auth seams~~ | **SUPERSEDED** (recorded 2026-12-10) — stack adoption ruling 2026-11-10 (002/001) | — |
+| 002 _closed | ~~`AutomergeSyncCapability` signed object~~ | **SUPERSEDED** (recorded 2026-12-10) — stack adoption ruling 2026-11-10 (002/001) | 001 (soft) |
+| 003 _closed | ~~`CapabilityStore` trait seam + self-sufficient impl~~ | **SUPERSEDED** (recorded 2026-12-10) — stack adoption ruling 2026-11-10 (002/001) | 002 |
+| 004 _closed | ~~Capability handshake + new protocol/ALPN~~ | **SUPERSEDED** (recorded 2026-12-10) — the wire protocol landed via Subduction/iroh (002/003) | 001, 002, 003 |
+| 005 _closed | ~~Per-document gating in the engine~~ | **SUPERSEDED** (recorded 2026-12-10) — enforcement landed via Keyhive policies + SUK (002/005–006) | 001, 002, 004 |
+| 006 _closed | ~~Revocation via `CapabilityStore` tombstones~~ | **SUPERSEDED** (recorded 2026-12-10) — revocation landed via Keyhive grant propagation (002/005–006) | 002, 003, 005 |
+| 007 _closed | ~~Galvanized integration + contacts migration~~ | **SUPERSEDED** (recorded 2026-12-10) — integration landed via the adopted stack + contacts/0 (002/005–008, 003/003) | 004, 005, 006 |
+| 008 _closed | ~~Read-only `SyncMode` (fast follow)~~ | **SUPERSEDED** (recorded 2026-12-10) — read-only enforcement landed via write-side guards (002/006) | 001 |
 
 ## Relationship to the `000-initial-design` arc
 
-Supersedes **T4** (`000-initial-design/004-capability-gated-automerge.md`).
+Supersedes **T4** (`000-initial-design/_closed/004-capability-gated-automerge.md`).
 T4's open design questions are all resolved by the rulings above. Mark T4
 superseded with a pointer here once 001 is REFINED. T4's acceptance criteria
 (refuse unauthed sync; read vs write; revocation; migrate the contacts shared

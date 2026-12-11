@@ -1,4 +1,4 @@
-# 004 — UX & domain-model brainstorm for the Subduction/Keyhive/Onomancy stack
+# 009 — UX & domain-model brainstorm for the Subduction/Keyhive/Onomancy stack
 
 **Status:** DRAFT — brainstorming, not a spec. Everything here is PROPOSED/INFERRED unless marked otherwise.
 **Depends on:** 001 (adopt), 003 (handler landed).

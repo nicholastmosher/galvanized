@@ -214,7 +214,7 @@ BRAINSTORM, tickets 001–008).
 
 ## 2026-11-28 — RATIFIED (ticket 005, Q1–Q5)
 Nick's rulings (chat, 2026-11-28) on the SUK keyhive-event sync ticket
-(`002-subduction-keyhive-exploration/005-suk-keyhive-event-sync.md`), each
+(`002-subduction-keyhive-exploration/_closed/005-suk-keyhive-event-sync.md`), each
 quoted verbatim:
 
 1. **Dependency sourcing — path deps.** "Go with A, path deps." The
