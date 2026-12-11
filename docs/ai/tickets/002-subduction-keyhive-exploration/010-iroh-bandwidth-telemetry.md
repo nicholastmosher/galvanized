@@ -1,12 +1,18 @@
 # 010 — Iroh bandwidth telemetry: per-protocol, per-peer bytes readable on-device
 
-**Status:** DRAFT — awaits Nick's review. Shaped from an API investigation
-(2026-12-10) of the exact versions in our `Cargo.lock` (`iroh` 1.5.0,
-`iroh-metrics` 1.0.2, `noq` 1.7.0); every API claim below was checked
-against the published docs for those versions, not from memory.
+**Status:** REFINED — Nick ruled Q1–Q4 in chat 2026-12-10 (verbatim in
+[`../../memory/DECISIONS.md`](../../memory/DECISIONS.md), 2026-12-10
+entry): per-contact rows with rates + totals; wire-bytes per connection
+keyed by ALPN ("whichever is trivial" — they coincide); 1 s tick with a
+60-sample sparkline; scope galvanized-nsh only. Latency rides
+`PathStats.rtt` (rulings Q5 below). Ready to pick up. Shaped from an API
+investigation (2026-12-10) of the exact versions in our `Cargo.lock`
+(`iroh` 1.5.0, `iroh-metrics` 1.0.2, `noq` 1.7.0); every API claim below
+was checked against the published docs for those versions, not from
+memory.
 **Depends on:** 003 (the Iroh `Endpoint` + `SubductionHandler` substrate —
-landed). Blocks nothing yet; a UI-surface follow-up may be filed into
-`003-nsh-ui-flows` after Q1 is ruled.
+landed). Blocks nothing; the ruled per-contact-rows readout rides
+`galvanized-nsh` directly — no follow-up ticket needed.
 
 ## Why
 
@@ -118,40 +124,60 @@ export, each carrying the privacy decision above.
    `SubductionHandler::accept`, `handle_incoming`→contacts accept,
    `contacts::exchange` — and dropping entries when the connection's
    `closed()` resolves.
-2. **Sampler**: a cadence task (baseline 1 s, INFERRED — Q3) polls every
-   tracked connection's `stats()`, diffs against the previous sample →
-   per-(peer, protocol) rates (bytes/s up and down) plus cumulative wire
-   totals; publish a snapshot the UI can watch in the same shape as the
-   existing `connected_peers` bookkeeping. Cheap per tick — `stats()` is a
-   handful of atomic reads, no allocation in iroh for it.
-3. **Readout**: near-real-time surface. Smallest shape: a totals row plus
-   a per-contact traffic line on the existing contacts pages. Bigger
-   shape: a dedicated diagnostics/statistics tab (Q1; could live in
-   003-nsh-ui-flows).
+2. **Sampler**: a 1 s cadence task (ruled) polls every tracked
+   connection's `stats()`, diffs against the previous sample →
+   per-(peer, ALPN) rates (bytes/s up and down), cumulative wire totals,
+   and per-path `rtt` (`PathStats.rtt`; direct vs relay shown separately —
+   Q5). Keeps a 60-sample ring per contact for the sparkline (ruled).
+   Publishes a snapshot the UI can watch in the same shape as the
+   existing `connected_peers` bookkeeping. Cheap per tick — `stats()` is
+   a handful of atomic reads, no allocation in iroh for it.
+3. **Readout** (ruled): per-contact rows on the existing contacts pages —
+   rate + cumulative totals + latency line per contact, sparkline fed
+   from the ring. A peer can hold two connections at once (subduction +
+   contacts ALPN): the row shows the per-contact sum, with the per-ALPN
+   breakdown available in the row. No dedicated tab in this ticket.
 4. **Sanity cross-check**: tracker totals must stay ≤ the
    `Endpoint::metrics().socket` counters (A) — a natural invariant and a
    debug assertion.
-5. **No new dependencies, no iroh bump, no off-device byte.** Legacy
+5. **Free extras from the same structs** (no extra protocol work):
+   `PathStats.bandwidth_estimate` (b/s), `current_mtu`, `cwnd`,
+   `lost_bytes` — carried in the snapshot where trivially available.
+6. **No new dependencies, no iroh bump, no off-device byte.** Legacy
    endpoints (`plugin-p2p`, `plugin-form`, `plugin-galvanized::Vault`
-   profiles) stay out of scope per Q4.
+   profiles) stay out of scope (Q4 ruled: galvanized-nsh only).
 
-## Design questions for Nick
+## Design questions for Nick — all ruled in chat, 2026-12-10
 
-1. **Readout surface** — per-contact rows + totals only, a dedicated
-   diagnostics tab, or both? The mechanism lands here in arc 002 either
-   way; the surface could be its own ticket in `003-nsh-ui-flows`.
-2. **Which numbers** — wire-bytes (rate + cumulative) is what this
-   mechanism gives naturally, honestly labelled as ciphertext+overhead.
-   App-payload semantics (e.g. "sync payloads vs handshake vs gossip")
-   would need counting in our framing paths — more code, and E2EE would
-   then show plaintext-vs-ciphertext distinctly. Baseline proposal: wire
-   bytes only; app-layer attribution becomes a follow-up if wanted.
-3. **Sampling cadence & history** — 1 s tick with last-sample-only is the
-   near-real-time baseline; a small ring per peer (e.g. 60 samples) buys a
-   sparkline. Keep or drop the ring?
-4. **Scope confirmation** — INFERRED the legacy per-plugin/vault-era
-   endpoints are dormant since gzed's boot moved to the galvanized-nsh
-   substrate; telemetrizing them would be dead wiring. Confirm exclusion.
+Verbatim record also in [`../../memory/DECISIONS.md`](../../memory/DECISIONS.md)
+(2026-12-10 entry, RATIFIED).
+
+1. **Readout surface** — **Ruled: "Per-contact rows with rates + totals
+   is fine."** No dedicated tab this ticket; the rows ride the existing
+   contacts pages.
+2. **Which numbers** — **Ruled: "Wire-bytes per Connection or per ALPN
+   is a good starting point (whichever is trivial)".** They coincide:
+   `stats()` is per connection and the tracker keys each connection by
+   its ALPN, so rows are (peer, ALPN) aggregates with a per-contact sum.
+   App-payload semantics stay out of scope.
+3. **Sampling cadence & history** — **Ruled: "1s tick with 60 samples for
+   a sparkline is great."**
+4. **Scope** — **Ruled: "Scope is galvanized-nsh only, confirmed."** The
+   legacy plugin/vault-profile endpoints stay out; the dormancy
+   inference behind the original question is moot under the ruling.
+5. **Ping/latency times** (Nick's follow-up: "Do we get ping/latency
+   times?") — **Answered: yes, from the same stats.** `noq::PathStats.rtt`
+   (noq 1.7.0, docs-verified: "current best estimate of this connection's
+   latency"), reachable per path via `Connection::paths()` entries or
+   `Connection::rtt(path_id)`. Direct vs relay paths carry separate
+   RTTs — the split worth showing. Honest caveat: it is QUIC's
+   continuously-updated estimate from real traffic, not an active echo
+   ping; it goes stale on an idle connection. An active echo ping is
+   available if ever wanted: `iroh-ping 1.0.0` is already a workspace
+   dependency (previously used by dormant `plugin-contacts`), and
+   dial-handshake duration in the existing dial paths is a cheap
+   "connect latency" supplement. Default for this ticket: ship
+   stats-RTT first.
 
 ## Verification
 
@@ -164,9 +190,10 @@ export, each carrying the privacy decision above.
   serving side sees nonzero `udp_rx.bytes` for the right (peer, ALPN) key
   and the dialing side sees nonzero `udp_tx.bytes`.
 - Runtime: Nick's two-peer smoke with per-peer data dirs; after a typed
-  change + refetch, the readout concentrates on the subduction-ALPN row
-  and totals sit below `SocketMetrics`; numbers spot-checked against OS
-  traffic while a document transfers. Light/dark screenshots if a UI
-  surface ships.
+  change + refetch, the readout concentrates on the subduction-ALPN row,
+  totals sit below `SocketMetrics`, and the latency line shows live RTT
+  (direct vs relay distinguishable when both paths exist); numbers
+  spot-checked against OS traffic while a document transfers. Light/dark
+  screenshots of the per-contact rows (the ruled UI surface).
 - Off-device audit: the diff introduces no send/upload calls; nothing
   leaves the process because of this feature.

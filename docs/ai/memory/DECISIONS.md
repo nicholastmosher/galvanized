@@ -425,3 +425,21 @@ Two follow-up rulings (chat, 2026-12-09), verbatim:
    of revisions it's been working on onto main. But agents should avoid at
    all costs performing something like a destructive `jj rebase` that edits
    a revision under main, only I can do that."
+
+## 2026-12-10 — RATIFIED (ticket 002/010: Iroh bandwidth telemetry)
+Nick's rulings (chat, 2026-12-10), verbatim, on ticket 002/010's four
+design questions (surface, numbers, cadence, scope), filed after the
+docs-verified iroh 1.5.0 / noq 1.7.0 API investigation:
+
+1. "Per-contact rows with rates + totals is fine. Do we get ping/latency
+   times?" — surface: per-contact rows (no dedicated tab). Latency:
+   answered yes — `noq::PathStats.rtt`, reachable per path via
+   `Connection::paths()` / `Connection::rtt(path_id)` (direct vs relay
+   separate); it is QUIC's continuously-updated estimate from real
+   traffic, not an active echo ping (goes stale when idle). Active ping
+   (`iroh-ping`, already a workspace dep) can be wired later if wanted.
+2. "Wire-bytes per Connection or per ALPN is a good starting point
+   (whichever is trivial)" — they coincide: `stats()` is per connection
+   and the tracker keys each connection by ALPN.
+3. "1s tick with 60 samples for a sparkline is great"
+4. "Scope is galvanized-nsh only, confirmed"

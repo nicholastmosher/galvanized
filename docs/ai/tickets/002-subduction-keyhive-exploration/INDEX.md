@@ -44,7 +44,7 @@ separately.
 | 007 | E2EE content: seal at publish, decrypt at render | DONE (implemented + runtime-verified by Nick, 2026-11-28, incl. true relay hop) | 004/005/006 |
 | 008 | Persistence: survive a restart | IN_PROGRESS (pure crates + NSH wrapper + startup sweep landed; headless restart tests green; doc-persistence root cause fixed 2026-12-03; boot materialization immediate same day; namestore + directory docs landed same day; multi-peer restart smoke + Q2 compact cadence remain) | 007; pairs with Onomancy 002, vault |
 | 009 | UX & domain-modeling brainstorm (renumbered from duplicate `004` on 2026-12-10) | DRAFT (brainstorm, not a spec) | 001 (adopt), 003 (landed) |
-| 010 | Iroh bandwidth telemetry: per-protocol, per-peer bytes readable on-device | DRAFT (awaiting Nick; scoped from the docs-verified iroh 1.5.0 / noq 1.7.0 API investigation 2026-12-10 — `Connection::stats()` + `Endpoint::metrics().socket` byte counters; strictly on-device readout, four design questions inside) | 003 |
+| 010 | Iroh bandwidth telemetry: per-protocol, per-peer bytes readable on-device | REFINED (Nick ruled Q1–Q4 + latency in chat 2026-12-10: per-contact rows with rates+totals, per-connection wire-bytes keyed by ALPN, 1 s tick + 60-sample sparkline, galvanized-nsh scope, RTT from `PathStats.rtt`; scope from the docs-verified iroh 1.5.0 API investigation same day) | 003 |
 
 > Note: the brainstorm ticket formerly `004-domain-modeling.md` was
 > renumbered to `009-domain-modeling.md` on 2026-12-10 to clear the arc's
