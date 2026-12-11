@@ -34,7 +34,7 @@ use nsh_core::prelude::*;
 use onomancy::NameStoreBinding;
 use sync::SyncHandle;
 
-use crate::ui::{dashboard_view, vault_screen_view};
+use crate::ui::{Tab, dashboard_view, vault_screen_view};
 
 /// The vault boot phase, driven by what the store dir contains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -714,6 +714,10 @@ pub fn App() -> impl IntoElement {
     // mechanics 9).
     let shared_docs = signal(Vec::<(String, String)>::new());
 
+    // The dashboard's active top-level tab (ticket 003 D3): Contacts /
+    // Documents / Settings.
+    let active_tab = signal(Tab::Contacts);
+
     // Channel(s) for connection notifications (accept loop → UI).
     // the introduction gate (accept loop → UI decision per connection).
     // Special-document republish (Q5-a): when the synced namestore or
@@ -976,6 +980,7 @@ pub fn App() -> impl IntoElement {
                             open_contact,
                             contact_records,
                             shared_docs,
+                            active_tab,
                         )
                     }),
                 ),

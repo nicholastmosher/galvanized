@@ -504,6 +504,79 @@ pub fn vault_screen_view(
 /// The dashboard: identity, the address book (the synced directory doc),
 /// ticket exchange, named documents.
 #[allow(clippy::too_many_arguments)]
+/// The dashboard's top-level tabs (ticket 001 decision 2 / 003 D3):
+/// Contacts, Documents, Settings — ruled at `yto` and re-ruled
+/// 2026-12-05 (the dashboard's sections re-home under them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Contacts,
+    Documents,
+    Settings,
+}
+
+impl Tab {
+    const ALL: [Tab; 3] = [Tab::Contacts, Tab::Documents, Tab::Settings];
+
+    fn label(self) -> &'static str {
+        match self {
+            Tab::Contacts => "Contacts",
+            Tab::Documents => "Documents",
+            Tab::Settings => "Settings",
+        }
+    }
+}
+
+/// The dashboard's tab strip: a muted track whose segments press open
+/// one tab's content. The press targets carry the tab roles and selected
+/// states; the selected tab is raised on the background, the others sit
+/// on the track.
+fn tab_strip(active: Signal<Tab>) -> View {
+    view()
+        .flex_row()
+        .p_1()
+        .gap_1()
+        .rounded(px(8.0))
+        .bg(move || theme().muted)
+        .role(AccessibilityRole::Tablist)
+        .children(Tab::ALL.iter().map(move |tab| {
+            let tab = *tab;
+            let is_selected = move || active.get() == tab;
+            view()
+                .px_3()
+                .py_1()
+                .rounded(px(6.0))
+                .role(AccessibilityRole::Tab)
+                .accessibility_state(move || AccessibilityState {
+                    selected: is_selected(),
+                    ..AccessibilityState::default()
+                })
+                .bg(move || {
+                    if is_selected() {
+                        theme().background
+                    } else {
+                        theme().muted
+                    }
+                })
+                .hover(move |s| {
+                    s.bg(move || {
+                        if is_selected() {
+                            theme().background
+                        } else {
+                            theme().accent.opacity(0.35)
+                        }
+                    })
+                })
+                .on_press(move || active.set(tab))
+                .child(text(tab.label()).text_size(px(14.0)).text_color(move || {
+                    if is_selected() {
+                        theme().foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                }))
+        }))
+}
+
 pub fn dashboard_view(
     identity: Signal<String>,
     directory: Stored<DirectoryBinding>,
@@ -528,6 +601,93 @@ pub fn dashboard_view(
     vault_session: Stored<Option<UnlockedVault>>,
     redial_unreachable: Signal<Vec<String>>,
     rotate_status: Signal<Option<String>>,
+    open_contact: Signal<Option<String>>,
+    contact_records: Signal<Vec<ContactRecord>>,
+    shared_docs: Signal<Vec<(String, String)>>,
+    active_tab: Signal<Tab>,
+) -> View {
+    view()
+        .gap_4()
+        // ── Tab strip (ticket 001 decision 2 / 003 D3) ──
+        .child(tab_strip(active_tab))
+        // ── Error display (global: every tab's failures surface here) ──
+        .child(when(
+            move || error_msg.get().is_some(),
+            move || {
+                view()
+                    .px_4()
+                    .py_2()
+                    .rounded(px(8.0))
+                    .bg(move || theme().destructive)
+                    .child(
+                        text(move || error_msg.get().unwrap_or_default())
+                            .text_color(move || theme().popover_foreground)
+                            .text_size(px(14.0)),
+                    )
+            },
+        ))
+        // ── The active tab's content ──
+        .child(dynamic(move || match active_tab.get() {
+            Tab::Contacts => contacts_tab(
+                identity.clone(),
+                directory.clone(),
+                doc_anchors.clone(),
+                sync_handle.clone(),
+                keyhive.clone(),
+                vault_session.clone(),
+                error_msg.clone(),
+                redial_unreachable.clone(),
+                connection_card.clone(),
+                connect_input.clone(),
+                connected_peers.clone(),
+                open_contact.clone(),
+                contact_records.clone(),
+                shared_docs.clone(),
+            )
+            .into_element(),
+            Tab::Documents => documents_tab(
+                keyhive.clone(),
+                doc_anchors.clone(),
+                doc_handles.clone(),
+                sync_handle.clone(),
+                open_doc.clone(),
+                fetch_input.clone(),
+                vault_session.clone(),
+                error_msg.clone(),
+                namestore.clone(),
+                petname_input.clone(),
+                anchor_input.clone(),
+                member_input.clone(),
+                power_level.clone(),
+                can_edit.clone(),
+            )
+            .into_element(),
+            Tab::Settings => settings_tab(
+                sync_handle.clone(),
+                vault_session.clone(),
+                keyhive.clone(),
+                error_msg.clone(),
+                rotate_status.clone(),
+            )
+            .into_element(),
+        }))
+}
+
+/// The Contacts tab (ticket 001 decision 2): your identity, the synced
+/// directory's address book (with the shared-documents probe for the
+/// open contact page), and the ticket exchange that adds contacts.
+fn contacts_tab(
+    identity: Signal<String>,
+    directory: Stored<DirectoryBinding>,
+    doc_anchors: Signal<Vec<String>>,
+    sync_handle: Stored<Option<SyncHandle>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    error_msg: Signal<Option<String>>,
+    redial_unreachable: Signal<Vec<String>>,
+    connection_card: Signal<String>,
+    connect_input: Signal<String>,
+    connected_peers: Signal<Vec<String>>,
     open_contact: Signal<Option<String>>,
     contact_records: Signal<Vec<ContactRecord>>,
     shared_docs: Signal<Vec<(String, String)>>,
@@ -603,32 +763,6 @@ pub fn dashboard_view(
                 redial_unreachable,
             )
         }))
-        // ── Documents ──
-        .child(section("Documents", {
-            let keyhive = keyhive;
-            let doc_anchors = doc_anchors;
-            let doc_handles = doc_handles;
-            let open_doc = open_doc;
-            let error_msg = error_msg;
-            let vault_session = vault_session;
-            let namestore = namestore;
-            documents_view(
-                keyhive,
-                doc_anchors,
-                doc_handles,
-                sync_handle,
-                open_doc,
-                fetch_input,
-                vault_session,
-                error_msg,
-                namestore,
-            )
-        }))
-        .child(section("Petnames", {
-            let namestore = namestore;
-            let error_msg = error_msg;
-            petnames_view(petname_input, anchor_input, namestore, error_msg)
-        }))
         // ── Connections (p2p): one ticket, one paste flow ──
         .child(section("Connections", {
             let keyhive = keyhive;
@@ -648,118 +782,278 @@ pub fn dashboard_view(
                 keyhive,
                 error_msg,
                 redial_unreachable,
-                rotate_status,
             )
         }))
-        // ── Error display ──
-        .child(when(
-            move || error_msg.get().is_some(),
-            move || {
-                view()
-                    .px_4()
-                    .py_2()
-                    .rounded(px(8.0))
-                    .bg(move || theme().destructive)
-                    .child(
-                        text(move || error_msg.get().unwrap_or_default())
-                            .text_color(move || theme().popover_foreground)
-                            .text_size(px(14.0)),
-                    )
-            },
-        ))
-        // ── Typed Document Editor (when a document is open) ──
-        .child(when(
-            move || open_doc.get().is_some(),
-            move || {
-                let idx = open_doc.get().unwrap_or(0);
-                let handles = doc_handles.with(|v| v.clone());
+}
 
-                // Editor guard (ticket 006): recompute whether the local
-                // identity may edit this document whenever the opened doc or
-                // the doc list changes. UX guard only — enforcement is the
-                // read-time materialization in `SyncHandle::fetch_document`.
-                {
-                    let can_edit = can_edit;
-                    effect(move || {
-                        let idx = open_doc.get();
-                        doc_anchors.get();
-                        if let Some(idx) = idx {
-                            recompute_can_edit(keyhive.clone(), doc_anchors, idx, can_edit);
-                        } else {
-                            can_edit.set(false);
-                        }
-                    });
+/// The Documents tab (ticket 001 decision 2): the document list and the
+/// namestore's petname pins; while a document is open its editor replaces
+/// the tab's content (the `open_doc` pattern) and ← Back returns to
+/// the list.
+fn documents_tab(
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    doc_anchors: Signal<Vec<String>>,
+    doc_handles: Stored<Vec<DocHandle>>,
+    sync_handle: Stored<Option<SyncHandle>>,
+    open_doc: Signal<Option<usize>>,
+    fetch_input: Signal<String>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    error_msg: Signal<Option<String>>,
+    namestore: Stored<NameStoreBinding>,
+    petname_input: Signal<String>,
+    anchor_input: Signal<String>,
+    member_input: Signal<String>,
+    power_level: Signal<String>,
+    can_edit: Signal<bool>,
+) -> impl IntoElement {
+    let make_list = move || {
+        view()
+            .gap_4()
+            // ── Documents ──
+            .child(section("Documents", {
+                let keyhive = keyhive;
+                let doc_anchors = doc_anchors;
+                let doc_handles = doc_handles;
+                let open_doc = open_doc;
+                let error_msg = error_msg;
+                let vault_session = vault_session;
+                let namestore = namestore;
+                documents_view(
+                    keyhive,
+                    doc_anchors,
+                    doc_handles,
+                    sync_handle,
+                    open_doc,
+                    fetch_input,
+                    vault_session,
+                    error_msg,
+                    namestore,
+                )
+            }))
+            .child(section("Petnames", {
+                let namestore = namestore;
+                let error_msg = error_msg;
+                petnames_view(petname_input, anchor_input, namestore, error_msg)
+            }))
+    };
+    // ── Typed Document Editor (when a document is open) ──
+    when(
+        move || open_doc.get().is_some(),
+        move || {
+            let idx = open_doc.get().unwrap_or(0);
+            let handles = doc_handles.with(|v| v.clone());
+
+            // Editor guard (ticket 006): recompute whether the local
+            // identity may edit this document whenever the opened doc or
+            // the doc list changes. UX guard only — enforcement is the
+            // read-time materialization in `SyncHandle::fetch_document`.
+            {
+                let can_edit = can_edit;
+                effect(move || {
+                    let idx = open_doc.get();
+                    doc_anchors.get();
+                    if let Some(idx) = idx {
+                        recompute_can_edit(keyhive.clone(), doc_anchors, idx, can_edit);
+                    } else {
+                        can_edit.set(false);
+                    }
+                });
+            }
+
+            if let Some(handle) = handles.get(idx) {
+                let typed_view = DocView::<DocData>::new(handle.clone());
+
+                // Auto-republish: when the doc changes (version bumps),
+                // re-publish to subduction so remote peers can fetch it.
+                let sh = sync_handle.with(|s| s.clone());
+                let anchor_str = doc_anchors.get().get(idx).cloned();
+                if let (Some(sh), Some(anchor_str)) = (sh, anchor_str) {
+                    if let Ok(anchor) = onomancy::parse_anchor(&anchor_str) {
+                        let sed_id = sedimentree_core::id::SedimentreeId::new(
+                            anchor.verifying_key().to_bytes(),
+                        );
+                        let rep_handle = handle.clone();
+                        let rep_sh = sh;
+                        let rep_version = handle.version();
+                        let rep_vault_session = vault_session.clone();
+                        let rep_keyhive = keyhive.clone();
+                        effect(move || {
+                            rep_version.get();
+                            let h = rep_handle.clone();
+                            let s = rep_sh.clone();
+                            let vault_session = rep_vault_session.clone();
+                            let keyhive2 = rep_keyhive.clone();
+                            spawn_detached(async move {
+                                // Delta-only publish (ticket 004 item 2):
+                                // changes since the last successful
+                                // publish; skip when already current.
+                                let since = h.published_heads();
+                                let heads_now = h.read(|am| am.get_heads());
+                                if since == heads_now {
+                                    return;
+                                }
+                                let doc = h.read(|am| am.clone());
+                                match s.publish_document(&doc, sed_id, &since).await {
+                                    Ok(()) => {
+                                        h.set_published_heads(heads_now);
+                                        // Sealing may have rotated the doc's
+                                        // CGKA keys: re-seal the vault's
+                                        // archive snapshot (ticket 008) so the
+                                        // keys survive an exit before the 20s
+                                        // fallback tick.
+                                        crate::spawn_vault_snapshot(vault_session, keyhive2);
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(?e, "auto-republish failed");
+                                    }
+                                }
+                            });
+                        });
+                    }
                 }
 
-                if let Some(handle) = handles.get(idx) {
-                    let typed_view = DocView::<DocData>::new(handle.clone());
+                typed_editor_view(
+                    typed_view,
+                    doc_anchors,
+                    idx,
+                    open_doc,
+                    keyhive,
+                    member_input,
+                    power_level,
+                    can_edit,
+                    vault_session,
+                    error_msg,
+                )
+            } else {
+                view().child(text("Document not found"))
+            }
+        },
+    )
+    .otherwise(move || make_list())
+}
 
-                    // Auto-republish: when the doc changes (version bumps),
-                    // re-publish to subduction so remote peers can fetch it.
-                    let sh = sync_handle.with(|s| s.clone());
-                    let anchor_str = doc_anchors.get().get(idx).cloned();
-                    if let (Some(sh), Some(anchor_str)) = (sh, anchor_str) {
-                        if let Ok(anchor) = onomancy::parse_anchor(&anchor_str) {
-                            let sed_id = sedimentree_core::id::SedimentreeId::new(
-                                anchor.verifying_key().to_bytes(),
-                            );
-                            let rep_handle = handle.clone();
-                            let rep_sh = sh;
-                            let rep_version = handle.version();
-                            let rep_vault_session = vault_session.clone();
-                            let rep_keyhive = keyhive.clone();
-                            effect(move || {
-                                rep_version.get();
-                                let h = rep_handle.clone();
-                                let s = rep_sh.clone();
-                                let vault_session = rep_vault_session.clone();
-                                let keyhive2 = rep_keyhive.clone();
-                                spawn_detached(async move {
-                                    // Delta-only publish (ticket 004 item 2):
-                                    // changes since the last successful
-                                    // publish; skip when already current.
-                                    let since = h.published_heads();
-                                    let heads_now = h.read(|am| am.get_heads());
-                                    if since == heads_now {
-                                        return;
-                                    }
-                                    let doc = h.read(|am| am.clone());
-                                    match s.publish_document(&doc, sed_id, &since).await {
-                                        Ok(()) => {
-                                            h.set_published_heads(heads_now);
-                                            // Sealing may have rotated the doc's
-                                            // CGKA keys: re-seal the vault's
-                                            // archive snapshot (ticket 008) so the
-                                            // keys survive an exit before the 20s
-                                            // fallback tick.
-                                            crate::spawn_vault_snapshot(vault_session, keyhive2);
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(?e, "auto-republish failed");
-                                        }
-                                    }
-                                });
+/// The Settings tab (ticket 003 D3/D5): your connection address — the
+/// endpoint id, treated like a phone number — and its explicit rotation
+/// control. Everything here is yours alone.
+fn settings_tab(
+    sync_handle: Stored<Option<SyncHandle>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    error_msg: Signal<Option<String>>,
+    rotate_status: Signal<Option<String>>,
+) -> View {
+    section(
+        "Connection Address",
+        endpoint_settings_view(
+            sync_handle,
+            vault_session,
+            keyhive,
+            error_msg,
+            rotate_status,
+        ),
+    )
+}
+
+/// Your connection address and its rotation (ticket 003 item C): the
+/// endpoint id is like a phone number — stable across restarts until the
+/// user gets a new one. Rotation queues into the vault and applies next
+/// boot; contacts learn it from the first dial (contacts exchange), or
+/// from a fresh ticket sent out-of-band.
+fn endpoint_settings_view(
+    sync_handle: Stored<Option<SyncHandle>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    error_msg: Signal<Option<String>>,
+    rotate_status: Signal<Option<String>>,
+) -> View {
+    view().child(when(
+        move || sync_handle.with(|s| s.is_some()),
+        move || {
+            let rotate_status = rotate_status;
+            let vault_session = vault_session;
+            let keyhive = keyhive;
+            let error_msg = error_msg;
+            view()
+                .gap_1()
+                .child(
+                    text(move || {
+                        sync_handle
+                            .with(|s| s.as_ref().map(|h| h.endpoint_id()))
+                            .unwrap_or_default()
+                    })
+                    .text_size(px(13.0)),
+                )
+                .child(action_button(
+                    "Get a New Address",
+                    move || theme().secondary,
+                    move || theme().secondary_foreground,
+                    {
+                        let vault_session = vault_session;
+                        let keyhive = keyhive;
+                        let rotate_status = rotate_status;
+                        let error_msg = error_msg;
+                        move || {
+                            let Some(mut session) =
+                                vault_session.with(|v| v.clone())
+                            else {
+                                error_msg.set(Some(
+                                    "the vault session is not open".to_string(),
+                                ));
+                                return;
+                            };
+                            let next = SecretKey::generate().to_bytes();
+                            session.request_endpoint_rotation(next);
+                            vault_session.with(|v| *v = Some(session.clone()));
+                            rotate_status.set(Some(format!(
+                                "New address queued: it applies the next time you open Galvanized. Contacts learn it from your first dial after that, or send them a fresh ticket."
+                            )));
+                            // Reseal from THIS session (with the queue
+                            // already in the payload) so a quick exit
+                            // before the periodic snapshot loop cannot
+                            // drop the queued rotation.
+                            let Some(handle) = keyhive.with(|k| k.clone()) else {
+                                error_msg.set(Some(
+                                    "the keyhive handle is missing".to_string(),
+                                ));
+                                return;
+                            };
+                            let error_msg = error_msg;
+                            spawn_detached(async move {
+                                let archive = handle
+                                    .archive_snapshot()
+                                    .await
+                                    .unwrap_or_default();
+                                if let Err(e) =
+                                    session.store_snapshot(&archive).await
+                                {
+                                    tracing::error!(
+                                        error = %e,
+                                        "queueing the endpoint rotation failed"
+                                    );
+                                    error_msg.set(Some(format!(
+                                        "queueing the new address failed: {e}"
+                                    )));
+                                } else {
+                                    tracing::info!(
+                                        "endpoint rotation queued and sealed"
+                                    );
+                                }
                             });
                         }
-                    }
-
-                    typed_editor_view(
-                        typed_view,
-                        doc_anchors,
-                        idx,
-                        open_doc,
-                        keyhive,
-                        member_input,
-                        power_level,
-                        can_edit,
-                        vault_session,
-                        error_msg,
-                    )
-                } else {
-                    view().child(text("Document not found"))
-                }
-            },
-        ))
+                    },
+                ))
+                .child(when(
+                    move || rotate_status.get().is_some(),
+                    move || {
+                        view().child(
+                            text(move || rotate_status.get().unwrap_or_default())
+                                .text_size(px(13.0))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                    },
+                ))
+        },
+    ))
 }
 
 /// The address book roster: known contacts from the synced directory
@@ -1664,6 +1958,10 @@ fn petnames_view(
         ))
 }
 
+/// The Contacts tab's ticket exchange (ticket 003): share your ticket,
+/// paste a peer's ticket to add and connect (consent alerts gate first
+/// sightings and answering invites), and the connected/unreachable peer
+/// lists. The connection address itself lives on the Settings tab.
 fn connections_view(
     sync_handle: Stored<Option<SyncHandle>>,
     directory: Stored<DirectoryBinding>,
@@ -1674,7 +1972,6 @@ fn connections_view(
     keyhive: Stored<Option<KeyhiveHandle>>,
     error_msg: Signal<Option<String>>,
     redial_unreachable: Signal<Vec<String>>,
-    rotate_status: Signal<Option<String>>,
 ) -> View {
     view()
         .gap_2()
@@ -1712,104 +2009,6 @@ fn connections_view(
                             .text_color(move || theme().muted_foreground),
                     )
                     .child(hex_text(connection_card.get(), 32).text_size(px(13.0)))
-            },
-        ))
-        // Your connection address (ticket 003 item C): the endpoint id is
-        // like a phone number — stable across restarts until the user gets
-        // a new one. Rotation queues into the vault and applies next boot;
-        // contacts learn it from the first dial (contacts exchange), or
-        // from a fresh ticket sent out-of-band.
-        .child(when(
-            move || sync_handle.with(|s| s.is_some()),
-            move || {
-                let rotate_status = rotate_status;
-                let vault_session = vault_session;
-                let keyhive = keyhive;
-                let error_msg = error_msg;
-                view()
-                    .gap_1()
-                    .child(
-                        text("Your connection address:")
-                            .text_size(px(14.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .child(
-                        text(move || {
-                            sync_handle
-                                .with(|s| s.as_ref().map(|h| h.endpoint_id()))
-                                .unwrap_or_default()
-                        })
-                        .text_size(px(13.0)),
-                    )
-                    .child(action_button(
-                        "Get a New Address",
-                        move || theme().secondary,
-                        move || theme().secondary_foreground,
-                        {
-                            let vault_session = vault_session;
-                            let keyhive = keyhive;
-                            let rotate_status = rotate_status;
-                            let error_msg = error_msg;
-                            move || {
-                                let Some(mut session) =
-                                    vault_session.with(|v| v.clone())
-                                else {
-                                    error_msg.set(Some(
-                                        "the vault session is not open".to_string(),
-                                    ));
-                                    return;
-                                };
-                                let next = SecretKey::generate().to_bytes();
-                                session.request_endpoint_rotation(next);
-                                vault_session.with(|v| *v = Some(session.clone()));
-                                rotate_status.set(Some(format!(
-                                    "New address queued: it applies the next time you open Galvanized. Contacts learn it from your first dial after that, or send them a fresh ticket."
-                                )));
-                                // Reseal from THIS session (with the queue
-                                // already in the payload) so a quick exit
-                                // before the periodic snapshot loop cannot
-                                // drop the queued rotation.
-                                let Some(handle) = keyhive.with(|k| k.clone()) else {
-                                    error_msg.set(Some(
-                                        "the keyhive handle is missing".to_string(),
-                                    ));
-                                    return;
-                                };
-                                let error_msg = error_msg;
-                                spawn_detached(async move {
-                                    let archive = handle
-                                        .archive_snapshot()
-                                        .await
-                                        .unwrap_or_default();
-                                    if let Err(e) =
-                                        session.store_snapshot(&archive).await
-                                    {
-                                        tracing::error!(
-                                            error = %e,
-                                            "queueing the endpoint rotation failed"
-                                        );
-                                        error_msg.set(Some(format!(
-                                            "queueing the new address failed: {e}"
-                                        )));
-                                    } else {
-                                        tracing::info!(
-                                            "endpoint rotation queued and sealed"
-                                        );
-                                    }
-                                });
-                            }
-                        },
-                    ))
-                    .child(when(
-                        move || rotate_status.get().is_some(),
-                        move || {
-                            view().child(
-                                text(move || rotate_status.get().unwrap_or_default())
-                                    .text_size(px(13.0))
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                        },
-                    ))
             },
         ))
         // Exchange a ticket with a peer. A known contact connects
@@ -1899,16 +2098,16 @@ fn connections_view(
                         };
                         if answer.action.as_deref() != Some("add") {
                             return;
-                    }
-                    let record = ContactRecord {
-                        identity_hex: card.keyhive_id.clone(),
-                        ticket: Some(raw.clone()),
-                        display_name: None,
-                        petname: None,
-                        phone: None,
-                        email: None,
-                        notes: None,
-                    };
+                        }
+                        let record = ContactRecord {
+                            identity_hex: card.keyhive_id.clone(),
+                            ticket: Some(raw.clone()),
+                            display_name: None,
+                            petname: None,
+                            phone: None,
+                            email: None,
+                            notes: None,
+                        };
                         if let Err(e) = directory.with(|d| d.add_contact(record)) {
                             error_msg.set(Some(e.to_string()));
                         }
@@ -1957,19 +2156,15 @@ fn connections_view(
                 view()
                     .gap_1()
                     .child(
-                        text("Not reachable (they may have a new address — exchange tickets again):")
-                            .text_size(px(14.0))
-                            .text_color(move || theme().muted_foreground),
+                        text(
+                            "Not reachable (they may have a new address — exchange tickets again):",
+                        )
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
                     )
-                    .children(
-                        redial_unreachable
-                            .get()
-                            .iter()
-                            .map(|id| {
-                                text(format!("* {}…", &id[..12.min(id.len())]))
-                                    .text_size(px(13.0))
-                            }),
-                    )
+                    .children(redial_unreachable.get().iter().map(|id| {
+                        text(format!("* {}…", &id[..12.min(id.len())])).text_size(px(13.0))
+                    }))
             },
         ))
 }
