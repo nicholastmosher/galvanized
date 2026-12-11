@@ -443,3 +443,27 @@ docs-verified iroh 1.5.0 / noq 1.7.0 API investigation:
    and the tracker keys each connection by ALPN.
 3. "1s tick with 60 samples for a sparkline is great"
 4. "Scope is galvanized-nsh only, confirmed"
+
+## 2026-12-11 — RATIFIED (/flow skill: self-naming agents + workspace lifecycle)
+Nick's rulings (chat, 2026-12-11), verbatim, amending the fleet workflow
+([`.agents/skills/flow/SKILL.md`](../../.agents/skills/flow/SKILL.md),
+re-edited accordingly the same day):
+
+1. "When spawning a new agent, that agent should name itself after the task
+   or ticket it's working on. Up to four words, lower-case kebab style."
+2. "So flow no longer expects an agent name, the agent chooses its name."
+3. "Agents may create new jj workspaces for their work on-demand. After the
+   work is merged to main, agents may clean up dangling workspaces that are
+   no longer used. Alternatively, agents may rename a workspace to be used
+   for another task."
+
+These supersede the 2026-12-09 invocation ruling ("called like
+`/flow agent0`"), for workspaces: `/flow` is invoked bare and a `/flow`
+agent's name comes from its task; names like `agent0` are grandfathered,
+not spawnable labels. Implementation details verified against jj 0.47.1
+source and recorded in the skill: `jj workspace rename` leaves jj's
+recorded disk path on the old directory (hence the skill's
+rename-then-`mv` recipe); `jj workspace remove` snapshots tracked
+working-copy content into a commit before deleting rather than silently
+destroying it, and refuses unsnapshotted (ignored-file) content —
+`forget` + manual directory deletion is the documented fallback.

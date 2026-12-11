@@ -233,9 +233,11 @@ layout is fixed:
 - **Fleet work** — multiple cooperating agents, one workspace each under
   `worktrees/`, coordinating through the `index0` mailbox
   (`.agents/inbox/`) — runs under the [`/flow`
-  skill](.agents/skills/flow/SKILL.md): start a fleet session as
-  `/flow <name>` (e.g. `/flow agent0`; `/flow index0` for the index agent).
-  It defines its own identity bindings and CWD/command rulebook. The rules
+  skill](.agents/skills/flow/SKILL.md): start a fleet session as bare
+  `/flow` — no name expected; the agent names itself after its task or
+  ticket (≤4 lower-case kebab words) and claims its workspace on demand.
+  The skill defines naming, the workspace lifecycle (post-merge cleanup,
+  rename-for-reuse) and its own CWD/command rulebook. The rules
   below are the baseline for sessions outside that fleet protocol.
 
 Rules:
