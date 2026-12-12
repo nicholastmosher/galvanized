@@ -1,6 +1,16 @@
 # 004 — Contact gossip discovery (encrypted endpoint re-learning)
 
-**Status:** DRAFT
+**Status:** DRAFT — **Tabled by Nick 2026-12-11** in chat: "I'm going to
+consider the 'contact-gossip-discovery' ticket as tabled, because I was
+imagining the libp2p DHT style gossip in order for that to work. Might
+revisit later." Same-day research (docs-verified, `iroh` 1.5.0 /
+`iroh-gossip` 0.103.0) confirmed why the mechanism doesn't match that
+imagination: iroh has no libp2p-style peer-assisted bootstrap — no DHT,
+peer routing, or peer-exchange; reachability comes from relay servers
+plus DNS/pkarr address lookup, and iroh-gossip requires out-of-band
+bootstrap EndpointIds to join a topic (peers support each other only
+inside a joined topic). The ruled design below is kept on record for
+revisit, unchanged.
 **Depends on:** 001 (contacts/connections/documents flows — decision 1 + the
 "Encrypted gossip discovery" spec are this ticket's design contract), 003
 (item C endpoint identity + the landed contacts/0 symmetric card/line

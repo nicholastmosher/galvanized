@@ -33,7 +33,7 @@ graph TD
     T5[005: document share view]
     T6[006: share invite protocol]
     T7[007: notifications inbox]
-    T8[008: doc name carried by the doc]
+    T8[008: doc name via onomancy petname]
     T9[009: periodic redial + dial button]
 
     T1 --> T2
@@ -55,11 +55,11 @@ graph TD
 | 001 | Contacts, Connections & Documents: domain model and user flows | REFINED (all 5 decisions ruled by Nick; implemented at `yto`) | — |
 | 002 | Contact full page (address book view + per-contact page) | IN_PROGRESS (implemented at `yto`; pending hand verification) | 001 |
 | 003 | One ticket: combined contact/connection flow + first-class contacts + endpoint identity on the current tree | IN_PROGRESS — **A LANDED 2026-12-03** (one ticket `{keyhive_id, endpoints}`, consent both sides via InviteRequest+alert, `galvanized/contacts/0` exchange on one endpoint, unified paste flow, two-peer dial test `dial_flow_two_peer_gate_admits` green incl. bilateral grants); **C LANDED 2026-12-05** (endpoint secret persisted in the vault payload, explicit Get-a-New-Address rotation button, symmetric contacts/0 endpoint-line exchange, answering side now holds a ticket, unreachable contacts surfaced); **B LANDED 2026-12-05** (schema v4 + status bridge + pressable rows + the FULL per-contact page: ticket copy/redial via unified dial bookkeeping, petname set/remove, private metadata editor, shared-docs probe, Remove Contact with revoke-all; Stored-read fix for the petname reads); **D3's three-tab split LANDED 2026-12-10** (commit `444f6655` — Contacts/Documents/Settings tabs in `dashboard_view`, address book + contact page + connections re-homed under the Contacts tab). Remaining: hover popups + Nick's GUI verification | 001, 002 (ideas), 008 (tree) |
-| 004 | Contact gossip discovery (encrypted endpoint re-learning over iroh-gossip) | DRAFT — design fully ruled in chat 2026-12-10 (rendezvous strategy (a) behind a modular trait, crypto deps chacha20poly1305 + x25519-dalek, per-device opt-in toggle in the vault payload, boot + jittered-periodic cadence); iroh fork retired for crates.io `=1.5.0` + `noq` (commit 0852ec04, agent0); awaits Nick's review before implementation | 001, 003 |
+| 004 | Contact gossip discovery (encrypted endpoint re-learning over iroh-gossip) | DRAFT — **TABLED by Nick 2026-12-11** ("I was imagining the libp2p DHT style gossip in order for that to work. Might revisit later"; same-day research: iroh has no peer-assisted bootstrap/DHT — relays + DNS address lookup, gossip topics need out-of-band bootstrap ids); the 2026-12-10 ruled design stays on record for revisit | 001, 003 |
 | 005 | Document share view (paired contacts + inline Relay/Read/Edit/Admin) | REFINED (Nick ruled all questions in chat 2026-12-11: Admin-only sharing, offline "next connect" copy + live row updates, public out of scope, pending state in directory fields, save model A — one-Save diff; ready to pick up) | 003 |
 | 006 | Document share side-channel protocol + invite acceptance | REFINED (one-frame flow ruled 2026-12-11: ONE request frame carrying the doc anchor; accept = recipient adds the anchor to its local store to sync; grant commits at save, no v1 back-channel — nodded via Nick's "Good."; ready to pick up) | 003, 005 |
 | 007 | Notifications inbox | REFINED (all 5 questions ruled in chat 2026-12-11: sealed keyhive-doc storage; alert + durable record; two initial producers; Unread → Read (archive) → Deleted, durable until explicit delete, no auto-trim; a notifications tab — tab split verified live in-tree; ready to pick up) | 006 |
-| 008 | Document name at creation (carried by the doc, synced) | DRAFT — shape ruled 2026-12-11: doc-carried metadata name (supersedes the namestore-petname model for docs); awaits review | 003 |
+| 008 | Document name at creation (Onomancy petname) | DRAFT — **re-ruled** 2026-12-11: name = an Onomancy petname edge in the owner's namestore pinned at creation (`NameStoreBinding::pin`); supersedes the same day's doc-carried-metadata ruling and restores the 002/009 namestore model for docs; awaits review (incl. the 006 knock-on: the share frame's name field) | 003 |
 | 009 | Periodic contact redial + explicit dial button | DRAFT | 003 |
 
 ## Relationship to other arcs
