@@ -68,6 +68,11 @@ events from 003/004), does not exist.
 
 1. **Storage home** — sealed keyhive doc (synced, directory
    precedent) vs. device-local vault field. Recommend the doc.
+   (Note 2026-12-11: the *A-side pending-send* state was ruled into
+   directory fields via 005/006; this question concerns the inbox's
+   own *received* records — if the ruled answer here is (a), both
+   live on sealed keyhive docs and the directory precedent
+   strengthens.)
 2. **Alert relationship** — inbox-first (alerts only while online/focus)
    vs. both (alert AND durable record, this proposal). Confirm.
 3. **Initial producers** — share-invite + contacts invite only, or

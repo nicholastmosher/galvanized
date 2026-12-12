@@ -1,6 +1,7 @@
 # 005 — Document share view (paired contacts + inline access assignment)
 
-**Status:** DRAFT
+**Status:** REFINED — all design questions ruled by Nick in chat
+2026-12-11 (see Rulings); ready to pick up
 **Depends on:** 003/003 (address book + paired contacts + endpoint identity — landed)
 **Blocks:** 006 (the Share action this ticket's view drives)
 
@@ -63,7 +64,9 @@ All re-derived against the default worktree, 2026-12-11.
    left; a picker over `None / Relay / Read / Edit / Admin` pre-filled
    from `access_for_doc`; **Save** applies the diff — `add_member`
    for changed/new grants, `revoke_member` for rows dropped to None.
-   The self row is fixed Admin.
+   The self row is fixed Admin. **Admin-gated (ruled 2026-12-11):**
+   the surface renders only when the viewer holds Admin on the doc;
+   non-admins see Share disabled/hidden.
 3. **Save mechanics.** One async task applies the grants, surfaces
    per-row failures on `error_msg`, and re-seals the vault snapshot
    afterwards (`spawn_vault_snapshot`, `lib.rs:218`) — minting
@@ -84,20 +87,61 @@ All re-derived against the default worktree, 2026-12-11.
    the `recompute_can_edit` effect pattern; no new protocol in this
    ticket (006 is where the wire work lives).
 
+## Rulings (Nick, 2026-12-11, in chat)
+
+1. **Who may share — ruled: only Admins.** An Edit user cannot pass
+   Edit to another user (they have no grant power without Admin); same
+   for Read. Share renders only for Admins — self-access resolved
+   through the landed `recompute_can_edit` effect pattern
+   (`ui/mod.rs:64-92`); non-admins see the disabled/hidden surface.
+2. **Offline semantics — ruled: "takes effect on their next connect"
+   stands as the copy, and rows must update live when that connection
+   happens** — a `pending (unreachable)` row flips to `shared` when
+   the request frame actually delivers on a later dial, fed by the
+   connection-state channels 003/003 item B landed (no back-channel
+   implied).
+3. **Public access — ruled out of scope** (the earlier flagged
+   separate decision from 002/009).
+4. Contact-page removal stays `revoke_member_everywhere` (`keyhive.rs:
+   328`) — untouched by this view.
+5. **Pending-delivery state — ruled: tracked in directory fields**
+   (Nick, 2026-12-11): a pending-shares field on the contact's
+   `ContactRecord` (INFERRED shape, schema bump v4 → v5) holds that
+   contact's undelivered share requests — one entry per request
+   `{invite_id, doc anchor (hex), access}`; the 003/009 dial sweep
+   delivers them and clears the entry on success. Rides the landed
+   directory-doc plumbing (sealed keyhive doc, synced,
+   re-materialized at boot).
+6. **Save shape — ruled: model A, one Save applying the per-row
+   diff** (Nick, 2026-12-11). Pickers edit freely over a dirty
+   state; **Save** re-reads `access_for_doc`, then applies the diff
+   as a sequence of per-row `add_member`/`revoke_member` plus the
+   006 request frames, and re-seals the vault snapshot once. Ground
+   rule both options shared: one commit per changed row = a
+   membership/keymint write + (for grants) the wire frame + the
+   re-seal — a real network/key event, and revocation stops only
+   *future* sync/decrypt (002/005-006). Worked example (doc Z;
+   Alice=Edit, Brooke=None, Casey=None; flick Alice→Read,
+   Brooke→Edit, Casey→Admin, then reconsider Casey→None): model A's
+   flicks are inert until Save — closing without saving (the
+   "discard changes?" guard) changes nothing; Save applies all
+   three deltas in one pass with one keymint cycle + one re-seal,
+   frames out together. Model B (commit-per-row) declined: it
+   commits Casey's revoke at the mis-flick (undo = fresh grant +
+   another rotation + revoked→re-granted churn on their side) and a
+   slip on the self row self-revokes Admin instantly, potentially
+   locking the view being edited. Mitigations A needs: an
+   unsaved-changes indicator + close-without-saving guard, and the
+   commit-time access re-read so a stale diff never clobbers a
+   concurrent change by another admin. Honest tradeoff accepted:
+   model B would have been snappier for the single-change case
+   (flick, done); the extra Save press buys the safety/per-save-cost
+   win.
+
 ## Design questions for Nick
 
-1. **Who may share?** Admin grants, Edit and below cannot (INFERRED
-   from 002/009's `relay < read < edit < admin` sketch) — confirm:
-   non-admins see Share read-only or not at all?
-2. **Interaction shape** — inline per-row diff with one Save (this
-   proposal) vs. commit-per-row? And is revoking here per-doc, with the
-   contact page's "Remove Contact" (`revoke_member_everywhere`,
-   `keyhive.rs:328`) remaining the everywhere-path?
-3. **Offline semantics** — confirm the "takes effect on their next
-   connect" copy, or should the Share action require online peers
-   until 006 lands?
-4. **Public access** — deliberately out of scope (002/009 marks it a
-   granted exception and a separate decision). Agreed?
+None open — all ruled in chat 2026-12-11 (see Rulings; the
+save-shape elaboration and worked example are recorded there).
 
 ## Verification
 

@@ -1,9 +1,10 @@
 # 006 — Document share side-channel protocol (single request frame)
 
-**Status:** DRAFT — flow re-ruled in chat 2026-12-11: **ONE request frame
-from A to B carrying the automerge document anchor like a ticket would;
-on accept, B adds the doc anchor to its local store to sync.** Still
-security-shaped: implementation awaits Nick's review.
+**Status:** REFINED — flow re-ruled in chat 2026-12-11 (ONE request frame
+carrying the doc anchor, ticket-like; accept = B adds the anchor to its
+local store to sync) and the two defaults nodded by Nick's "Good." the
+same day (grant commits at request-save; no v1 back-channel — Ruling 6).
+Security review carried by those chat rulings; ready to pick up.
 **Depends on:** 003/003 (the contacts/0 side-channel pattern + invite gate
 — landed), 003/005 (the Share action that fires requests)
 **Blocks:** 007 (the inbox the request lands in)
@@ -48,6 +49,10 @@ consent decision, in the spirit of the contacts `InviteRequest` gate.
 4. **Naming — ruled 2026-12-11 (008):** the frame's name field reads the
    doc's carried name (documents carry a name metadata field, synced
    with the doc).
+5. **Pending-delivery state — ruled: directory fields** (Nick,
+   2026-12-11): A-side undelivered share requests ride a
+   pending-shares field on the contact's `ContactRecord`; the
+   003/009 dial sweep delivers them and clears entries on success.
 
 ## Proposal
 
@@ -88,23 +93,34 @@ consent decision, in the spirit of the contacts `InviteRequest` gate.
    is simply never held or fetched.
 5. **Decline = nothing.** No record, no hold, no fetch (002/005:
    content arrives only via the recipient's own fetch).
-6. **Pending + states.** Unaccepted requests persist in the inbox
-   queue (007) so a restart loses none; the Share view rows on A's
-   side show `shared` + `pending (unreachable)` locally — with no
-   back-channel, A cannot see accept/decline (Design question 2).
+6. **Pending + states.** A-side: undelivered share requests ride the
+   pending-shares field on the contact's directory record (ruled
+   2026-12-11), cleared when the sweep (003/009) delivers them; rows
+   show `shared` + `pending (unreachable)` locally — with no
+   back-channel, A cannot see accept/decline (Ruling 6).
+   B-side: unaccepted requests persist as inbox records (007) so a
+   restart loses none.
+
+5. **Pending-delivery state — ruled: directory fields** (Nick,
+   2026-12-11): A-side undelivered share requests ride a
+   pending-shares field on the contact's `ContactRecord`; the
+   003/009 dial sweep delivers them and clears entries on success.
+6. **Grant-commit placement + sharer feedback — ruled from the chat
+   "Good." (2026-12-11) after the one-frame summary:** `add_member`
+   commits at request-save ("A shares to B with a permission" is one
+   act; B's consent gate governs holding/syncing, not granting), and
+   **no back-channel in v1** — the protocol is one-way; A's rows show
+   `shared` / `pending (unreachable)` from local delivery
+   bookkeeping, an optional ACK slice later if accept/decline
+   visibility is ever wanted. (The
+   "Good."-as-nod reading was flagged in chat; correct this record
+   if it misread.)
 
 ## Design questions for Nick
 
-1. **Grant-commit placement** — `add_member` at request-save (INFERRED
-   from the one-frame ruling: sharing with a permission is one act),
-   or gated on some acknowledgement? A no here re-opens a back-channel.
-2. **Sharer feedback** — with the one-frame flow there is no structural
-   need for the receipt; default proposal: **no back-channel in v1**
-   (the protocol stays one-way; A's rows show shared/pending only), an
-   optional ACK slice later if row-level accept/decline visibility is
-   wanted. Confirm, or keep a receipt frame in v1.
-3. **ALPN name** — non-blocking; propose `b"galvanized/shares/0"` at
-   implementation.
+None open — grant-commit placement and sharer feedback are ruled
+(Ruling 6); the ALPN name is non-blocking (propose
+`b"galvanized/shares/0"` at implementation).
 
 ## Verification
 
