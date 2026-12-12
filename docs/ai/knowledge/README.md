@@ -157,6 +157,13 @@ text conflicts; resolve at landing and state what was resolved.
   `compact` wiring facts, source-read at the pinned rev). Sources: the
   pinned iroh 1.5.0 / subduction 9715a472 sources, ticket 010, the
   `ConnTracker` implementation + its relay-gated smoke.
+- **2026-12-12 (explicit /harvest, Nick-directed)** — opened `nsh/`
+  (subject README + four notes: gallery-rs theming/finishes, component
+  patterns, motion + visual candy, responsive shell). Window: this
+  session's survey of `nsh/examples/gallery-rs` at NSH 0.6.0, all facts
+  read from the primary sources (`native/src/ui/*`, `shell.rs`,
+  `demos/`, `theme.json`); scoped for porting the patterns into
+  `galvanized-nsh`'s UI (cf. `docs/ai/FLEET_WAVES.md`).
 
 ## Design questions
 

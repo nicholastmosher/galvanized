@@ -1,0 +1,29 @@
+# knowledge/nsh/ — Native Shell (NSH)
+
+The sibling project (`~/git/github.com/longbridge/nsh`) that embeds native UI
+in apps: Rust owns the runtime, reactive graph, layout and renderer; QuickJS
+runs app code. Galvanized apps are NSH Rust apps, so what NSH's own showcase
+apps do — and how — is reference material for `galvanized-nsh`'s UI
+(`crates/galvanized-nsh/src/ui/`, cf. fleet waves in `docs/ai/FLEET_WAVES.md`).
+
+**Applies to:** NSH 0.6.0 (workspace `Cargo.toml` `[workspace.package]`,
+edition 2024, rust-version 1.97) — pin facts to this when citing.
+
+**Canonical links** (repository-relative to the nsh tree):
+
+- `AGENTS.md` — boot file and constraints (scope, compatibility, performance rules).
+- `docs/dev/repository-map.md`, `docs/dev/engineering.md`, `docs/dev/api-naming.md` — where things live and how APIs are named.
+- `website/docs/rust.md` — Rust-only apps (`AppSource::Rust`, `#[native_module]`).
+
+## Notes index
+
+- [`gallery-rs-theming.md`](gallery-rs-theming.md) — gallery-rs theming: role palette over raw colors, AdaptiveColor pairs, tints/Tone, and the Finish surface system (gradients + adaptive shadows + rim + blur).
+- [`gallery-rs-component-patterns.md`](gallery-rs-component-patterns.md) — gallery-rs component patterns: stateless builders with a styled root (`styled_root!`/`content!` macros) vs stateful native-motion controls with the owner-driven prop/event contract.
+- [`gallery-rs-motion.md`](gallery-rs-motion.md) — gallery-rs motion and visual candy: shared spring constants, one animated value driving several bound visuals, staggering, press feedback, canvas effects.
+- [`gallery-rs-responsive-shell.md`](gallery-rs-responsive-shell.md) — gallery-rs responsive shell: sidebar+pane desktop layout, round-robin card columns, the terminal idiom, and device-input adaptation.
+
+**Source of the notes:** Nick-directed survey (`/harvest`, 2026-12-12) of
+`examples/gallery-rs` — the Rust-only gallery app (`theme.json`, `native/src/ui/`,
+`native/src/shell.rs`, `native/src/demos/`), written to match the TSX gallery
+(`examples/gallery`) design. Everything in these notes was read out of the
+primary sources this session.
