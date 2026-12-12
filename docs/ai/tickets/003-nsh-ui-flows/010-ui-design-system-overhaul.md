@@ -1,8 +1,10 @@
 # 010 — UI design-system overhaul on NSH 0.8.x: theme tokens, a shared `ui/` layer, motion, and a stable shell
 
-**Status:** DRAFT
+**Status:** REFINED — Nick ruled all five design questions 2026-12-12
+(answers recorded in the section below) and signed off ("Refined") the
+same day; ready to pick up
 **Depends on:** 003 (D3 three-tab split, LANDED 2026-12-10 — the structure this redesigns)
-**Blocks:** — (ordering vs 005–007 is a design question, Q3)
+**Blocks:** —
 
 ## Why
 
@@ -33,7 +35,10 @@ The knowledge base holds the full best-practice picture:
 ## Current state (anchors — re-derive before leaning on)
 
 All anchors re-derived 2026-12-12 against the active worktree,
-`crates/galvanized-nsh/`:
+`crates/galvanized-nsh/` — **verified equal to jj rev `nuu`** (the
+working copy sits directly on it; all merged fleet work is beneath,
+incl. `src/shares.rs`, `src/inbox.rs`, the share views and telemetry
+rows in `ui/mod.rs`):
 
 - **One-file UI, no design-system layer.** `src/ui/mod.rs` (~3,200 lines,
   51 items) holds every view plus the shared controls. The only reusable
@@ -68,8 +73,8 @@ All anchors re-derived 2026-12-12 against the active worktree,
   a lightened border (L54) with no focus-visible treatment. The 0.8.0
   coding guides make literal product points and palette-derived state
   colors review findings.
-- **State plumbing.** `dashboard_view` takes **29 signal parameters**
-  (L580–612); `contacts_tab` (L689–704) threads 13 of them down to
+- **State plumbing.** `dashboard_view` takes **31 signal parameters**
+  (L580–612); `contacts_tab` (L689–704) threads 14 of them down to
   `address_book_view`/`connections_view`; `App` (`src/lib.rs` L652–947)
   owns the signal forest inline.
 - **No shell adaptation.** Single column (`gap_4` L613, L705) inside one
@@ -78,9 +83,11 @@ All anchors re-derived 2026-12-12 against the active worktree,
   the design guides' "stable shell + responsive ladder" unapplied.
 - **Version gap (verified on crates.io 2026-12-12):** `nsh-base` /
   `nsh-core` / platform crates pinned at **0.5.1** (`Cargo.toml` L10–11,
-  L59–65). Published: 0.8.0 (2026-12-02), 0.8.1 (2026-12-04), **0.9.0
-  (2026-12-09, newest)**; the nsh docs tool serves 0.8.0 as `latest`.
-  The sibling local `nsh` tree (knowledge-base source) sits at 0.6.0.
+  L59–65). Published: 0.8.0 (2026-12-02), **0.8.1 (2026-12-04, the ruled
+  target)**, 0.9.0 (2026-12-09, newest); the nsh docs tool serves 0.8.0
+  as `latest`. 0.8.1 verified for `nsh-base` and `nsh-platform-macos`;
+  verify `-linux`/`-windows` at pickup. The sibling local `nsh` tree
+  (knowledge-base source) sits at 0.6.0.
 - Accessibility groundwork to keep: roles/states on tabs and buttons
   (L45, L153, L548–552) are correct — the overhaul must not regress them.
 - `DebugExt` red-border debug helper (L19–26) is a dev artifact living in
@@ -89,23 +96,27 @@ All anchors re-derived 2026-12-12 against the active worktree,
 ## Audit → Proposal (the overhaul, ordered)
 
 1. **Bump the platform first** (independent, unblocks everything):
-   `nsh-base`/`nsh-core` → 0.8.x and the three platform crates likewise
-   (target version per Q1). Migrate changed APIs, then re-run the crate's
-   checks and the two-peer dial test before touching any styling.
-2. **Own a theme.** Add `"theme"` to `nsh.json`: the shadcn-shaped roles
-   (background/foreground/card/popover/primary/secondary/muted(-foreground)/
-   accent/destructive/border/input/ring) in light **and** dark, plus any
-   app roles the UI needs (e.g. an `up`/`down`-style pair for
-   connected/unreachable states — the contacts and telemetry rows both
-   want it). Palette itself per Q2.
+   `nsh-base`/`nsh-core` → **0.8.1** and the three platform crates
+   likewise (ruled Q1; base revision jj `nuu`). Migrate changed APIs,
+   then re-run the crate's checks and the two-peer dial test before
+   touching any styling.
+2. **Own a theme.** Add `"theme"` to `nsh.json` (ruled Q2): a galvanized
+   palette — **dark-first with an orange accent** — over the shadcn
+   roles (background/foreground/card/popover/primary/secondary/
+   muted(-foreground)/accent/destructive/border/input/ring) plus app
+   roles the UI needs (e.g. `up`/`down`-style pair for connected/
+   unreachable states — the contacts and telemetry rows both want it).
+   Light-appearance counterpart: undecided (open sub-point in the
+   answer above); if shipped, chosen before merge rather than reusing
+   NSH's default light tokens.
 3. **Split `ui/mod.rs` into a `ui/` tree** following the gallery-rs shape:
    `theme.rs` (motion constants; token helpers; the three text tiers),
    `controls.rs` (Button with variants/sizes/disabled built on states,
-   sliding-indicator Segmented for the tab strip, switch row),
+   sliding-indicator Segmented for the phone tab strip, switch row),
    `parts.rs` (Card/Section/Row/Badge/Meter builders with `styled_root!`/
    `content!` macros, header roles), `page.rs` (scroll region + responsive
-   column rules), `shell.rs` (tab shell / wide-window layout, Q4).
-   Retire `DebugExt` in the move.
+   column rules), `shell.rs` (the stable shell per step 7, incl. the
+   landed share/inbox/telemetry views). Retire `DebugExt` in the move.
 4. **Re-home shared state.** Replace the 29-signal parameter chains with
    one UI-state context (provide once at `App`, read with `use_context`,
    or narrow per-tab sub-structs) — reactivity notes' context pattern.
@@ -120,40 +131,54 @@ All anchors re-derived 2026-12-12 against the active worktree,
    hex/IDs/counts; radii from one scale; hover/active from new hover
    tokens; `role="header"` on section titles; focus-visible rings on
    inputs; cursor left at platform defaults.
-7. **Shell and responsiveness:** pick the stable shell (Q4); scroll only
-   the region that overflows (`page.rs` scroll wrappers instead of one
-   whole-screen scroll); apply safe-area insets; test at multiple window
-   widths and text sizes per the coding guides.
+7. **Shell and responsiveness (ruled Q4):** at desktop widths the app
+   becomes a **sidebar workspace** — persistent navigation (Contacts /
+   Documents / Settings) beside the work area, following the gallery-rs
+   shell recipe (fixed inset sidebar, hairline divider, hover/selected
+   row states, accent selection bar; threshold from
+   `window().width`, cf. `nsh/gallery-rs-responsive-shell.md`); phones
+   keep the single column with the sliding tab strip. Scroll only the
+   region that overflows (`page.rs` scroll wrappers instead of one
+   whole-screen scroll); apply safe-area insets; test at multiple
+   window widths and text sizes per the coding guides.
 8. **Replace the per-tab `dynamic` with `when`/`otherwise` branches** so
-   dormant tabs keep their state; fix the global error slot into a
-   styled notice surface (tinted fill + colored text, entrance motion).
+   dormant tabs keep their state (ruled Q5): the global error banner
+   (L618–632) moves to the **error norms** — a dismissible toast/notice
+   surface (semantic tinted fill + colored text, entrance motion, edge
+   slide per the motion recipes), replacing the stuck banner slot; the
+   per-action inline errors stay where they are.
 
 Suggested phasing: (1) platform bump → (2)(6) theme + semantic sweep →
-(3)(8) structure → (4)(5)(7) state/motion/shell — so fleet-wave UI work
-(005–007) written after phase 1–3 lands on the new vocabulary, and the
-rebuild cost of `mod.rs` shrinking behind them is minimal.
+(3)(8) structure → (4)(5)(7) state/motion/shell — each phase lands on
+rev `nuu`'s merged tree (shares, inbox, notifications, telemetry views
+included), so wave work is already in the codebase being re-homed rather
+than in flight; nothing further needs coordinating.
 
 ## Design questions for Nick
 
-1. **Target nsh version — 0.8.1 or 0.9.0?** You said 0.8.0; crates.io has
-   0.8.1 and, newer still, 0.9.0 (2026-12-09), while the docs tool's
-   `latest` is 0.8.0. Which do we pin? (0.9.0 may carry the docs' newest
-   shapes; 0.8.1 matches the guides we harvested.)
-2. **Own theme or NSH default?** Do we adopt a galvanized palette (accent
-   color, dark-first?) in `nsh.json`, or stay on NSH's default tokens for
-   now and only add structure + app roles?
-3. **Sequencing vs the active fleet waves.** Groups C (005–007 share
-   flow) and E's hover-popup remainder are about to write/rewrite views
-   in `ui/mod.rs`. Land this refactor *before* those waves build on the
-   new vocabulary, or after they land and absorb their views? (Conflicts
-   are certain if unscheduled — this ticket's biggest coordination risk.)
-4. **Stable shell for wide windows:** keep the tab strip (upgraded to a
-   sliding selection) as the whole shell, or move to a sidebar workspace
-   (navigation beside the work area) at desktop widths, per the design
-   guides' shell taxonomy?
-5. **Scope of error/feedback treatment:** keep one persistent error
-   banner, or move to toasts per the feedback norms (auto-dismiss,
-   entrance motion)? Touches `error_msg` plumbing across all tabs.
+**All five ruled by Nick, 2026-12-12** (chat; answers recorded here):
+
+1. **Target nsh version — 0.8.1 or 0.9.0?** — **ANSWERED: 0.8.1** ("to
+   match the docs"). Verified published: `nsh-base` 0.8.1 (2026-12-04)
+   and `nsh-platform-macos` 0.8.1; verify `-linux`/`-windows` platform
+   crates at pickup.
+2. **Own theme or NSH default?** — **ANSWERED: our own theme** — **dark
+   with an orange accent**. Open sub-point (noted, not re-asked): the
+   light-appearance counterpart is undecided; default is shipping the
+   dark palette as the identity and choosing light values before merge
+   rather than reusing NSH's default light tokens.
+3. **Sequencing vs the active fleet waves** — **ANSWERED: moot.** All
+   outstanding fleet work Nick needed for now is merged; the work builds
+   from jj rev **`nuu`** (`nuumnyqmwqzl`, "Draft NSH UI update ticket" —
+   the commit that filed this ticket). Working copy verified sitting on
+   `nuu` 2026-12-12; this ticket's anchors were re-derived on that tree.
+4. **Stable shell for wide windows** — **ANSWERED: sidebar workspace** —
+   persistent navigation beside the work area at desktop widths; phones
+   keep the single column (see proposal step 7).
+5. **Error/feedback treatment** — **ANSWERED: move to the error norms** —
+   the persistent banner becomes the feedback-norm surface (semantic
+   tint + colored text, entrance motion, dismissible); the `error_msg`
+   plumbing follows.
 
 ## Verification
 
