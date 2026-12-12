@@ -1,91 +1,92 @@
-# 008 — Petname required at document creation (anchor demoted)
+# 008 — Document name at creation (carried by the doc, synced)
 
-**Status:** DRAFT
-**Depends on:** 003/003 (this tree's Documents tab — landed), 002/008 (the
-synced namestore doc + `NameStoreBinding` — landed)
-**Blocks:** — (006 consumes this for the share-invite petname suggestion)
+**Status:** DRAFT — shape ruled by Nick 2026-12-11: the name is a metadata
+field in the documents themselves, so it carries/syncs with the doc like
+any other content; detail awaits review
+**Depends on:** 003/003 (this tree's Documents tab + DocBinding — landed)
+**Blocks:** — (006's share invite displays the doc's carried name)
 
 ## Why
 
-Nick (2026-12-11): the UI should **require** assigning a petname when a
-document is created, and the user should not typically need to interact
-with the anchor name at all. This is exactly the Onomancy model this repo
-adopted (002/002; 002/009's "Name a document"): the shareable anchor is
-the free, self-certifying `automerge:<bs58check>` id minted by creation;
-the user-facing name is a petname edge in the synced namestore
-(`~/<name>`).
+Nick (2026-12-11, ruled): each document gets its name assigned at
+creation — the user should not need to interact with the anchor name —
+and the name lives **in the document as a metadata field, so it carries
+its name synced like anything else**. A shared document therefore arrives
+named: every peer holding the doc sees the same carried name.
 
-Today creation is a zero-interaction button — "Generate Document"
-(`ui/mod.rs:1659-1732`) mints, publishes, and appends the **raw anchor**
-to the list. The list does show a petname over the anchor when one exists
-(`ui/mod.rs:1776-1780`), but pinning is manual, through the Documents
-tab's Petnames section (`ui/mod.rs:833-837` → `petnames_view`,
-`ui/mod.rs:1874+`), typed as an anchor string plus a petname — the flow
-Nick wants retired.
+This supersedes two earlier sketches for document naming: the Onomancy
+namestore model (002/009: doc name = petname edge in the owner's root
+namestore) and this ticket's own first draft (write via
+`NameStoreBinding::pin` at creation). The Onomancy **doc anchor**
+(`automerge:<bs58check>`) is untouched as the shareable self-certifying
+identifier — only the user-facing naming layer moves into the document.
+Contact petnames (per-observer names for *contacts*, the directory field
+plus the landed namestore writes) are unchanged; what remains of the
+namestore doc is now an open question below.
 
 ## Current state (anchors — re-derive before leaning on)
 
-- Creation: `ui/mod.rs:1659-1732` (button → two-phase anchor seeding →
-  `create_document` (`keyhive.rs:264`) → publish → list row), and
-  `create_document_returns_doc_id` / the seeding rationale in
-  `documents_view`'s comment block.
-- Namestore: `NameStoreBinding::pin/unpin` (`onomancy.rs:119/137`);
-  `parse_segments` (`onomancy.rs:233`) rejects empty, `.`/`..`,
-  `/#`-carrying segments; entries rehydrate the signal on every write.
-  The namestore doc is minted/adopted at boot (002/008 Q5-a) and can
-  legitimately not be bound yet early in a session
-  (`PinError::NotReady`).
-- Label decoration: `ui/mod.rs:1776-1780`; Petnames management UI:
-  `ui/mod.rs:833-837`, `1874+`.
-- Collision semantics: `PetnameStore::pin` at an occupied path
-  overwrites the edge (INFERRED from onomancy_automerge semantics —
-  verify during implementation); the current UI has no duplicate
-  warning.
+- Creation: `crates/galvanized-nsh/src/ui/mod.rs:1659-1732` —
+  zero-interaction "Generate Document" (two-phase anchor seeding →
+  `create_document` (`keyhive.rs:264`) → publish → an anchor-labeled
+  row).
+- The typed doc surface a name field would ride: `doc_binding.rs`
+  (`DocHandle`/`DocView`, whole-struct typed views).
+- Today's labels read namestore edges (`ui/mod.rs:1776-1780`) through
+  `NameStoreBinding` (`onomancy.rs:119` `pin`); the Documents tab's
+  Petnames section (`ui/mod.rs:833-837` → `petnames_view`,
+  `ui/mod.rs:1874+`) edits those edges.
+- Fetch-by-anchor (`ui/mod.rs:1808-1813`) and the 006 share flow still
+  need the raw anchor; the row's anchor affordance stays.
 
-## Proposal
+## Proposal (per the ruling)
 
-1. **Creation flow.** "Generate Document" opens a small prompt
-   (existing alert-dialog/prompt idiom): petname field + Create +
-   Cancel. On Create, run the existing two-phase mint, then immediately
-   `namestore.pin(<petname>, anchor)` before the row is appended — the
-   row's label is the petname from its first frame.
-2. **Validation.** Validate with `parse_segments` while typing (inline
-   error: invalid segment). Duplicate-path warning on submit (see
-   question 3) rather than silent overwrite.
-3. **Honest fallback.** If the namestore is not bound yet
-   (`PinError::NotReady`) or the pin errors for another reason, create
-   the document anyway, surface the naming failure, and leave the row
-   anchor-labeled with a "unnamed" hint — naming must never lose
-   identity work. (The petname write is the only step that is
-   retryable, via the Petnames section.)
+1. **Doc name field.** A reserved metadata field on the document,
+   written/read through the DocBinding layer, so it syncs with the
+   document to every granted peer. The exact home is a small design
+   point (Design question 1).
+2. **Creation flow.** "Generate Document" opens the prompt: name
+   field + Create + Cancel (required per Nick's original ask). Create
+   runs the existing two-phase mint, then writes the name field; the
+   row's label shows the carried name from its first frame.
+3. **Labels + fallback.** Doc list labels read the carried name; when
+   it is empty (legacy docs) or the write fails, the row falls back
+   to the anchor with an "unnamed" hint — naming must never lose
+   identity work.
 4. **Anchor demotion.** The row keeps a small anchor affordance
-   (copy button in the row's reveal) for the flows that still need a
-   raw anchor — fetch-by-anchor (`ui/mod.rs:1808-1813`) and hand-off
-   in tickets 005/006. Heading copy changes from "Generate a new
-   document by anchor:" to naming-first. The Petnames section remains
-   as advanced management (rename/unpin).
-5. **Required posture.** Per Nick the field is required: the prompt
-   blocks until a valid petname is given (no empty-skip default) —
-   with the NotReady path above as the honest degraded case, not a
-   silent skip.
+   (copy button) for fetch-by-anchor and 006's invite flow; heading
+   copy becomes name-first over anchor-first.
+5. **Rename.** Editing the name is an ordinary doc write that syncs;
+   the namestore Petnames section is no longer the mechanism for
+   docs (Design question 4).
 
 ## Design questions for Nick
 
-1. **Strictly required?** Blocked prompt with a required field (this
-   proposal) vs. suggested-but-skippable. Confirm the former.
-2. **Prompt shape** — dialog now vs. a dedicated creation screen when
-   the three-tab split lands (003/003 item D3). Fine to start with a
-   dialog?
-3. **Collision** — pin-overwrite (current semantics) silently renames
-   the previous doc's edge; block with a warning instead? What copy?
+1. **Field home** — a typed root field on the doc (`DocView`) vs. a
+   reserved DocHandle-level metadata key. Root field is
+   INFERRED-preferred (it syncs as content and every peer reads it
+   identically).
+2. **Duplicate names** — two docs may now carry the same name; allow
+   (the list can disambiguate with an anchor suffix on collision) or
+   warn at creation?
+3. **Recipient alias** — may a recipient privately alias a shared doc
+   in their own list, or is the carried name authoritative
+   everywhere? Propose: carried name authoritative; private alias a
+   later want.
+4. **Namestore's remaining role** — the Documents-tab Petnames
+   section loses its document-edge role; retire the section, keep the
+   landed namestore doc for contact aliasing only, or park the
+   question until 006 lands?
 
 ## Verification
 
-- `cargo fmt / clippy / test -p galvanized-nsh`; unit tests:
-  pin-then-label round trip, the NotReady fallback leaves the doc
-  created and un-named, invalid segments surfaced in the prompt.
-- Headless: extend the restart-test shape (`boot_after_unlock`) — a
-  created doc + petname survive reopen (the namestore doc is vaulted;
-  its pointer rides the payload).
-- Runtime: create → the row shows the petname immediately; rename and
-  unpin round trip; light/dark screenshots.
+- `cargo fmt / clippy / test -p galvanized-nsh`; unit tests: name
+  write/read round trip through the DocBinding layer, the empty/
+  failed-write fallback labeling, rename round trip (label updates
+  live).
+- Headless: the restart test shape (`boot_after_unlock`) — a created
+  doc and its carried name survive reopen; the two-peer path — a
+  shared doc arrives on the grantee's list labeled with the carried
+  name, no namestore involvement.
+- Runtime: create → the row shows the name immediately; rename round
+  trip; light/dark screenshots.

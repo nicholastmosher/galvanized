@@ -54,10 +54,11 @@ events from 003/004), does not exist.
    This ticket proposes (a) unless Nick rules otherwise.
 3. **UI.** An inbox surface with an unread badge: rows with kind +
    summary + inline actions (Accept / Decline / Dismiss). Accepting a
-   share-invite performs 006's accept (bind anchor, adopt the petname
-   suggestion if carried, mark the record done). Alerts may still
-   fire, but the record outlives the dialog — the missed-alert race
-   this ticket exists to close.
+   share-request performs 006's accept — in its one-frame flow the
+   request already carries the doc anchor, so accept binds it into
+   the local store to sync and shows the doc's carried name, marking
+   the record done. Alerts may still fire, but the record outlives
+   the dialog — the missed-alert race this ticket exists to close.
 4. **Retention.** Terminal actions (accept/decline) keep the row with
    a status; dismiss deletes. Trimming old records can ride the ruled
    compact cadence from 002/008's sweep (unruled for inbox — design

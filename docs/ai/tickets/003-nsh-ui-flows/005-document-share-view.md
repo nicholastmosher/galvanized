@@ -73,6 +73,13 @@ All re-derived against the default worktree, 2026-12-11.
    takes effect on their next connect** via SUK event propagation
    (002/005) — say that honestly in the UI; 006's invite is the
    active path.
+   > **Updated by 006's ruled one-frame flow (Nick, 2026-12-11):**
+   > save performs the whole share per row — `add_member` commits at
+   > save and a single request frame (carrying the doc anchor) goes
+   > out; B's accept, on its side, adds the anchor to its local store
+   > to sync. A's rows show `shared` + `pending (unreachable)`
+   > locally; no accept/decline back-channel in v1 (006 default,
+   > pending Nick's confirm in its design questions).
 4. **Reuse only.** Directory reads, power labels, error surfacing,
    the `recompute_can_edit` effect pattern; no new protocol in this
    ticket (006 is where the wire work lives).
