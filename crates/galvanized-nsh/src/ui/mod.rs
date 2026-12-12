@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::{
     DocData,
-    directory::{ContactRecord, DirectoryBinding},
+    directory::{self, ContactRecord, DirectoryBinding},
     doc_binding::{DocHandle, DocView},
     keyhive::KeyhiveHandle,
     onomancy::{self, NameStoreBinding},
@@ -605,6 +605,10 @@ pub fn dashboard_view(
     contact_records: Signal<Vec<ContactRecord>>,
     shared_docs: Signal<Vec<(String, String)>>,
     active_tab: Signal<Tab>,
+    is_admin: Signal<bool>,
+    share_open: Signal<bool>,
+    share_rows: Signal<Vec<ShareRow>>,
+    saving: Signal<bool>,
 ) -> View {
     view()
         .gap_4()
@@ -660,6 +664,12 @@ pub fn dashboard_view(
                 member_input.clone(),
                 power_level.clone(),
                 can_edit.clone(),
+                is_admin.clone(),
+                directory.clone(),
+                contact_records.clone(),
+                share_open.clone(),
+                share_rows.clone(),
+                saving.clone(),
             )
             .into_element(),
             Tab::Settings => settings_tab(
@@ -805,6 +815,12 @@ fn documents_tab(
     member_input: Signal<String>,
     power_level: Signal<String>,
     can_edit: Signal<bool>,
+    is_admin: Signal<bool>,
+    directory: Stored<DirectoryBinding>,
+    contact_records: Signal<Vec<ContactRecord>>,
+    share_open: Signal<bool>,
+    share_rows: Signal<Vec<ShareRow>>,
+    saving: Signal<bool>,
 ) -> impl IntoElement {
     let make_list = move || {
         view()
@@ -836,100 +852,138 @@ fn documents_tab(
                 petnames_view(petname_input, anchor_input, namestore, error_msg)
             }))
     };
-    // ── Typed Document Editor (when a document is open) ──
+    // ── Share view (when open, replaces even the editor) ──
     when(
-        move || open_doc.get().is_some(),
+        move || share_open.get() && open_doc.get().is_some(),
         move || {
             let idx = open_doc.get().unwrap_or(0);
-            let handles = doc_handles.with(|v| v.clone());
-
-            // Editor guard (ticket 006): recompute whether the local
-            // identity may edit this document whenever the opened doc or
-            // the doc list changes. UX guard only — enforcement is the
-            // read-time materialization in `SyncHandle::fetch_document`.
-            {
-                let can_edit = can_edit;
-                effect(move || {
-                    let idx = open_doc.get();
-                    doc_anchors.get();
-                    if let Some(idx) = idx {
-                        recompute_can_edit(keyhive.clone(), doc_anchors, idx, can_edit);
-                    } else {
-                        can_edit.set(false);
-                    }
-                });
-            }
-
-            if let Some(handle) = handles.get(idx) {
-                let typed_view = DocView::<DocData>::new(handle.clone());
-
-                // Auto-republish: when the doc changes (version bumps),
-                // re-publish to subduction so remote peers can fetch it.
-                let sh = sync_handle.with(|s| s.clone());
-                let anchor_str = doc_anchors.get().get(idx).cloned();
-                if let (Some(sh), Some(anchor_str)) = (sh, anchor_str) {
-                    if let Ok(anchor) = onomancy::parse_anchor(&anchor_str) {
-                        let sed_id = sedimentree_core::id::SedimentreeId::new(
-                            anchor.verifying_key().to_bytes(),
-                        );
-                        let rep_handle = handle.clone();
-                        let rep_sh = sh;
-                        let rep_version = handle.version();
-                        let rep_vault_session = vault_session.clone();
-                        let rep_keyhive = keyhive.clone();
-                        effect(move || {
-                            rep_version.get();
-                            let h = rep_handle.clone();
-                            let s = rep_sh.clone();
-                            let vault_session = rep_vault_session.clone();
-                            let keyhive2 = rep_keyhive.clone();
-                            spawn_detached(async move {
-                                // Delta-only publish (ticket 004 item 2):
-                                // changes since the last successful
-                                // publish; skip when already current.
-                                let since = h.published_heads();
-                                let heads_now = h.read(|am| am.get_heads());
-                                if since == heads_now {
-                                    return;
-                                }
-                                let doc = h.read(|am| am.clone());
-                                match s.publish_document(&doc, sed_id, &since).await {
-                                    Ok(()) => {
-                                        h.set_published_heads(heads_now);
-                                        // Sealing may have rotated the doc's
-                                        // CGKA keys: re-seal the vault's
-                                        // archive snapshot (ticket 008) so the
-                                        // keys survive an exit before the 20s
-                                        // fallback tick.
-                                        crate::spawn_vault_snapshot(vault_session, keyhive2);
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(?e, "auto-republish failed");
-                                    }
-                                }
-                            });
-                        });
-                    }
-                }
-
-                typed_editor_view(
-                    typed_view,
-                    doc_anchors,
-                    idx,
-                    open_doc,
-                    keyhive,
-                    member_input,
-                    power_level,
-                    can_edit,
-                    vault_session,
-                    error_msg,
-                )
-            } else {
-                view().child(text("Document not found"))
-            }
+            share_view(
+                doc_anchors.clone(),
+                idx,
+                share_rows.clone(),
+                share_open.clone(),
+                saving.clone(),
+                contact_records.clone(),
+                keyhive.clone(),
+                directory.clone(),
+                vault_session.clone(),
+                error_msg.clone(),
+            )
         },
     )
-    .otherwise(move || make_list())
+    .otherwise(move || {
+        // ── Typed Document Editor (when a document is open) ──
+        when(
+            move || open_doc.get().is_some(),
+            move || {
+                let idx = open_doc.get().unwrap_or(0);
+                let handles = doc_handles.with(|v| v.clone());
+
+                // Editor guard (ticket 006): recompute whether the local
+                // identity may edit this document whenever the opened doc or
+                // the doc list changes. UX guard only — enforcement is the
+                // read-time materialization in `SyncHandle::fetch_document`.
+                {
+                    let can_edit = can_edit;
+                    let admin_gate = is_admin;
+                    effect(move || {
+                        let idx = open_doc.get();
+                        doc_anchors.get();
+                        if let Some(idx) = idx {
+                            recompute_can_edit(keyhive.clone(), doc_anchors.clone(), idx, can_edit);
+                            recompute_can_share(
+                                keyhive.clone(),
+                                doc_anchors.clone(),
+                                idx,
+                                admin_gate,
+                            );
+                        } else {
+                            can_edit.set(false);
+                            admin_gate.set(false);
+                        }
+                    });
+                }
+
+                if let Some(handle) = handles.get(idx) {
+                    let typed_view = DocView::<DocData>::new(handle.clone());
+
+                    // Auto-republish: when the doc changes (version bumps),
+                    // re-publish to subduction so remote peers can fetch it.
+                    let sh = sync_handle.with(|s| s.clone());
+                    let anchor_str = doc_anchors.get().get(idx).cloned();
+                    if let (Some(sh), Some(anchor_str)) = (sh, anchor_str) {
+                        if let Ok(anchor) = onomancy::parse_anchor(&anchor_str) {
+                            let sed_id = sedimentree_core::id::SedimentreeId::new(
+                                anchor.verifying_key().to_bytes(),
+                            );
+                            let rep_handle = handle.clone();
+                            let rep_sh = sh;
+                            let rep_version = handle.version();
+                            let rep_vault_session = vault_session.clone();
+                            let rep_keyhive = keyhive.clone();
+                            effect(move || {
+                                rep_version.get();
+                                let h = rep_handle.clone();
+                                let s = rep_sh.clone();
+                                let vault_session = rep_vault_session.clone();
+                                let keyhive2 = rep_keyhive.clone();
+                                spawn_detached(async move {
+                                    // Delta-only publish (ticket 004 item 2):
+                                    // changes since the last successful
+                                    // publish; skip when already current.
+                                    let since = h.published_heads();
+                                    let heads_now = h.read(|am| am.get_heads());
+                                    if since == heads_now {
+                                        return;
+                                    }
+                                    let doc = h.read(|am| am.clone());
+                                    match s.publish_document(&doc, sed_id, &since).await {
+                                        Ok(()) => {
+                                            h.set_published_heads(heads_now);
+                                            // Sealing may have rotated the doc's
+                                            // CGKA keys: re-seal the vault's
+                                            // archive snapshot (ticket 008) so the
+                                            // keys survive an exit before the 20s
+                                            // fallback tick.
+                                            crate::spawn_vault_snapshot(vault_session, keyhive2);
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(?e, "auto-republish failed");
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                    }
+
+                    typed_editor_view(
+                        typed_view,
+                        doc_anchors,
+                        idx,
+                        open_doc,
+                        keyhive,
+                        member_input,
+                        power_level,
+                        can_edit,
+                        is_admin,
+                        vault_session,
+                        error_msg,
+                        open_share_handler(
+                            directory.clone(),
+                            keyhive.clone(),
+                            doc_anchors.clone(),
+                            idx,
+                            share_rows.clone(),
+                            share_open.clone(),
+                        ),
+                    )
+                } else {
+                    view().child(text("Document not found"))
+                }
+            },
+        )
+        .otherwise(move || make_list())
+    })
 }
 
 /// The Settings tab (ticket 003 D3/D5): your connection address — the
@@ -1638,6 +1692,585 @@ fn power_label(power: Option<keyline::power::Power>) -> String {
     }
 }
 
+/// A share view's picker row: a directory contact, the committed access
+/// before this Save (`live`), and the picker's current position (`chosen`,
+/// inert until Save — pickers edit freely and one Save applies the diff).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShareRow {
+    pub(crate) identity_hex: String,
+    pub(crate) label: String,
+    pub(crate) live: Option<keyline::power::Power>,
+    pub(crate) chosen: Option<keyline::power::Power>,
+}
+
+/// Recompute whether the local identity holds Admin on the document at
+/// `idx`: the Share surface's gate (only Admins may grant or revoke). Same
+/// UX-guard shape as `recompute_can_edit`.
+fn recompute_can_share(
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    doc_anchors: Signal<Vec<String>>,
+    idx: usize,
+    can_share: Signal<bool>,
+) {
+    let handle = keyhive.with(|kh| kh.clone());
+    let Some(kh) = handle else {
+        can_share.set(false);
+        return;
+    };
+    let Some(anchor) = doc_anchors.get().get(idx).cloned() else {
+        can_share.set(false);
+        return;
+    };
+    let Ok(parsed) = onomancy::parse_anchor(&anchor) else {
+        can_share.set(false);
+        return;
+    };
+    let doc_hex = hex::encode(parsed.verifying_key().to_bytes());
+    let self_hex = kh.identity_hex();
+    spawn_detached(async move {
+        let access = kh.access_for_doc(&self_hex, &doc_hex).await.ok().flatten();
+        let admin = matches!(access, Some(keyline::power::Power::Admin));
+        if can_share.get() != admin {
+            can_share.set(admin);
+        }
+    });
+}
+
+/// Opens the share view for the open document: one picker row per
+/// directory record (petname → display name → short key), each row's
+/// committed access hydrating asynchronously so the picker starts on
+/// that value.
+fn open_share_view(
+    directory: Stored<DirectoryBinding>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    doc_hex: String,
+    share_rows: Signal<Vec<ShareRow>>,
+    share_open: Signal<bool>,
+) {
+    let records = directory.with(|d| d.contacts().get());
+    let rows: Vec<ShareRow> = records
+        .iter()
+        .map(|record| ShareRow {
+            identity_hex: record.identity_hex.clone(),
+            label: record
+                .petname
+                .clone()
+                .or(record.display_name.clone())
+                .unwrap_or_else(|| truncate_hex(&record.identity_hex, 12)),
+            live: None,
+            chosen: None,
+        })
+        .collect();
+    share_rows.update(|current| *current = rows);
+    share_open.set(true);
+    let Some(kh) = keyhive.with(|k| k.clone()) else {
+        return;
+    };
+    spawn_detached(async move {
+        let snapshot = share_rows.get_untracked();
+        for (idx, row) in snapshot.iter().enumerate() {
+            let access = kh
+                .access_for_doc(&row.identity_hex, &doc_hex)
+                .await
+                .ok()
+                .flatten();
+            share_rows.update(|current| {
+                if let Some(row) = current.get_mut(idx) {
+                    row.live = access;
+                    row.chosen = access;
+                }
+            });
+        }
+    });
+}
+
+/// The share view for the open document: the directory roster with one
+/// access picker per contact, the self row fixed Admin, and one Save
+/// applying the whole diff at commit time — re-reading the committed
+/// access first, so a stale picker never clobbers another admin's change.
+#[allow(clippy::too_many_arguments)]
+fn share_view(
+    doc_anchors: Signal<Vec<String>>,
+    idx: usize,
+    share_rows: Signal<Vec<ShareRow>>,
+    share_open: Signal<bool>,
+    saving: Signal<bool>,
+    contact_records: Signal<Vec<ContactRecord>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    directory: Stored<DirectoryBinding>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    error_msg: Signal<Option<String>>,
+) -> View {
+    let rows = share_rows.get();
+    let anchor_str = doc_anchors.get().get(idx).cloned().unwrap_or_default();
+    let self_label = keyhive
+        .with(|kh| {
+            kh.as_ref()
+                .map(|kh| format!("You (self) — {}…", truncate_hex(&kh.identity_hex(), 8)))
+        })
+        .unwrap_or_else(|| "You (self)".to_string());
+    let dirty = rows.iter().any(|row| row.live != row.chosen);
+    view()
+        .gap_3()
+        .px_4()
+        .py_3()
+        .rounded(px(8.0))
+        .bg(move || theme().card)
+        // Header: Back (with the unsaved-changes guard), the document, and Save.
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(action_button(
+                    "Back",
+                    move || theme().secondary,
+                    move || theme().secondary_foreground,
+                    {
+                        let share_rows = share_rows.clone();
+                        let share_open = share_open.clone();
+                        let saving = saving.clone();
+                        move || {
+                            if saving.get_untracked() {
+                                return;
+                            }
+                            let dirty = share_rows
+                                .get_untracked()
+                                .iter()
+                                .any(|row| row.live != row.chosen);
+                            if !dirty {
+                                share_open.set(false);
+                                return;
+                            }
+                            let prompt = alert_dialog()
+                                .title("Discard unsaved changes?")
+                                .description(
+                                    "You have picked access levels that are not applied yet.",
+                                )
+                                .cancel("stay", "Keep editing")
+                                .action("discard", "Discard")
+                                .show();
+                            let share_rows = share_rows.clone();
+                            spawn_detached(async move {
+                                let discard = matches!(
+                                    prompt.await,
+                                    Ok(answer) if answer.action.as_deref() == Some("discard")
+                                );
+                                if discard {
+                                    share_rows.update(|current| current.clear());
+                                    share_open.set(false);
+                                }
+                            });
+                        }
+                    },
+                ))
+                .child(
+                    text("Share this document")
+                        .text_size(px(15.0))
+                        .text_color(move || theme().foreground),
+                )
+                .child(view().flex_1())
+                .child(when(
+                    move || dirty,
+                    move || {
+                        text("Unsaved changes")
+                            .text_size(px(12.0))
+                            .text_color(move || theme().destructive)
+                    },
+                ))
+                .child(action_button(
+                    move || {
+                        if saving.get() { "Saving…" } else { "Save" }
+                    },
+                    move || theme().primary,
+                    move || theme().primary_foreground,
+                    {
+                        let keyhive = keyhive.clone();
+                        let doc_anchors = doc_anchors.clone();
+                        let share_rows = share_rows.clone();
+                        let saving = saving.clone();
+                        let contact_records = contact_records.clone();
+                        let directory = directory.clone();
+                        let vault_session = vault_session.clone();
+                        let error_msg = error_msg.clone();
+                        move || {
+                            if saving.get_untracked() {
+                                return;
+                            }
+                            let Some(kh) = keyhive.with(|k| k.clone()) else {
+                                error_msg.set(Some("the identity is not unlocked yet".to_string()));
+                                return;
+                            };
+                            let Some(anchor_str) = doc_anchors.get_untracked().get(idx).cloned()
+                            else {
+                                return;
+                            };
+                            let Ok(parsed) = onomancy::parse_anchor(&anchor_str) else {
+                                return;
+                            };
+                            let doc_hex = hex::encode(parsed.verifying_key().to_bytes());
+                            let rows = share_rows.get_untracked();
+                            let chosen = rows
+                                .iter()
+                                .map(|row| crate::shares::ChosenAccess {
+                                    identity_hex: row.identity_hex.clone(),
+                                    live: row.live,
+                                    chosen: row.chosen,
+                                })
+                                .collect();
+                            saving.set(true);
+                            let self_hex = kh.identity_hex();
+                            spawn_detached(async move {
+                                match crate::shares::compute_access_diff(
+                                    &kh, &self_hex, &doc_hex, chosen,
+                                )
+                                .await
+                                {
+                                    Ok((changes, refreshed)) => {
+                                        let mut failures: Vec<String> = Vec::new();
+                                        let mut final_levels: std::collections::HashMap<
+                                            String,
+                                            Option<keyline::power::Power>,
+                                        > = std::collections::HashMap::new();
+                                        // (filled below by the per-change
+                                        // application)
+                                        for (change, outcome) in
+                                            crate::shares::apply_access_changes(
+                                                &kh, &doc_hex, changes,
+                                            )
+                                            .await
+                                        {
+                                            match (change, outcome) {
+                                                (
+                                                    crate::shares::AccessChange::Grant {
+                                                        identity_hex,
+                                                        power: _unused,
+                                                    },
+                                                    Err(e),
+                                                ) => {
+                                                    failures.push(e);
+                                                    // A failed row re-anchors to
+                                                    // re-read truth in the
+                                                    // refresh below and keeps the
+                                                    // chosen position to retry.
+                                                    final_levels.insert(identity_hex, None);
+                                                }
+                                                (
+                                                    crate::shares::AccessChange::Revoke {
+                                                        identity_hex,
+                                                    },
+                                                    Err(e),
+                                                ) => {
+                                                    failures.push(e);
+                                                    final_levels.insert(identity_hex, None);
+                                                }
+                                                (
+                                                    crate::shares::AccessChange::Grant {
+                                                        identity_hex,
+                                                        power,
+                                                    },
+                                                    Ok(()),
+                                                ) => {
+                                                    // The request rides the
+                                                    // contact's pending-shares
+                                                    // field until it delivers on
+                                                    // a later dial; delivery
+                                                    // clears the entries. The
+                                                    // grant reaches a CONNECTED
+                                                    // peer through the
+                                                    // keyhive-event sync
+                                                    // regardless.
+                                                    let invite = directory::PendingShare {
+                                                        invite_id: crate::shares::new_invite_id(),
+                                                        doc_anchor: anchor_str.clone(),
+                                                        access: crate::shares::access_tag(power)
+                                                            .to_string(),
+                                                    };
+                                                    append_pending_share(
+                                                        &directory,
+                                                        &contact_records,
+                                                        &identity_hex,
+                                                        invite,
+                                                    );
+                                                    final_levels.insert(identity_hex, Some(power));
+                                                }
+                                                (
+                                                    crate::shares::AccessChange::Revoke {
+                                                        identity_hex,
+                                                    },
+                                                    Ok(()),
+                                                ) => {
+                                                    // A revoked access makes any
+                                                    // still-undelivered request
+                                                    // to this doc obsolete.
+                                                    drop_pending_shares_for_doc(
+                                                        &directory,
+                                                        &contact_records,
+                                                        &identity_hex,
+                                                        &anchor_str,
+                                                    );
+                                                    final_levels.insert(identity_hex, None);
+                                                }
+                                            }
+                                        }
+                                        // Refresh the picker state against
+                                        // committed truth: applied rows align
+                                        // their picker; failed rows re-anchor
+                                        // to the re-read value and keep the
+                                        // chosen position for a retry.
+                                        share_rows.update(|current| {
+                                            for row in current.iter_mut() {
+                                                if let Some(final_level) =
+                                                    final_levels.get(&row.identity_hex)
+                                                {
+                                                    row.live = *final_level;
+                                                    row.chosen = *final_level;
+                                                } else if let Some(refreshed_row) =
+                                                    refreshed.iter().find(|refreshed_row| {
+                                                        refreshed_row.identity_hex
+                                                            == row.identity_hex
+                                                    })
+                                                {
+                                                    row.live = refreshed_row.live;
+                                                }
+                                            }
+                                        });
+                                        crate::spawn_vault_snapshot(
+                                            vault_session.clone(),
+                                            keyhive.clone(),
+                                        );
+                                        if !failures.is_empty() {
+                                            error_msg.set(Some(failures.join(" · ")));
+                                        }
+                                        saving.set(false);
+                                    }
+                                    Err(e) => {
+                                        error_msg.set(Some(e));
+                                        saving.set(false);
+                                    }
+                                }
+                            });
+                        }
+                    },
+                )),
+        )
+        // The self row: fixed Admin, never a picker.
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(4.0))
+                .bg(move || theme().muted)
+                .child(view().flex_1().child(text(self_label).text_size(px(14.0))))
+                .child(
+                    text("Admin")
+                        .text_size(px(13.0))
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
+        // One picker row per directory record.
+        .child(if rows.is_empty() {
+            view().child(
+                text("No contacts yet — exchange a ticket before sharing.")
+                    .text_size(px(13.0))
+                    .text_color(move || theme().muted_foreground),
+            )
+        } else {
+            view().gap_1().children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(row_index, row)| {
+                        share_row_view(
+                            row,
+                            row_index,
+                            share_rows.clone(),
+                            contact_records.clone(),
+                            anchor_str.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        // Honest delivery copy: grants take effect immediately over the
+        // keyhive-event sync when the peer is connected; undelivered
+        // requests ride the pending-shares field until their next connect.
+        .child(
+            text("A grant takes effect when the contact next connects; its request delivers then.")
+                .text_size(px(12.0))
+                .text_color(move || theme().muted_foreground),
+        )
+}
+
+/// One picker row: contact label, five access buttons (the established
+/// picker shape), and the local delivery state of this document's request.
+fn share_row_view(
+    row: ShareRow,
+    row_index: usize,
+    share_rows: Signal<Vec<ShareRow>>,
+    contact_records: Signal<Vec<ContactRecord>>,
+    anchor_str: String,
+) -> View {
+    let identity_hex = row.identity_hex.clone();
+    let label = row.label.clone();
+    let row_live = row.live;
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded(px(4.0))
+        .child(
+            view().flex_1().child(
+                text(label)
+                    .text_size(px(14.0))
+                    .text_color(move || theme().foreground),
+            ),
+        )
+        .child(view().flex_row().gap_1().children(access_picker_buttons(
+            row.live,
+            row.chosen,
+            row_index,
+            share_rows.clone(),
+        )))
+        .child(
+            text(move || {
+                pending_state_text(&contact_records, &anchor_str, &identity_hex, row_live)
+            })
+            .text_size(px(12.0))
+            .text_color(move || theme().muted_foreground),
+        )
+}
+
+/// The five picker buttons for one row (None / Relay / Read / Edit /
+/// Admin), styled like the editor's power picker: the chosen level is
+/// raised on the primary color, the rest stay muted.
+fn access_picker_buttons(
+    live: Option<keyline::power::Power>,
+    chosen: Option<keyline::power::Power>,
+    row_index: usize,
+    share_rows: Signal<Vec<ShareRow>>,
+) -> Vec<View> {
+    let options = [
+        ("None", None),
+        ("Relay", Some(keyline::power::Power::Relay)),
+        ("Read", Some(keyline::power::Power::Read)),
+        ("Edit", Some(keyline::power::Power::Edit)),
+        ("Admin", Some(keyline::power::Power::Admin)),
+    ];
+    options
+        .into_iter()
+        .map(|(label, level)| {
+            let is_selected = chosen == level;
+            let share_rows = share_rows.clone();
+            action_button(
+                label,
+                move || {
+                    if is_selected {
+                        theme().primary
+                    } else {
+                        theme().muted
+                    }
+                },
+                move || {
+                    if is_selected {
+                        theme().primary_foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                },
+                move || {
+                    share_rows.update(|current| {
+                        if let Some(row) = current.get_mut(row_index) {
+                            row.chosen = level;
+                        }
+                    });
+                },
+            )
+        })
+        .collect()
+}
+
+/// This document's delivery-state label for a contact, from local
+/// bookkeeping: a still-undelivered request reads `pending (unreachable)`,
+/// a delivered grant reads `shared`. Directory updates re-render the rows,
+/// so the label flips when the dial sweep clears the entry.
+fn pending_state_text(
+    contact_records: &Signal<Vec<ContactRecord>>,
+    anchor_str: &str,
+    identity_hex: &str,
+    live: Option<keyline::power::Power>,
+) -> String {
+    let pending = contact_records
+        .get()
+        .iter()
+        .find(|record| record.identity_hex == identity_hex)
+        .and_then(|record| record.pending_shares.as_ref())
+        .is_some_and(|pending| pending.iter().any(|entry| entry.doc_anchor == anchor_str));
+    if pending {
+        "pending (unreachable)".to_string()
+    } else if live.is_some() {
+        "shared".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Records one undelivered share request against the contact's record
+/// (the pending-shares field), keeping the entries that are there.
+fn append_pending_share(
+    directory: &Stored<DirectoryBinding>,
+    contact_records: &Signal<Vec<ContactRecord>>,
+    identity_hex: &str,
+    invite: directory::PendingShare,
+) {
+    let mut pending = contact_records
+        .get()
+        .iter()
+        .find(|record| record.identity_hex == identity_hex)
+        .and_then(|record| record.pending_shares.clone())
+        .unwrap_or_default();
+    if let Err(e) = directory
+        .with(|d| {
+            pending.push(invite);
+            d.set_pending_shares(identity_hex, pending)
+        })
+        .map_err(|e| directory::DirectoryError::from(e))
+    {
+        tracing::warn!(error = %e, "share: recording the pending request failed");
+    }
+}
+
+/// Drops one contact's still-undelivered requests for one document (call
+/// after a revoke or a successful delivery).
+fn drop_pending_shares_for_doc(
+    directory: &Stored<DirectoryBinding>,
+    contact_records: &Signal<Vec<ContactRecord>>,
+    identity_hex: &str,
+    anchor_str: &str,
+) {
+    let remaining = contact_records
+        .get()
+        .iter()
+        .find(|record| record.identity_hex == identity_hex)
+        .and_then(|record| record.pending_shares.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.doc_anchor != anchor_str)
+        .collect::<Vec<_>>();
+    if let Err(e) = directory.with(|d| d.set_pending_shares(identity_hex, remaining)) {
+        match e {
+            directory::DirectoryError::InvalidRecord(_) => {}
+            _ => {
+                tracing::warn!(error = %e, "share: clearing the pending requests failed")
+            }
+        }
+    }
+}
+
 fn documents_view(
     keyhive: Stored<Option<KeyhiveHandle>>,
     doc_anchors: Signal<Vec<String>>,
@@ -2257,6 +2890,33 @@ fn connect_and_record(
 /// - `on_change(move |v| view.update(|d| d.title = ...))` is the reconcile direction (UI → doc)
 /// - Each keystroke reconciles the whole struct; automerge no-ops unchanged
 ///   scalars, so unchanged fields cost nothing.
+/// The closure factory for the editor's Share action: resolve the open
+/// doc's hex, then hydrate + open the share view.
+fn open_share_handler(
+    directory: Stored<DirectoryBinding>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    doc_anchors: Signal<Vec<String>>,
+    idx: usize,
+    share_rows: Signal<Vec<ShareRow>>,
+    share_open: Signal<bool>,
+) -> impl Fn() + Clone + 'static {
+    move || {
+        if share_open.get() {
+            return;
+        }
+        let Some(anchor) = doc_anchors.get().get(idx).cloned() else {
+            return;
+        };
+        let Ok(parsed) = onomancy::parse_anchor(&anchor) else {
+            return;
+        };
+        let doc_hex = hex::encode(parsed.verifying_key().to_bytes());
+        open_share_view(directory, keyhive, doc_hex, share_rows, share_open);
+    }
+}
+
+/// The open-document editor screen: title + body fields (gated on Edit),
+/// the legacy member picker, and the Admin-gated Share action.
 fn typed_editor_view(
     doc_view: DocView<DocData>,
     doc_anchors: Signal<Vec<String>>,
@@ -2266,8 +2926,10 @@ fn typed_editor_view(
     member_input: Signal<String>,
     power_level: Signal<String>,
     can_edit: Signal<bool>,
+    is_admin: Signal<bool>,
     vault_session: Stored<Option<UnlockedVault>>,
     error_msg: Signal<Option<String>>,
+    on_share: impl Fn() + Clone + 'static,
 ) -> View {
     let data = doc_view.data();
     let title_view = doc_view.clone();
@@ -2278,7 +2940,7 @@ fn typed_editor_view(
         .py_3()
         .rounded(px(8.0))
         .bg(move || theme().card)
-        // Header with Back button and anchor
+        // Header with Back button, Share action, and anchor
         .child(
             view()
                 .flex_row()
@@ -2289,6 +2951,18 @@ fn typed_editor_view(
                     move || theme().secondary,
                     move || theme().secondary_foreground,
                     move || open_doc.set(None),
+                ))
+                .child(when(
+                    move || is_admin.get(),
+                    move || {
+                        let on_share = on_share.clone();
+                        action_button(
+                            "Share",
+                            move || theme().secondary,
+                            move || theme().secondary_foreground,
+                            on_share,
+                        )
+                    },
                 ))
                 .child(
                     text(move || doc_anchors.get().get(idx).cloned().unwrap_or_default())

@@ -719,6 +719,13 @@ pub fn App() -> impl IntoElement {
     // Documents / Settings.
     let active_tab = signal(Tab::Contacts);
 
+    // The share view (Admin-gated per document): the Admin gate, the open
+    // state, its picker rows, and the apply-in-flight flag.
+    let is_admin = signal(false);
+    let share_open = signal(false);
+    let share_rows = signal(Vec::<ui::ShareRow>::new());
+    let saving = signal(false);
+
     // Channel(s) for connection notifications (accept loop → UI).
     // the introduction gate (accept loop → UI decision per connection).
     // Special-document republish (Q5-a): when the synced namestore or
@@ -984,6 +991,10 @@ pub fn App() -> impl IntoElement {
                             contact_records,
                             shared_docs,
                             active_tab,
+                            is_admin,
+                            share_open,
+                            share_rows,
+                            saving,
                         )
                     }),
                 ),

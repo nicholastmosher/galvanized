@@ -43,7 +43,7 @@
 //! and clears the entries on success. `read` is field-tolerant: v3 / v4
 //! documents adopt unchanged and the new fields hydrate as `None` / empty.
 
-use automerge::{transaction::Transactable, Automerge, ObjType, ReadDoc};
+use automerge::{Automerge, ObjType, ReadDoc, transaction::Transactable};
 
 use crate::doc_binding::AnchoredDoc;
 use nsh_core::prelude::*;

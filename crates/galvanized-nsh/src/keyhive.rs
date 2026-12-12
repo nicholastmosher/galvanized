@@ -413,6 +413,131 @@ mod tests {
         });
     }
 
+    /// Registers a member on a keyhive (the card exchange's effect, as the
+    /// contacts protocol performs it) and returns their identity hex.
+    async fn register_member(owner: &KeyhiveHandle, member: &KeyhiveHandle) -> String {
+        let card = member
+            .generate_contact_card()
+            .await
+            .expect("member contact card");
+        owner
+            .receive_contact_card(&card)
+            .await
+            .expect("owner registers the member");
+        member.identity_hex()
+    }
+
+    #[test]
+    fn the_share_diff_matches_committed_access_and_applies() {
+        // One Save's commit-time re-read and diff against a real hive:
+        // an Edit member bumped to Admin, a fresh member granted Read, a
+        // picker dropped to None turning into a revoke.
+        let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
+        runtime.block_on(async {
+            let (owner, _) = KeyhiveHandle::create().await.expect("owner keyhive");
+            let (alice, _) = KeyhiveHandle::create().await.expect("alice keyhive");
+            let (brooke, _) = KeyhiveHandle::create().await.expect("brooke keyhive");
+            let alice_hex = register_member(&owner, &alice).await;
+            let brooke_hex = register_member(&owner, &brooke).await;
+            let seed = ChangeId::new(CommitId::new([5u8; 32]));
+            let doc_hex = owner.create_document(&[seed]).await.expect("doc");
+            owner
+                .add_member(&alice_hex, &doc_hex, keyline::power::Power::Edit)
+                .await
+                .expect("initial grant");
+
+            let chosen = vec![
+                crate::shares::ChosenAccess {
+                    identity_hex: alice_hex.clone(),
+                    live: Some(keyline::power::Power::Edit),
+                    chosen: Some(keyline::power::Power::Admin),
+                },
+                crate::shares::ChosenAccess {
+                    identity_hex: brooke_hex.clone(),
+                    live: None,
+                    chosen: Some(keyline::power::Power::Read),
+                },
+            ];
+            let (changes, refreshed) =
+                crate::shares::compute_access_diff(&owner, &owner.identity_hex(), &doc_hex, chosen)
+                    .await
+                    .expect("diff reads");
+            assert_eq!(
+                changes,
+                vec![
+                    crate::shares::AccessChange::Grant {
+                        identity_hex: alice_hex.clone(),
+                        power: keyline::power::Power::Admin,
+                    },
+                    crate::shares::AccessChange::Grant {
+                        identity_hex: brooke_hex.clone(),
+                        power: keyline::power::Power::Read,
+                    },
+                ]
+            );
+            assert_eq!(
+                refreshed
+                    .iter()
+                    .find(|row| row.identity_hex == brooke_hex)
+                    .expect("brooke row")
+                    .live,
+                None,
+                "the commit-time re-read carries live truth"
+            );
+
+            for (change, outcome) in
+                crate::shares::apply_access_changes(&owner, &doc_hex, changes.clone()).await
+            {
+                outcome.expect("every change applies");
+                assert!(matches!(change, crate::shares::AccessChange::Grant { .. }));
+            }
+            assert_eq!(
+                owner
+                    .access_for_doc(&alice_hex, &doc_hex)
+                    .await
+                    .expect("query"),
+                Some(keyline::power::Power::Admin),
+            );
+            assert_eq!(
+                owner
+                    .access_for_doc(&brooke_hex, &doc_hex)
+                    .await
+                    .expect("query"),
+                Some(keyline::power::Power::Read),
+            );
+
+            // The revoked picker: dropping Alice to None at commit time is
+            // a revoke (and the query confirms the removal).
+            let chosen = vec![crate::shares::ChosenAccess {
+                identity_hex: alice_hex.clone(),
+                live: Some(keyline::power::Power::Admin),
+                chosen: None,
+            }];
+            let (changes, _) =
+                crate::shares::compute_access_diff(&owner, &owner.identity_hex(), &doc_hex, chosen)
+                    .await
+                    .expect("diff reads");
+            assert_eq!(
+                changes,
+                vec![crate::shares::AccessChange::Revoke {
+                    identity_hex: alice_hex.clone(),
+                }]
+            );
+            for (_, outcome) in crate::shares::apply_access_changes(&owner, &doc_hex, changes).await
+            {
+                outcome.expect("revoke applies");
+            }
+            assert_eq!(
+                owner
+                    .access_for_doc(&alice_hex, &doc_hex)
+                    .await
+                    .expect("query"),
+                None,
+                "the revoked member's access is gone"
+            );
+        });
+    }
+
     /// Pull every event the owner holds that concerns `who`, in the same
     /// role the SUK protocol's event sync plays (ticket 005).
     async fn deliver_events(owner: &KeyhiveHandle, who: &KeyhiveHandle) {

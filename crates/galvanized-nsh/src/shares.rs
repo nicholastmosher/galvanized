@@ -105,7 +105,10 @@ pub enum ShareRequestError {
     /// The frame's access tag was not one of [`ACCESS_TAGS`].
     BadAccess(String),
     /// The frame's timestamp sat too far from local time.
-    StaleTimestamp { timestamp_millis: u64, now_millis: u64 },
+    StaleTimestamp {
+        timestamp_millis: u64,
+        now_millis: u64,
+    },
     /// The claimed sharer is not in the directory: refused without
     /// registering anything.
     UnknownSharer,
@@ -135,10 +138,7 @@ impl std::fmt::Display for ShareRequestError {
                 f,
                 "share frame timestamp is stale (ts={timestamp_millis}, now={now_millis})"
             ),
-            Self::UnknownSharer => write!(
-                f,
-                "share request from an unknown identity; refused"
-            ),
+            Self::UnknownSharer => write!(f, "share request from an unknown identity; refused"),
             Self::BadSignature => write!(f, "share frame signature does not verify"),
             Self::BadSignatureBytes => write!(f, "share frame signature bytes are malformed"),
             Self::Send(e) => write!(f, "sending the share frame failed: {e}"),
@@ -232,9 +232,11 @@ impl SignedShareRequest {
             return Err(ShareRequestError::TooLarge);
         }
         let mut bytes = Vec::with_capacity(4 + frame.len() + 4 + 64);
-        bytes.extend_from_slice(&u32::try_from(frame.len()).map_err(|_| {
-            ShareRequestError::TooLarge
-        })?.to_be_bytes());
+        bytes.extend_from_slice(
+            &u32::try_from(frame.len())
+                .map_err(|_| ShareRequestError::TooLarge)?
+                .to_be_bytes(),
+        );
         bytes.extend_from_slice(&frame);
         bytes.extend_from_slice(&u32::try_from(64).expect("signature size").to_be_bytes());
         bytes.extend_from_slice(&self.signature);
@@ -253,8 +255,7 @@ impl SignedShareRequest {
             return Err(ShareRequestError::Truncated);
         }
         let mut cursor = 0usize;
-        let frame_len =
-            u32::from_be_bytes(bytes[..4].try_into().expect("4 bytes")) as usize;
+        let frame_len = u32::from_be_bytes(bytes[..4].try_into().expect("4 bytes")) as usize;
         cursor += 4;
         if frame_len > MAX_FRAME_BYTES || cursor + frame_len > bytes.len() {
             return Err(ShareRequestError::Truncated);
@@ -264,20 +265,18 @@ impl SignedShareRequest {
         if cursor + 4 > bytes.len() {
             return Err(ShareRequestError::Truncated);
         }
-        let sig_len = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().expect("4 bytes"))
-            as usize;
+        let sig_len =
+            u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().expect("4 bytes")) as usize;
         cursor += 4;
         if sig_len != 64 || cursor + sig_len > bytes.len() {
             return Err(ShareRequestError::Truncated);
         }
         let signature = <[u8; 64]>::try_from(&bytes[cursor..cursor + sig_len])
             .map_err(|_| ShareRequestError::BadSignatureBytes)?;
-        let frame: ShareRequestFrame = serde_json::from_slice(frame_bytes)
-            .map_err(|_| ShareRequestError::BadJson)?;
+        let frame: ShareRequestFrame =
+            serde_json::from_slice(frame_bytes).map_err(|_| ShareRequestError::BadJson)?;
         if frame.version != FRAME_VERSION {
-            return Err(ShareRequestError::BadVersion {
-                got: frame.version,
-            });
+            return Err(ShareRequestError::BadVersion { got: frame.version });
         }
         if crate::onomancy::parse_anchor(&frame.doc_anchor).is_err() {
             return Err(ShareRequestError::BadAnchor);
@@ -328,8 +327,7 @@ pub fn accept_gate(
         return Err(ShareRequestError::UnknownSharer);
     }
     let verifying_key = decode_identity(&signed.frame.sharer_identity)?;
-    let signature: Signature =
-        Signature::from_bytes(&signed.signature);
+    let signature: Signature = Signature::from_bytes(&signed.signature);
     verifying_key
         .verify(&signed.signed_bytes(), &signature)
         .map_err(|_| ShareRequestError::BadSignature)
@@ -419,9 +417,11 @@ async fn read_request(recv: &mut RecvStream) -> Result<SignedShareRequest, Share
 async fn read_exact(recv: &mut RecvStream, buf: &mut [u8]) -> Result<(), ShareRequestError> {
     let mut done = 0;
     while done < buf.len() {
-        let Some(chunk) = recv.read(&mut buf[done..]).await.map_err(|_e| {
-            ShareRequestError::Truncated
-        })? else {
+        let Some(chunk) = recv
+            .read(&mut buf[done..])
+            .await
+            .map_err(|_e| ShareRequestError::Truncated)?
+        else {
             return Err(ShareRequestError::Truncated);
         };
         done += chunk;
@@ -557,6 +557,37 @@ pub async fn compute_access_diff(
     Ok((changes, refreshed))
 }
 
+/// Applies one Save's diff for real: `add_member` for grants,
+/// `revoke_member` for revocations. Each change's outcome rides back to
+/// the caller — a failure is surfaced, never skipped silently, and the
+/// caller decides the per-grant follow-ups (the request frame, the
+/// pending-shares entry, the vault snapshot).
+#[must_use]
+pub async fn apply_access_changes(
+    keyhive: &KeyhiveHandle,
+    doc_hex: &str,
+    changes: Vec<AccessChange>,
+) -> Vec<(AccessChange, Result<(), String>)> {
+    let mut results = Vec::with_capacity(changes.len());
+    for change in changes {
+        let outcome = match &change {
+            AccessChange::Grant {
+                identity_hex,
+                power,
+            } => keyhive
+                .add_member(identity_hex, doc_hex, *power)
+                .await
+                .map_err(|e| format!("grant to {identity_hex}: {e}")),
+            AccessChange::Revoke { identity_hex } => keyhive
+                .revoke_member(identity_hex, doc_hex)
+                .await
+                .map_err(|e| format!("revoke from {identity_hex}: {e}")),
+        };
+        results.push((change, outcome));
+    }
+    results
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,11 +618,8 @@ mod tests {
     fn frame_round_trips_through_the_wire_encoding() {
         let identity = "aa".repeat(32);
         let anchor = anchor_for(1);
-        let signed = SignedShareRequest::sign(
-            &[7u8; 32],
-            frame_for(&identity, &anchor, "edit"),
-        )
-        .expect("sign");
+        let signed = SignedShareRequest::sign(&[7u8; 32], frame_for(&identity, &anchor, "edit"))
+            .expect("sign");
         let encoded = signed.encode().expect("encode");
         let decoded = SignedShareRequest::decode(&encoded).expect("decode");
         assert_eq!(decoded, signed);
@@ -601,33 +629,29 @@ mod tests {
     fn forged_signature_is_rejected_by_the_gate() {
         let identity = "bb".repeat(32);
         let anchor = anchor_for(2);
-        let signed = SignedShareRequest::sign(
-            &[7u8; 32],
-            frame_for(&identity, &anchor, "admin"),
-        )
-        .expect("sign");
+        let signed = SignedShareRequest::sign(&[7u8; 32], frame_for(&identity, &anchor, "admin"))
+            .expect("sign");
         let mut forged = signed.clone();
         forged.signature[0] ^= 0xff;
-        let identities: DirectoryIdentities =
-            [identity.clone()].into_iter().collect();
-        let gate = accept_gate(&forged, &identities, now_millis())
-            .expect_err("forged signature refused");
-        assert!(matches!(gate, ShareRequestError::BadSignature), "got: {gate:?}");
+        let identities: DirectoryIdentities = [identity.clone()].into_iter().collect();
+        let gate =
+            accept_gate(&forged, &identities, now_millis()).expect_err("forged signature refused");
+        assert!(
+            matches!(gate, ShareRequestError::BadSignature),
+            "got: {gate:?}"
+        );
     }
 
     #[test]
     fn unknown_identity_is_refused_before_anything_registers() {
         let anchor = anchor_for(3);
-        let signed = SignedShareRequest::sign(
-            &[7u8; 32],
-            frame_for(&"cc".repeat(32), &anchor, "read"),
-        )
-        .expect("sign");
+        let signed =
+            SignedShareRequest::sign(&[7u8; 32], frame_for(&"cc".repeat(32), &anchor, "read"))
+                .expect("sign");
         // The directory knows someone, but not the claimed sharer.
-        let identities: DirectoryIdentities =
-            ["dd".repeat(32)].into_iter().collect();
-        let gate = accept_gate(&signed, &identities, now_millis())
-            .expect_err("unknown identity refused");
+        let identities: DirectoryIdentities = ["dd".repeat(32)].into_iter().collect();
+        let gate =
+            accept_gate(&signed, &identities, now_millis()).expect_err("unknown identity refused");
         assert!(
             matches!(gate, ShareRequestError::UnknownSharer),
             "got: {gate:?}"
@@ -686,9 +710,8 @@ mod tests {
     fn a_truncated_stream_is_refused() {
         let identity = "11".repeat(32);
         let anchor = anchor_for(6);
-        let signed =
-            SignedShareRequest::sign(&[9u8; 32], frame_for(&identity, &anchor, "relay"))
-                .expect("sign");
+        let signed = SignedShareRequest::sign(&[9u8; 32], frame_for(&identity, &anchor, "relay"))
+            .expect("sign");
         let encoded = signed.encode().expect("encode");
         let err = SignedShareRequest::decode(&encoded[..encoded.len() - 1])
             .expect_err("truncation refused");
@@ -720,6 +743,329 @@ mod tests {
                     .expect("diff");
             assert!(changes.is_empty(), "the self row must never change");
             assert!(refreshed.is_empty(), "the self row is dropped entirely");
+        });
+    }
+
+    /// One shares-protocol endpoint for tests: its own accept loop over a
+    /// fresh Iroh endpoint, mirroring the sync engine's ALPN routing.
+    async fn shares_test_endpoint(
+        on_share: tokio::sync::mpsc::Sender<SignedShareRequest>,
+    ) -> Endpoint {
+        let endpoint = Endpoint::builder(iroh::endpoint::presets::N0)
+            .bind()
+            .await
+            .expect("shares test endpoint");
+        endpoint.set_alpns(vec![ALPN.to_vec()]);
+        let responder = ShareResponder { on_share };
+        let accept_endpoint = endpoint.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accept_endpoint.accept().await {
+                let responder = responder.clone();
+                tokio::spawn(async move {
+                    let Ok(mut accepting) = incoming.accept() else {
+                        return;
+                    };
+                    if accepting
+                        .alpn()
+                        .await
+                        .map(|alpn| alpn == Vec::from(ALPN))
+                        .unwrap_or(false)
+                    {
+                        if let Ok(connection) = responder.on_accepting(accepting).await {
+                            if let Err(e) = responder.accept(connection).await {
+                                tracing::warn!(?e, "shares test responder failed");
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        endpoint
+    }
+
+    /// A document minted + published the way the app's create flow does
+    /// (two-phase seeding, sealed empty-snapshot anchor).
+    async fn create_and_publish_document(
+        kh: &KeyhiveHandle,
+        sh: &crate::sync::SyncHandle,
+    ) -> (String, String, crate::doc_binding::DocHandle) {
+        let doc_handle = crate::doc_binding::DocHandle::new();
+        let anchor_bytes = doc_handle.read(|am| am.save());
+        let digest = blake3::hash(&anchor_bytes);
+        let seed = subduction_keyhive::change_id::ChangeId::new(
+            sedimentree_core::loose_commit::id::CommitId::new(*digest.as_bytes()),
+        );
+        let doc_hex = kh.create_document(&[seed]).await.expect("create doc");
+        sh.publish_document(
+            &doc_handle.read(|am| am.clone()),
+            crate::sync::hex_to_sed_id(&doc_hex),
+            &[],
+        )
+        .await
+        .expect("publish the anchor");
+        let anchor = crate::onomancy::hex_to_doc_anchor(&doc_hex).expect("anchor");
+        (doc_hex, format!("automerge:{anchor}"), doc_handle)
+    }
+
+    #[test]
+    #[ignore]
+    fn two_peer_share_flow_gates_and_materializes() {
+        // The ruled one-frame sequence: A shares (grant committed, frame
+        // sent) → B accepts → B's store holds the anchor → content
+        // materializes via the authorized fetch; B writes and A sees the
+        // edit; the declined second share holds nothing; a forged third-
+        // party request is refused; a redelivered frame duplicates nothing.
+        let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
+        runtime.block_on(async {
+            let (a_keyhive, a_signer) = KeyhiveHandle::create().await.expect("A identity");
+            let (b_keyhive, _b_signer) = KeyhiveHandle::create().await.expect("B identity");
+
+            // Sync sessions (subduction + SUK event sync) for materialization.
+            let dir_a = tempfile::tempdir().expect("a stores");
+            let bundle_a =
+                galvanized_store::StoreBundle::open(dir_a.path().to_path_buf()).expect("a bundle");
+            let (a_conn_tx, _a_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
+            let (a_disc_tx, _a_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
+            let (a_invite_tx, mut a_invite_rx) =
+                tokio::sync::mpsc::channel::<crate::sync::InviteRequest>(16);
+            let (a_line_tx, _a_line_rx) =
+                tokio::sync::mpsc::channel::<crate::sync::ConnectionCard>(16);
+            let (a, mut a_heads_rx) = crate::sync::SyncHandle::create(
+                a_conn_tx,
+                a_disc_tx,
+                a_invite_tx,
+                a_line_tx,
+                a_signer,
+                iroh::SecretKey::generate().to_bytes(),
+                a_keyhive.hive(),
+                bundle_a,
+            )
+            .await
+            .expect("A sync");
+            tokio::spawn(async move {
+                while let Some(request) = a_invite_rx.recv().await {
+                    let _ = request.reply.send(true);
+                }
+            });
+
+            let dir_b = tempfile::tempdir().expect("b stores");
+            let bundle_b =
+                galvanized_store::StoreBundle::open(dir_b.path().to_path_buf()).expect("b bundle");
+            let (b_conn_tx, _b_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
+            let (b_disc_tx, _b_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
+            let (b_invite_tx, mut b_invite_rx) =
+                tokio::sync::mpsc::channel::<crate::sync::InviteRequest>(16);
+            let (b_line_tx, _b_line_rx) =
+                tokio::sync::mpsc::channel::<crate::sync::ConnectionCard>(16);
+            let (b, _b_heads_rx) = crate::sync::SyncHandle::create(
+                b_conn_tx,
+                b_disc_tx,
+                b_invite_tx,
+                b_line_tx,
+                _b_signer,
+                iroh::SecretKey::generate().to_bytes(),
+                b_keyhive.hive(),
+                bundle_b,
+            )
+            .await
+            .expect("B sync");
+            tokio::spawn(async move {
+                while let Some(request) = b_invite_rx.recv().await {
+                    let _ = request.reply.send(true);
+                }
+            });
+
+            // B pastes A's ticket: the subduction session is up.
+            let card = a.connection_card();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                b.connect_from_card(&card),
+            )
+            .await
+            .expect("dial completes")
+            .expect("dial succeeds");
+
+            // A grants B Edit — grant commits at request-save (one act
+            // with the frame). Then A seals an edit AFTER the grant: the
+            // grant alone does not admit the member to the CGKA group, the
+            // grantor's next write issues the Add op.
+            let (doc_hex, doc_anchor, _doc_handle) =
+                create_and_publish_document(&a_keyhive, &a).await;
+            a_keyhive
+                .add_member(
+                    &b_keyhive.identity_hex(),
+                    &doc_hex,
+                    keyline::power::Power::Edit,
+                )
+                .await
+                .expect("A grants B Edit");
+            let since = _doc_handle.published_heads();
+            _doc_handle.write(|am| {
+                use automerge::transaction::Transactable;
+                let mut tx = am.transaction();
+                let _ = tx.put(automerge::ROOT, "welcome", "seeded after the grant");
+                let _ = tx.commit();
+            });
+            let heads_now = _doc_handle.read(|am| am.get_heads());
+            a.publish_document(
+                &_doc_handle.read(|am| am.clone()),
+                crate::sync::hex_to_sed_id(&doc_hex),
+                &since,
+            )
+            .await
+            .expect("publish the post-grant edit");
+            _doc_handle.set_published_heads(heads_now);
+
+            // A and B bind one shares endpoint each; A signs and sends.
+            let (on_share_tx, mut on_share_rx) = tokio::sync::mpsc::channel(16);
+            let b_shares = shares_test_endpoint(on_share_tx).await;
+            let a_shares = shares_test_endpoint(tokio::sync::mpsc::channel(16).0).await;
+            let frame = ShareRequestFrame {
+                version: FRAME_VERSION,
+                invite_id: new_invite_id(),
+                sharer_identity: a_keyhive.identity_hex(),
+                doc_anchor: doc_anchor.clone(),
+                access_granted: "edit".to_string(),
+                timestamp_millis: now_millis(),
+            };
+            let signed = SignedShareRequest::sign(&a_signer, frame).expect("sign");
+            send_request(
+                &a_shares,
+                &crate::sync::endpoint_addr_of(&b_shares),
+                &signed,
+            )
+            .await
+            .expect("frame delivers");
+
+            // B's drain (the app's gate + record + accept shape): one
+            // invitation accepted, any later one declined, redeliveries
+            // deduped.
+            let accepted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let seen_invites = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let fetched_ok = std::sync::Arc::new(std::sync::Mutex::new(None::<bool>));
+            let a_identity_hex = a_keyhive.identity_hex();
+            let forged_identities = a_identity_hex.clone();
+            {
+                let accepted = accepted.clone();
+                let seen_invites = seen_invites.clone();
+                let fetched_ok = fetched_ok.clone();
+                let b = b.clone();
+                tokio::spawn(async move {
+                    while let Some(signed) = on_share_rx.recv().await {
+                        // The gate: unknown identity refused without
+                        // registering anything.
+                        let identities: HashSet<String> =
+                            [a_identity_hex.clone()].into_iter().collect();
+                        if accept_gate(&signed, &identities, now_millis()).is_err() {
+                            continue;
+                        }
+                        // Redelivery dedupes on the invite id.
+                        if seen_invites
+                            .lock()
+                            .expect("seen invites")
+                            .contains(&signed.frame.invite_id)
+                        {
+                            continue;
+                        }
+                        seen_invites
+                            .lock()
+                            .expect("seen invites")
+                            .push(signed.frame.invite_id.clone());
+                        // Only the first invitation is accepted; a later one
+                        // is declined (no record update, no hold, no fetch).
+                        if accepted.lock().expect("accepted").len() > 0 {
+                            continue;
+                        }
+                        accepted
+                            .lock()
+                            .expect("accepted")
+                            .push(signed.frame.doc_anchor.clone());
+                        // Accept = hold locally: register the anchor and
+                        // materialize through the authorized fetch path.
+                        let Ok(anchor) = crate::onomancy::parse_anchor(&signed.frame.doc_anchor)
+                        else {
+                            continue;
+                        };
+                        let sed_id = sedimentree_core::id::SedimentreeId::new(
+                            anchor.verifying_key().to_bytes(),
+                        );
+                        let result = b
+                            .fetch_document_with_retry(
+                                sed_id,
+                                20,
+                                std::time::Duration::from_secs(2),
+                            )
+                            .await;
+                        let ok = matches!(result, Ok(Some(_doc)));
+                        *fetched_ok.lock().expect("fetch flag") = Some(ok);
+                    }
+                });
+            }
+
+            // The accept landed, the anchor held, and the content
+            // materialized through the authorized fetch.
+            tokio::time::timeout(std::time::Duration::from_secs(60), {
+                let fetched_ok = fetched_ok.clone();
+                async move {
+                    loop {
+                        if fetched_ok.lock().expect("fetch flag").is_some() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+                }
+            })
+            .await
+            .expect("the shared document materializes");
+            assert_eq!(
+                *accepted.lock().expect("accepted"),
+                vec![doc_anchor.clone()]
+            );
+            assert_eq!(
+                *fetched_ok.lock().expect("fetch flag"),
+                Some(true),
+                "B's authorized fetch materializes the shared content"
+            );
+
+            // A redelivered frame duplicates neither the record nor the hold.
+            let records_count = seen_invites.lock().expect("seen invites").len();
+            send_request(
+                &a_shares,
+                &crate::sync::endpoint_addr_of(&b_shares),
+                &signed,
+            )
+            .await
+            .expect("redelivery delivers");
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            assert_eq!(
+                records_count,
+                seen_invites.lock().expect("seen invites").len(),
+                "the redelivered request does not duplicate the record"
+            );
+            assert_eq!(
+                accepted.lock().expect("accepted").len(),
+                1,
+                "the redelivered request does not duplicate the hold"
+            );
+
+            // A forged third-party request: signed by a stranger who claims
+            // A's identity — refused by the gate, nothing registers.
+            let (_forged_keyhive, forged_signer) =
+                KeyhiveHandle::create().await.expect("stranger identity");
+            let mut forged_frame = signed.frame.clone();
+            forged_frame.invite_id = new_invite_id();
+            let forged =
+                SignedShareRequest::sign(&forged_signer, forged_frame).expect("stranger signs");
+            let identities: HashSet<String> = [forged_identities].into_iter().collect();
+            assert!(
+                accept_gate(&forged, &identities, now_millis()).is_err(),
+                "the forged signature is refused"
+            );
+            assert_eq!(
+                accepted.lock().expect("accepted").len(),
+                1,
+                "the forged request registers nothing"
+            );
         });
     }
 }
