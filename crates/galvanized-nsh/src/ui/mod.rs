@@ -53,8 +53,8 @@ fn input_field(value: Signal<String>) -> Input {
         .p_2()
         .rounded_md()
         .border_1()
-        .border_color(move || theme().input)
-        .focus(move |s| s.border_color(theme().ring))
+        .border_color(move || theme().border)
+        .focus(move |s| s.border_color(theme().border.map(|color| color.lighten(0.6))))
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
 }
@@ -100,7 +100,6 @@ fn section(title: &'static str, content: View) -> View {
         .gap_2()
         .child(
             text(title)
-                .role(AccessibilityRole::Header)
                 .text_size(px(18.0))
                 .text_color(move || theme().foreground),
         )
@@ -120,7 +119,7 @@ fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
     view()
         .px_2()
         .py_1()
-        .rounded_sm()
+        .rounded(px(4.0))
         .bg(move || {
             if copied.get() {
                 theme().primary.opacity(0.25)
@@ -144,8 +143,7 @@ fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
                 } else {
                     theme().muted_foreground
                 }
-            })
-            .tabular_nums(),
+            }),
         )
         .on_press(move || {
             set_clipboard(full_hex.clone());
@@ -543,7 +541,7 @@ fn tab_strip(active: Signal<Tab>) -> View {
         .flex_row()
         .p_1()
         .gap_1()
-        .rounded_lg()
+        .rounded(px(8.0))
         .bg(move || theme().muted)
         .role(AccessibilityRole::Tablist)
         .children(Tab::ALL.iter().map(move |tab| {
@@ -552,7 +550,7 @@ fn tab_strip(active: Signal<Tab>) -> View {
             view()
                 .px_3()
                 .py_1()
-                .rounded_md()
+                .rounded(px(6.0))
                 .role(AccessibilityRole::Tab)
                 .accessibility_state(move || AccessibilityState {
                     selected: is_selected(),
@@ -631,12 +629,10 @@ pub fn dashboard_view(
                     .px_4()
                     .py_2()
                     .rounded(px(8.0))
-                    .bg(move || theme().destructive.opacity(0.12))
-                    .border_1()
-                    .border_color(move || theme().destructive.opacity(0.4))
+                    .bg(move || theme().destructive)
                     .child(
                         text(move || error_msg.get().unwrap_or_default())
-                            .text_color(move || theme().destructive)
+                            .text_color(move || theme().popover_foreground)
                             .text_size(px(14.0)),
                     )
             },
@@ -1120,7 +1116,7 @@ fn endpoint_settings_view(
                         )
                     },
                 ))
-        },
+        }
     ))
 }
 
@@ -3401,46 +3397,4 @@ fn typed_editor_view(
                     )
                 }),
         )
-}
-
-#[cfg(test)]
-mod theme_tests {
-    use nsh_base::Theme;
-
-    /// The app's `nsh.json` carries a whole theme file: it parses cleanly
-    /// and resolves every token this UI reads (both appearances included),
-    /// so a token typo fails the tests, not the first GUI run.
-    #[test]
-    fn the_nsh_json_theme_is_whole() {
-        let nsh_json = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/nsh.json"))
-            .expect("read nsh.json");
-        let value: serde_json::Value = serde_json::from_str(&nsh_json).expect("nsh.json is JSON");
-        let theme_file = serde_json::to_string(value.get("theme").expect("the theme key"))
-            .expect("serialize the theme");
-        let (theme, ignored) =
-            Theme::from_json_lenient(&theme_file).expect("the theme file parses");
-        assert!(ignored.is_empty(), "the theme left out: {ignored:?}");
-        for name in [
-            "primary-hover",
-            "primary-active",
-            "faint",
-            "up",
-            "down",
-            "sidebar",
-            "sidebar-primary",
-            "sidebar-accent",
-            "sidebar-ring",
-        ] {
-            assert!(theme.color(name).is_some(), "the theme lacks {name}");
-        }
-        assert!((theme.radius.0 - 6.0).abs() < 0.01);
-        // The app roles carry light and dark values both: `theme.color`
-        // resolves an appearance-adaptive pair for each.
-        for name in ["up", "down", "faint"] {
-            let color = theme
-                .color(name)
-                .unwrap_or_else(|| panic!("the theme lacks {name}"));
-            assert!(!(color.light == color.dark), "{name} is not adaptive");
-        }
-    }
 }

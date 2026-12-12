@@ -1,0 +1,243 @@
+//! The app's building blocks without state of their own: builders that
+//! render to elements. Those with content take it with `.child(..)` /
+//! `.children(..)`; those with a root to place take [`Styled`] methods for
+//! it. Stateful controls live in [`crate::ui::controls`].
+
+use std::time::Duration;
+
+use nsh_base::theme;
+use nsh_core::{element::input, prelude::*};
+
+/// Delegates [`Styled`] to the builder's root view, and gives it
+/// [`FluentBuilder`].
+macro_rules! styled_root {
+    ($($name:ident),*) => {$(
+        impl Styled for $name {
+            fn style(&mut self) -> &mut StyleRefinement {
+                Styled::style(&mut self.root)
+            }
+        }
+
+        impl FluentBuilder for $name {}
+    )*};
+}
+
+/// Takes content: `.child(..)`, `.children(..)`.
+macro_rules! content {
+    ($($name:ident),*) => {$(
+        impl $name {
+            /// Adds content.
+            pub(crate) fn child(mut self, child: impl IntoElement) -> Self {
+                self.content.push(child.into_element());
+                self
+            }
+
+            /// Adds content (an `Option` adds one or none).
+            #[allow(dead_code, reason = "made for every builder; not every screen passes content")]
+            pub(crate) fn children(
+                mut self,
+                children: impl IntoIterator<Item = impl IntoElement>,
+            ) -> Self {
+                self.content
+                    .extend(children.into_iter().map(IntoElement::into_element));
+                self
+            }
+        }
+    )*};
+}
+
+/// A titled section with content: the title reads as a screen-reader
+/// header, so assistive users can jump between sections.
+#[derive(Clone)]
+pub(crate) struct Section {
+    title: &'static str,
+    content: Vec<AnyElement>,
+    root: View,
+}
+
+impl Section {
+    /// A section titled `title`.
+    pub(crate) fn new(title: &'static str) -> Self {
+        Self {
+            title,
+            content: Vec::new(),
+            root: view(),
+        }
+    }
+}
+
+impl IntoElement for Section {
+    fn into_element(self) -> AnyElement {
+        let Self {
+            title,
+            content,
+            root,
+        } = self;
+        let content = content.into_element();
+        root.gap_2()
+            .child(
+                text(title)
+                    .role(AccessibilityRole::Header)
+                    .text_size(px(18.0))
+                    .text_color(move || theme().foreground),
+            )
+            .child(content)
+            .into_element()
+    }
+}
+
+/// A text field on the app's `input` border, with the focus ring's color.
+pub(crate) fn field_input(value: Signal<String>) -> Input {
+    input()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(move || theme().input)
+        .focus(move |s| s.border_color(theme().ring))
+        .value(move || value.get())
+        .on_change(move |v: &str| value.set(v.to_owned()))
+}
+
+/// A clickable hex identifier that copies the full value to the clipboard:
+/// truncated `max`-char display, hover and press feedback, a "Copied!"
+/// flash on a tinted fill, and tabular figures.
+pub(crate) fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
+    let full_hex = full_hex.into();
+    let display = truncate_hex(&full_hex, max);
+    let copied = signal(false);
+
+    view()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .bg(move || {
+            if copied.get() {
+                theme().primary.opacity(0.25)
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
+        })
+        .hover(|s| s.bg(move || theme().muted))
+        .active(|s| s.bg(move || theme().accent))
+        .child(
+            text(move || {
+                if copied.get() {
+                    SharedString::from("Copied!")
+                } else {
+                    SharedString::from(display.clone())
+                }
+            })
+            .text_color(move || {
+                if copied.get() {
+                    theme().foreground
+                } else {
+                    theme().muted_foreground
+                }
+            })
+            .tabular_nums(),
+        )
+        .on_press(move || {
+            set_clipboard(full_hex.clone());
+            copied.set(true);
+            set_timeout(Duration::from_millis(1500), move || {
+                copied.set(false);
+            });
+        })
+        .role(AccessibilityRole::Button)
+        .label("Click to copy")
+}
+
+/// Truncate a hex string to `max` chars with an ellipsis.
+pub(crate) fn truncate_hex(hex: &str, max: usize) -> String {
+    if hex.len() <= max {
+        hex.to_string()
+    } else {
+        format!("{}\u{2026}", &hex[..max])
+    }
+}
+
+/// The app's access-level word for a key hive [`keyline::power::Power`]
+/// (the share views' picker labels).
+pub(crate) fn power_label(power: Option<keyline::power::Power>) -> String {
+    use keyline::power::Power;
+    match power {
+        Some(Power::Admin) => "Admin".to_string(),
+        Some(Power::Edit) => "Edit".to_string(),
+        Some(Power::Read) => "Read".to_string(),
+        Some(Power::Relay) => "Relay".to_string(),
+        None => "None".to_string(),
+    }
+}
+
+/// A dismissible notice: the error-norm surface that replaces the
+/// dashboard's persistent banner. One message row (destructive text on a
+/// destructive tint, with the destructive rim), press ✕ to dismiss.
+///
+/// The app places it as a floating layer over the scroll (absolute, so it
+/// does not scroll away); the entrance motion is the motion pass's
+/// inventory line.
+pub(crate) struct Notice {
+    pub(crate) message: Reactive<SharedString>,
+    pub(crate) on_dismiss: Listener<()>,
+    root: View,
+}
+
+styled_root!(Notice);
+
+impl Notice {
+    /// A notice `message`, dismissed through `on_dismiss`.
+    pub(crate) fn new(
+        message: impl IntoReactive<SharedString>,
+        on_dismiss: impl Into<Listener<()>>,
+    ) -> Self {
+        Self {
+            message: message.into_reactive(),
+            on_dismiss: on_dismiss.into(),
+            root: view(),
+        }
+    }
+
+    /// A destructive notice of `error`, dismissed by its press target.
+    pub(crate) fn error(error: Signal<Option<String>>) -> Self {
+        let on_dismiss: Listener<()> = move || error.set(None);
+        Self::new(move || error.get().unwrap_or_default(), on_dismiss)
+    }
+}
+
+impl IntoElement for Notice {
+    fn into_element(self) -> AnyElement {
+        let Self {
+            message,
+            on_dismiss,
+            root,
+        } = self;
+        root.gap_2()
+            .absolute()
+            .bottom(px(20.0))
+            .right(px(20.0))
+            .max_w(px(380.0))
+            .p(px(10.0))
+            .rounded_md()
+            .border_1()
+            .border_color(move || theme().destructive.opacity(0.4))
+            .bg(move || theme().destructive.opacity(0.12))
+            .flex_row()
+            .items_start()
+            .gap(px(8.0))
+            .child(
+                text(message)
+                    .flex_1()
+                    .text_size(px(14.0))
+                    .text_color(move || theme().destructive),
+            )
+            .child(
+                text("✕")
+                    .role(AccessibilityRole::Button)
+                    .label("Dismiss")
+                    .text_size(px(12.0))
+                    .text_color(move || theme().destructive)
+                    .on_press(on_dismiss),
+            )
+            .into_element()
+    }
+}
