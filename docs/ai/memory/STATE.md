@@ -4,6 +4,19 @@
 > know what's in flight right now. Update it when the arc shifts; don't grow it
 > as a log (the README is the log).
 
+## Fleet waves — implementation plan in flight
+
+The live implementation plan for the agent fleet working the open tickets in
+arcs `002-subduction-keyhive-exploration` + `003-nsh-ui-flows` is maintained in
+[`../FLEET_WAVES.md`](../FLEET_WAVES.md) (group briefs, waves, gates,
+verification/landing protocol, resume protocol). **Read it before picking up
+any ticket below.** Current position, refreshed on every landing or gate
+answer: **Wave 1 not started** — three gate-free groups (`vault-ceremony`,
+`iroh-bandwidth-telemetry`, `share-flow`); Wave 2 (`doc-naming`,
+`redial-cadence`) awaits Nick's rulings (gates G1–G3, plus the pre-flight
+cargo-in-workspace check G4). 003/004 gossip discovery is **tabled**
+(Nick, 2026-12-11).
+
 ## Last known position (from README 2026-07-29)
 
 Galvanized is **moving off Zed**. As of the latest dev-log entry:
