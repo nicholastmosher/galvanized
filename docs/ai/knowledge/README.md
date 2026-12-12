@@ -146,6 +146,17 @@ text conflicts; resolve at landing and state what was resolved.
   this day) and `iroh/` (telemetry API facts from ticket
   `002-subduction-keyhive-exploration/010`, docs-verified 2026-12-10
   against our pinned versions; recorded in `DECISIONS.md` 2026-12-10).
+- **2026-12-12 (fleet auto-harvest, `iroh-bandwidth-telemetry`)** — window:
+  this session's work (ticket 002/010 implementation + 002/008 Q2 wiring).
+  Updated `iroh/telemetry-observability.md` in place (live-verified while
+  wiring the tracker: the two `closed()` shapes, the drop-blocked
+  auto-close a polling registry hits, the path-stats direct/relay split,
+  the end-to-end per-(peer, ALPN) shape, and the observed relay
+  onboarding timing); opened `subduction/` with
+  `keyhive-storage.md` (the `KeyhiveProtocol` ingest / batch-archive /
+  `compact` wiring facts, source-read at the pinned rev). Sources: the
+  pinned iroh 1.5.0 / subduction 9715a472 sources, ticket 010, the
+  `ConnTracker` implementation + its relay-gated smoke.
 
 ## Design questions
 

@@ -11,5 +11,7 @@ connections carry our app protocols.
 
 - [telemetry-observability.md](telemetry-observability.md) — per-connection
   byte/RTT telemetry APIs (`Connection::stats()`, `noq::PathStats.rtt`),
-  the why (one QUIC connection per ALPN ≈ per-protocol-per-peer), and what
-  iroh 1.5.0 does *not* expose.
+  the why (one QUIC connection per ALPN ≈ per-protocol-per-peer), what
+  iroh 1.5.0 does *not* expose, the two `closed()` shapes, and the
+  drop-blocked auto-close wrinkle a polling registry hits; live-verified
+  against the pinned versions by the 2026-12-12 `ConnTracker` work.
