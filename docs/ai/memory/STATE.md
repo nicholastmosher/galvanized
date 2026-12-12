@@ -11,10 +11,12 @@ arcs `002-subduction-keyhive-exploration` + `003-nsh-ui-flows` is maintained in
 [`../FLEET_WAVES.md`](../FLEET_WAVES.md) (group briefs, waves, gates,
 verification/landing protocol, resume protocol). **Read it before picking up
 any ticket below.** Current position, refreshed on every landing or gate
-answer: **Wave 1 not started** — three gate-free groups (`vault-ceremony`,
-`iroh-bandwidth-telemetry`, `share-flow`); Wave 2 (`doc-naming`,
-`redial-cadence`) awaits Nick's rulings (gates G1–G3, plus the pre-flight
-cargo-in-workspace check G4). 003/004 gossip discovery is **tabled**
+answer: **Wave 1 fully unblocked, not started** — `vault-ceremony`,
+`iroh-bandwidth-telemetry`, `share-flow`. Wave 2 awaits G2 (`doc-naming`:
+name required at creation?) and G3 (`redial-cadence`: cadence/placement/
+copy). **Resolved 2026-12-11:** G1 (the share frame carries the anchor
+only) and G4 (cargo check verified to run from jj worktree workspaces —
+the 2026-12-10 finding is obsolete). 003/004 gossip discovery is **tabled**
 (Nick, 2026-12-11).
 
 ## Last known position (from README 2026-07-29)

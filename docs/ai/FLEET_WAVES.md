@@ -21,7 +21,7 @@ landing notes when the fleet completes.
 | A | `vault-ceremony` | 002/011 → 002/012 | `galvanized-vault` + vault/Settings UI | 1 | — | not started |
 | B | `iroh-bandwidth-telemetry` | 002/010, then 002/008 remainder | `sync.rs`, `contacts.rs`, new tracker module, contacts-pages UI | 1 | — | not started |
 | C | `share-flow` | 003/005 → 003/006 → 003/007 | new shares module, `lib.rs`, `directory.rs`, Documents tab | 1 | — | not started |
-| D | `doc-naming` | 003/008 | `onomancy.rs` bindings + Documents tab | 2 | G1 + G2 | not started |
+| D | `doc-naming` | 003/008 | `onomancy.rs` bindings + Documents tab | 2 | G2 | not started |
 | E | `redial-cadence` | 003/009 + 003/003 hover popups | `lib.rs` boot sweep + Connections UI | 2 | G3 (hover popups: none) | not started |
 | ~~F~~ | `gossip-discovery` | 003/004 | — | — | — | **Tabled** (Nick, 2026-12-11; see Logs) |
 
@@ -149,9 +149,8 @@ One sequential chain in one workspace; 006 depends on 005, 007 on 006.
   No v1 back-channel (ruled): A's rows show `shared` / `pending
   (unreachable)` from local delivery bookkeeping. Privacy posture (ruled
   via chat): independent protocol, signed frames + directory verification,
-  point-to-point. Note: the frame's `doc_name` field is **pending G1** —
-  falls back to the anchor until then and after, if G1 answers "anchor
-  only".
+  point-to-point. The frame carries **no doc name** (G1, ruled 2026-12-11: anchor only; the
+  recipient names their own held copy).
 - **007 work (all ruled 2026-12-11):** inbox record `{id, kind, payload,
   arrived_at, read, status}` — `kind` a data-driven string-tag enum
   (starts: share-invite); **storage: sealed keyhive doc** (the directory-doc
@@ -238,10 +237,10 @@ One sequential chain in one workspace; 006 depends on 005, 007 on 006.
 
 | Gate | Question | State |
 |---|---|---|
-| G1 | **Share-frame `doc_name` field** (003/006 ruling 4's premise was removed by the 003/008 re-rule): (a) sharer's petname rides the frame; (b) **recommended: drop the field** — anchor only, recipient names the held doc themselves (native petname semantics, minimal frame); (c) name as inbox display hint, never persisted. Filed as 003/008 design question 1. | OPEN |
+| G1 | **Share-frame `doc_name` field** (003/006 ruling 4's premise was removed by the 003/008 re-rule): (a) sharer's petname rides the frame; (b) **recommended: drop the field** — anchor only, recipient names the held doc themselves (native petname semantics, minimal frame); (c) name as inbox display hint, never persisted. Filed as 003/008 design question 1. | **RESOLVED 2026-12-11 — Nick ruled "as you recommend": option (b), the frame carries the anchor only** (recorded on 003/006 as the superseding note on its ruling 4; 003/008's question 1 marked answered). | RESOLVED |
 | G2 | **Name required at creation?** Confirm the prompt is mandatory (Create disabled until named) or skippable → unnamed doc. 003/008 design question 2. | OPEN |
 | G3 | **003/009 cadence + placement + copy:** 60 s ± jitter fine/shorter; "Dial all" on the Connections view vs address book; reword the unreachable-contact copy ("exchange tickets again" now the only re-discovery story). | OPEN |
-| G4 | **Pre-flight cargo-in-workspace check** (the only Wave-1 operational risk): the 2026-12-10 finding recorded in 003/004 + 003/006 says jj workspaces under `worktrees/` couldn't load the cargo workspace at all ["workspace-relative path deps resolve two levels above the repo root only from the default checkout"]. The current root `Cargo.toml` carries only git-pinned patch entries, so the original cause may be gone — re-verify, don't assume. Test: one scratch jj workspace → `cargo check -p galvanized-nsh --lib`. Mutates shared jj state → needs Nick's explicit go. Fails → root-cause fix (build-config shaped, no shim) becomes a small unblock item for every group; passes → correct the finding in both tickets on the next ticket update. | OPEN |
+| G4 | **Pre-flight cargo-in-workspace check** (the only Wave-1 operational risk): the 2026-12-10 finding recorded in 003/004 + 003/006 says jj workspaces under `worktrees/` couldn't load the cargo workspace at all ["workspace-relative path deps resolve two levels above the repo root only from the default checkout"]. The current root `Cargo.toml` carries only git-pinned patch entries, so the original cause may be gone — re-verify, don't assume. Test: one scratch jj workspace → `cargo check -p galvanized-nsh --lib`. Mutates shared jj state → needs Nick's explicit go. Fails → root-cause fix (build-config shaped, no shim) becomes a small unblock item for every group; passes → correct the finding in both tickets. **RESOLVED 2026-12-11 — Nick tested directly: `cargo check` runs from a worktree workspace; the 2026-12-10 finding is obsolete** (corrected in 003/004 + 003/006). | RESOLVED |
 
 Resolved same-day (2026-12-11, recorded in tickets + arc INDEXes): 003/008
 mechanism re-ruled to Onomancy petnames; 003/004 tabled (below).
@@ -297,3 +296,10 @@ screenshots per group; 002/008's multi-peer restart/kill/relay smoke; the
   (ticket rewritten + INDEX synced); 003/004 tabled and removed from the
   plan (ticket status header carries the ruling + the iroh research
   finding). Wave 1 not started.
+  - **2026-12-11 — gates G1 + G4 resolved.** G4: Nick ran `cargo check`
+    from a jj worktree worktree successfully — the 2026-12-10
+    no-cargo-in-workspaces finding is obsolete (corrected in 003/004 +
+    003/006). G1: ruled "as recommended" — the share frame drops the
+    `doc_name` field (anchor only; the recipient names their own held
+    copy); recorded on 003/006 + 003/008. Wave 1 fully unblocked;
+    not started.

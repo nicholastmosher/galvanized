@@ -64,8 +64,10 @@ events from 003/004), does not exist.
    fit is an implementation choice; Nick: "may change it later").
    Accepting a share-request performs 006's accept — in its
    one-frame flow the request already carries the doc anchor, so
-   accept binds it into the local store to sync and shows the doc's
-   carried name. Alerts still fire (ruled: both), but the record
+   accept binds it into the local store to sync; the display shows the
+   anchor (G1, 2026-12-11: the frame carries no name) and the recipient
+   names their own held copy per 003/008's petname re-rule. Alerts
+   still fire (ruled: both), but the record
    outlives the dialog — the missed-alert race this ticket exists to
    close.
 4. **Retention — ruled (2026-12-11): durable until explicitly

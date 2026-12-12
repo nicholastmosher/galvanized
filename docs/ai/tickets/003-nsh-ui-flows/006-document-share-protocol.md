@@ -5,6 +5,10 @@ carrying the doc anchor, ticket-like; accept = B adds the anchor to its
 local store to sync) and the two defaults nodded by Nick's "Good." the
 same day (grant commits at request-save; no v1 back-channel — Ruling 6).
 Security review carried by those chat rulings; ready to pick up.
+**G1 ruled later the same day (Nick, "as you recommend"): the frame's
+`doc_name` field is dropped — the frame carries the anchor only**
+(003/008's petname re-rule removed the carried-name premise; the
+recipient names their own held copy).
 **Depends on:** 003/003 (the contacts/0 side-channel pattern + invite gate
 — landed), 003/005 (the Share action that fires requests)
 **Blocks:** 007 (the inbox the request lands in)
@@ -46,9 +50,12 @@ consent decision, in the spirit of the contacts `InviteRequest` gate.
    would; when B accepts, it adds the doc anchor to its local store to
    sync.** The anchor travels in the first frame; there is no
    acceptance-triggered second frame.
-4. **Naming — ruled 2026-12-11 (008):** the frame's name field reads the
-   doc's carried name (documents carry a name metadata field, synced
-   with the doc).
+4. *(First ruling of the day, now superseded: Naming — the frame's
+   name field reads the doc's carried name (documents carry a name
+   metadata field, synced with the doc). Superseded 2026-12-11, later
+   the same day: 003/008 re-ruled to Onomancy petnames, then G1 —
+   Nick, "as you recommend" — dropped the name field entirely; the
+   frame carries the anchor only. Read for context, not for work.)*
 5. **Pending-delivery state — ruled: directory fields** (Nick,
    2026-12-11): A-side undelivered share requests ride a
    pending-shares field on the contact's `ContactRecord`; the
@@ -58,9 +65,11 @@ consent decision, in the spirit of the contacts `InviteRequest` gate.
 
 1. **Share-request frame (one frame, ticket-like)** (sharer →
    recipient):
-   `{ version, invite_id, sharer_identity, doc_name (the doc's carried
-   name, 008), doc_anchor (automerge:<bs58check>), access_granted,
-   timestamp }`. Signed by the sharer's vault-payload signing key (it
+   `{ version, invite_id, sharer_identity, doc_anchor
+   (automerge:<bs58check>), access_granted, timestamp }`. **The frame
+   carries no doc name** (G1, Nick 2026-12-11: field dropped — the
+   recipient names their own held copy after accepting; per 003/008's
+   petname re-rule). Signed by the sharer's vault-payload signing key (it
    already flows into `SyncHandle::create`); the recipient verifies
    against the directory record for that identity and **a request from
    an unknown identity is refused without registering anything** — the
@@ -78,8 +87,10 @@ consent decision, in the spirit of the contacts `InviteRequest` gate.
 3. **Consent gate.** The responder matches a known contact and verifies
    the signature, then hands the request up the same drain/alert path
    as `InviteRequest` (`lib.rs:752/784`) — with 007, the canonical
-   landing is the inbox. B sees "<contact> requests to share
-   '<doc name>' with you (<access>)".
+   landing is the inbox. B sees "<contact> requests to share a
+   document with you (<access>)" — the inbox display shows the anchor
+   (G1: the frame carries no name); after accept, B names their own
+   held copy per the petname re-rule.
 4. **Accept = hold locally.** B adds the doc anchor to its local store
    — the same registration path the Documents tab's fetch flow
    populates today (`ui/mod.rs:1808-1854`; exact plumbing confirmed at
@@ -132,9 +143,10 @@ None open — grant-commit placement and sharer feedback are ruled
   ruled one-frame sequence: A shares (grant committed, frame sent) → B
   accepts → B's local store holds the anchor → content materializes via
   the authorized fetch; decline → nothing held, nothing fetched; forged
-  third-party request → refused. Compile note: jj workspaces under
-  `worktrees/` cannot load the cargo workspace (003/004's finding) —
-  first compile in a build-capable workspace.
+  third-party request → refused. Compile note: the 2026-12-10
+  no-cargo-in-workspaces finding is **obsolete** (Nick verified
+  2026-12-11: `cargo check` runs from a jj worktree workspace;
+  fleet agents compile normally in their own worktrees).
 - Runtime: two-peer GUI smoke; deferred accept (B boots later, request
   in the inbox, accept → hold → sync, survives restart via the 002/008
   store); light/dark screenshots.

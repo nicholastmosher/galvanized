@@ -5,10 +5,12 @@
 at creation), not document-carried metadata. This supersedes this ticket's
 earlier same-day ruling (doc-carried metadata name), restoring the
 namestore-petname model 002/009 proposed. Mechanism detail awaits review
-(Design questions below).
+(Design questions below). **G1 answered the same day (Nick, "as you
+recommend"): the 006 share frame carries the anchor only, no name
+field; one open item remains here — question 2 (name required at
+creation).**
 **Depends on:** 003/003 (this tree's Documents tab + DocBinding — landed)
-**Blocks:** — (no formal blocks; 003/006's frame name field depends on a
-re-ruled decision here — see Design questions)
+**Blocks:** —
 
 ## Why
 
@@ -77,22 +79,14 @@ which is the point); recipient alias (naming is per-observer natively).
 
 ## Design questions for Nick
 
-1. **006 knock-on (needs a ruling):** 003/006 ruling 4 reads the share
-   frame's name field off "the doc's carried name (documents carry a
-   name metadata field, synced with the doc)" — a premise the re-rule
-   removes. Options:
-   - (a) frame carries the *sharer's* petname for the doc at share time
-     (per-sharer, honest; a local label travels the wire);
-   - (b) **recommended**: drop the name field — the frame carries the
-     anchor only; the inbox/accept flow shows the anchor and the
-     recipient names the doc themselves (native petname semantics,
-     minimal frame);
-   - (c) keep a name in the frame purely as an inbox display hint
-     (never persisted).
-   This ticket's implementation is independent of the answer; 006's
-   slice is where it lands.
-2. **Name required at creation?** Confirm the prompt is mandatory
-   (Create disabled until named), or skippable with an unnamed doc.
+1. **006 knock-on — ANSWERED 2026-12-11 (Nick, "as you recommend"):
+   option (b)** — the share frame carries the anchor only, no name
+   field; the inbox/accept flow shows the anchor and the recipient
+   names the doc themselves. Supersedes 003/006's ruling 4 (recorded
+   there); this ticket's implementation is unaffected by it.
+2. **Name required at creation?** Still open — confirm the prompt is
+   mandatory (Create disabled until named), or skippable with an
+   unnamed doc.
 
 ## Verification
 

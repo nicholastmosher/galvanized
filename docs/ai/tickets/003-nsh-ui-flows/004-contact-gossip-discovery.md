@@ -148,12 +148,11 @@ jitter); the Redial-failure probe question above.
 ## Verification
 
 - Compile gate: `cargo check -p galvanized-nsh --lib` on crates.io
-  `iroh =1.5.0` (the fork-retirement commit) — **pending**: jj workspaces
-  under `worktrees/` cannot currently load the cargo workspace at all
-  (workspace-relative path deps resolve two levels above the repo root
-  only from the default checkout; surfaced to index0, 2026-12-10). First
-  compile runs in a build-capable workspace (default, or a sibling
-  workspace provisioned per flow rules).
+  `iroh =1.5.0` (the fork-retirement commit). The 2026-12-10 finding
+  that jj workspaces under `worktrees/` cannot load the cargo workspace
+  is **obsolete — Nick verified 2026-12-11 that `cargo check` runs from
+  a worktree workspace**; compiles run normally in fleet worktrees.
+  (Ticket tabled; this correction matters only for a revisit.)
 - Then: `cargo fmt`, `cargo clippy`, unit tests for the crypto slice,
   the headless two-peer discovery e2e, and a two-peer runtime smoke
   including the rotation scenario (B rotates; A re-finds B via gossip).

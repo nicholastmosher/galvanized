@@ -59,7 +59,9 @@ graph TD
 | 005 | Document share view (paired contacts + inline Relay/Read/Edit/Admin) | REFINED (Nick ruled all questions in chat 2026-12-11: Admin-only sharing, offline "next connect" copy + live row updates, public out of scope, pending state in directory fields, save model A — one-Save diff; ready to pick up) | 003 |
 | 006 | Document share side-channel protocol + invite acceptance | REFINED (one-frame flow ruled 2026-12-11: ONE request frame carrying the doc anchor; accept = recipient adds the anchor to its local store to sync; grant commits at save, no v1 back-channel — nodded via Nick's "Good."; ready to pick up) | 003, 005 |
 | 007 | Notifications inbox | REFINED (all 5 questions ruled in chat 2026-12-11: sealed keyhive-doc storage; alert + durable record; two initial producers; Unread → Read (archive) → Deleted, durable until explicit delete, no auto-trim; a notifications tab — tab split verified live in-tree; ready to pick up) | 006 |
-| 008 | Document name at creation (Onomancy petname) | DRAFT — **re-ruled** 2026-12-11: name = an Onomancy petname edge in the owner's namestore pinned at creation (`NameStoreBinding::pin`); supersedes the same day's doc-carried-metadata ruling and restores the 002/009 namestore model for docs; awaits review (incl. the 006 knock-on: the share frame's name field) | 003 |
+| 008 | Document name at creation (Onomancy petname) | DRAFT — **re-ruled** 2026-12-11: name = an Onomancy petname edge in the owner's namestore pinned at creation (`NameStoreBinding::pin`); supersedes the same day's doc-carried-metadata ruling and restores the 002/009 namestore model for docs; the 006 knock-on
+(share-frame name field) **answered** 2026-12-11 — the frame carries
+the anchor only; awaits review (name required at creation) | 003 |
 | 009 | Periodic contact redial + explicit dial button | DRAFT | 003 |
 
 ## Relationship to other arcs
