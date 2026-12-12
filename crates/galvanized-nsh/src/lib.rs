@@ -18,6 +18,7 @@ mod contacts;
 mod decompose;
 mod directory;
 mod doc_binding;
+mod inbox;
 mod keyhive;
 mod onomancy;
 mod shares;
