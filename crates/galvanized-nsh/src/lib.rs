@@ -14,6 +14,7 @@
 //!    vault snapshots (the archive re-export after membership changes,
 //!    contact-card generation, and on a 20s fallback cadence).
 
+pub mod conn_telemetry;
 mod contacts;
 mod decompose;
 mod directory;
@@ -35,6 +36,8 @@ use nsh_base::{alert_dialog, theme};
 use nsh_core::prelude::*;
 use onomancy::NameStoreBinding;
 use sync::SyncHandle;
+
+use crate::conn_telemetry::TelemetrySnapshot;
 
 use crate::ui::{Tab, dashboard_view, vault_screen_view};
 
@@ -332,6 +335,7 @@ fn spawn_session_boot(
     peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
     redial_unreachable: Signal<Vec<String>>,
     connected_peers: Signal<Vec<String>>,
+    telemetry: Signal<TelemetrySnapshot>,
     stores: StoreBundle,
 ) {
     let Some(session) = vault_session.get() else {
@@ -368,6 +372,27 @@ fn spawn_session_boot(
                 sync_handle.with(|sh| *sh = Some(s.clone()));
                 identity.set(handle.identity_hex());
                 creating.set(false);
+
+                // Wire telemetry (the per-contact readout rows): forward the
+                // tracker's newest snapshot into the UI's signal for as long
+                // as the dashboard's owner keeps the signal alive. The same
+                // shape as the connection bookkeeping above: the sync
+                // runtime writes, the hoisted signal is the view.
+                {
+                    let tracker = s.telemetry();
+                    spawn_detached(async move {
+                        let mut rx = tracker.watch();
+                        loop {
+                            let snapshot = rx.borrow().clone();
+                            if !telemetry.try_set(snapshot) {
+                                break;
+                            }
+                            if rx.changed().await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
 
                 // Make a minted or promoted endpoint secret durable right
                 // away — a quick exit before the periodic snapshot loop must
@@ -702,6 +727,9 @@ pub fn App() -> impl IntoElement {
     let connect_input = signal(String::new());
     let connected_peers = signal(Vec::<String>::new());
     let fetch_input = signal(String::new());
+    // Wire telemetry (the per-contact readout rows): the tracker's newest
+    // snapshot, forwarded from the sync runtime once the session boots.
+    let telemetry = signal(crate::conn_telemetry::TelemetrySnapshot::default());
 
     // Endpoint identity (ticket 003 item C): contacts this launch could not
     // reach at their stored number, and the status of a queued rotation.
@@ -960,6 +988,7 @@ pub fn App() -> impl IntoElement {
                                 peer_ticket_tx.clone(),
                                 redial_unreachable.clone(),
                                 connected_peers.clone(),
+                                telemetry.clone(),
                             )
                         },
                     )
@@ -996,6 +1025,7 @@ pub fn App() -> impl IntoElement {
                             share_open,
                             share_rows,
                             saving,
+                            telemetry,
                         )
                     }),
                 ),

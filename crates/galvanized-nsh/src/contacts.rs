@@ -24,6 +24,8 @@
 //! the synced directory document (ticket 008 Q5-a). This module is the
 //! transport-side machinery only.
 
+use std::sync::Arc;
+
 use iroh::{
     Endpoint, EndpointAddr,
     endpoint::{RecvStream, SendStream},
@@ -31,6 +33,7 @@ use iroh::{
 };
 use keyhive_core::contact_card::ContactCard;
 
+use crate::conn_telemetry::ConnTracker;
 use crate::sync::ConnectionCard;
 
 /// This app's contacts protocol ALPN.
@@ -54,6 +57,10 @@ pub(crate) struct CardResponder {
     pub(crate) hive: crate::keyhive::Hive,
     /// Delivers the dialer's endpoint line to the app's address book.
     pub(crate) peer_tickets: tokio::sync::mpsc::Sender<ConnectionCard>,
+    /// The wire-telemetry registry: the accept loop registers the
+    /// incoming connection, and the card registration here knows the
+    /// dialer's identity — the row's attribution moment.
+    pub(crate) tracker: Arc<ConnTracker>,
 }
 
 impl std::fmt::Debug for CardResponder {
@@ -69,21 +76,36 @@ impl ProtocolHandler for CardResponder {
             .accept_bi()
             .await
             .map_err(AcceptError::from_err)?;
-        self.handle_card_exchange(send, recv)
+        let learned = self
+            .handle_card_exchange(send, recv)
             .await
-            .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))
+            .map_err(|e| AcceptError::from_err(std::io::Error::other(e.to_string())))?;
+        // The dialer's card has been registered in our keyhive, so this
+        // connection may now be attributed to their identity (both of the
+        // endpoint's rows — this one and the sync one — join the
+        // contact's readout). The card itself is the evidence for this
+        // pairing: the same, pre-existing posture the address book's
+        // records take.
+        if let Some(dialer_hex) = learned {
+            self.tracker.set_identity(
+                &hex::encode(connection.remote_id().as_bytes()),
+                &dialer_hex,
+            );
+        }
+        Ok(())
     }
 
     async fn shutdown(&self) {}
 }
 
 impl CardResponder {
-    /// One card-exchange round trip on an accepted bi-stream.
+    /// One card-exchange round trip on an accepted bi-stream. Returns the
+    /// dialer's identity (hex) once their card is registered.
     async fn handle_card_exchange(
         &self,
         mut send: SendStream,
         mut recv: RecvStream,
-    ) -> Result<(), String> {
+    ) -> Result<Option<String>, String> {
         let dialer_card = read_card(&mut recv).await?;
         let dialer_line = read_line(&mut recv).await?;
         let peer_id = self
@@ -91,6 +113,7 @@ impl CardResponder {
             .receive_contact_card(&dialer_card)
             .await
             .map_err(|e| format!("registering the dialer's card failed: {e}"))?;
+        let dialer_hex = hex::encode(peer_id.as_bytes());
         tracing::info!(peer_id = %peer_id, "contacts: dialer's card registered");
 
         // Hand the dialer's current endpoint line to the app. The accept
@@ -130,7 +153,7 @@ impl CardResponder {
                 Ok(Ok(Some(_))) => continue,
             }
         }
-        Ok(())
+        Ok(Some(dialer_hex))
     }
 }
 
@@ -139,17 +162,24 @@ impl CardResponder {
 /// keyhive learns their prekey material, and returns the peer's current
 /// line — which the caller re-aims its stored ticket onto (a peer who
 /// rotated teaches their new number on this dial).
+///
+/// The connection is registered with `tracker` and attributed to the
+/// peer's identity once their card is registered.
 pub(crate) async fn exchange(
     endpoint: &Endpoint,
     addr: &EndpointAddr,
     hive: &crate::keyhive::Hive,
     our_line: &ConnectionCard,
+    tracker: &std::sync::Arc<ConnTracker>,
 ) -> Result<ConnectionCard, String> {
     tracing::info!("contacts: exchanging cards");
     let connection = endpoint
         .connect(addr.clone(), ALPN)
         .await
         .map_err(|e| format!("contacts protocol connection failed: {e}"))?;
+    // The dialer's identity is not knowable until their card arrives in
+    // the reply; the row starts unattributed and joins the contact then.
+    tracker.register(connection.clone(), ALPN, None);
     let (send, recv) = connection
         .open_bi()
         .await
@@ -170,6 +200,10 @@ pub(crate) async fn exchange(
         .await
         .map_err(|e| format!("registering the peer's card failed: {e}"))?;
     tracing::info!(peer_id = %peer_id, "contacts: peer's card registered");
+    tracker.set_identity(
+        &hex::encode(connection.remote_id().as_bytes()),
+        &hex::encode(peer_id.as_bytes()),
+    );
     let peer_line = read_line(&mut recv).await?;
     Ok(peer_line)
 }

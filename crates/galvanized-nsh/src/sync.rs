@@ -88,10 +88,12 @@ use subduction_keyhive::{
     KeyhiveMessage, KeyhivePeerId,
     change_id::ChangeId,
     handler::{KeyhiveHandler, PeerConnections},
+    storage::StorageHash,
     wire::KEYHIVE_SCHEMA,
 };
 use subduction_redb_storage::RedbStorage;
 
+use crate::conn_telemetry::ConnTracker;
 use crate::decompose;
 use crate::keyhive::{Hive, HivePolicy};
 
@@ -417,6 +419,22 @@ const HANDSHAKE_MAX_DRIFT: Duration = Duration::from_secs(60);
 /// the CLI's 2s cache refresh and drive convergence).
 const KEYHIVE_SYNC_INTERVAL: Duration = Duration::from_secs(2);
 
+/// A remote event batch over this many events is written as one archive
+/// in the SUK event storage instead of one file per event (Q2's
+/// FsKeyhiveStorage copy was wired without it; a membership-heavy spell
+/// would otherwise litter the store). The same hash the compaction folds
+/// older archives and processed events into.
+const KEYHIVE_ARCHIVE_THRESHOLD: usize = 24;
+/// The `StorageHash` both the batch archive above and the periodic
+/// compaction below write under: one stable file name, re-read by the
+/// next boot's `ingest_from_storage`.
+const KEYHIVE_ARCHIVE_STORAGE: StorageHash =
+    StorageHash::new(*b"galvanized/keyhive-archive/v0\0\0\0");
+/// Compaction cadence for the SUK event storage: exports the live
+/// keyhive as one archive and removes the processed events. Runs beside
+/// `ingest_from_storage` (startup), on this period after that.
+const KEYHIVE_COMPACT_INTERVAL: Duration = Duration::from_secs(60);
+
 /// How long `fetch_document` collects commit items before rendering.
 /// `initial_load_complete` on the load stream is crate-private upstream, so
 /// the window is the deadline; peers still finish their rounds later (the
@@ -489,6 +507,9 @@ struct SubductionHandler {
     /// The introduction gate: every accepted connection asks the UI
     /// whether the dialer may join the address book.
     on_invite: tokio::sync::mpsc::Sender<InviteRequest>,
+    /// The wire-telemetry registry: accepted connections register here
+    /// with the identity the handshake verified.
+    tracker: Arc<ConnTracker>,
 }
 
 impl std::fmt::Debug for SubductionHandler {
@@ -507,6 +528,7 @@ impl SubductionHandler {
         on_connected: tokio::sync::mpsc::Sender<String>,
         on_disconnected: tokio::sync::mpsc::Sender<String>,
         on_invite: tokio::sync::mpsc::Sender<InviteRequest>,
+        tracker: Arc<ConnTracker>,
     ) -> Self {
         let peer_id = PeerId::from(signer.verifying_key());
         Self {
@@ -519,6 +541,7 @@ impl SubductionHandler {
             on_connected,
             on_disconnected,
             on_invite,
+            tracker,
         }
     }
 
@@ -613,6 +636,13 @@ impl ProtocolHandler for SubductionHandler {
         }
 
         tracing::info!("subduction: spawning session tasks");
+        // Register the wire telemetry first: the handshake proves the
+        // dialer's Keyhive identity, so the row is attributed from birth.
+        self.tracker.register(
+            connection.clone(),
+            subduction_iroh::ALPN,
+            Some(hex::encode(peer_id.as_bytes())),
+        );
         let listener = tokio::spawn(listener_task);
         tokio::spawn(sender_task);
 
@@ -717,6 +747,8 @@ pub struct SyncHandle {
     /// Parked by sedimentree id and retried on every subsequent fetch of
     /// that document — a later SUK key-arrival revives them.
     pending_ciphertexts: Arc<std::sync::Mutex<HashMap<SedimentreeId, Vec<decompose::RenderItem>>>>,
+    /// The wire-telemetry registry this endpoint feeds (dial + accept).
+    tracker: Arc<ConnTracker>,
 }
 
 impl SyncHandle {
@@ -772,6 +804,11 @@ impl SyncHandle {
             tracing::info!("sync: endpoint is online (relay connected)");
         });
         let signer = MemorySigner::from_bytes(&signer_bytes);
+        // Wire telemetry: a tracker over this endpoint's live connections,
+        // cross-checked (in debug builds) against the endpoint's own socket
+        // counters. The 1s sampler task below publishes the readout.
+        let tracker = Arc::new(ConnTracker::new(Some(endpoint.metrics().socket.clone())));
+        tokio::spawn(Arc::clone(&tracker).run_sampler());
         // Channel for remote heads notifications (SyncHandler → NSH).
         let (heads_tx, heads_rx) = tokio::sync::mpsc::channel::<(SedimentreeId, RemoteHeads)>(32);
         let observer = NshRemoteHeadsObserver { tx: heads_tx };
@@ -787,12 +824,19 @@ impl SyncHandle {
             .to_bytes();
         let hive_shared: Arc<async_lock::Mutex<Hive>> =
             Arc::new(async_lock::Mutex::new(hive.clone()));
-        let protocol = Arc::new(NshKeyhiveProtocol::new(
-            Arc::clone(&hive_shared),
-            keyhive,
-            kh_peer_id,
-            contact_card,
-        ));
+        let protocol = Arc::new(
+            NshKeyhiveProtocol::new(
+                Arc::clone(&hive_shared),
+                keyhive,
+                kh_peer_id,
+                contact_card,
+            )
+            // A remote batch over the threshold writes one archive file
+            // instead of one file per event, and the compaction task below
+            // keeps consolidating archives + processed events into it. Both
+            // write the same stable `StorageHash` the next boot re-reads.
+            .with_archive_threshold(KEYHIVE_ARCHIVE_THRESHOLD, KEYHIVE_ARCHIVE_STORAGE),
+        );
 
         // Restore the SUK event history from disk BEFORE the engine builds
         // (ticket 008 Q2): archives first, then events; undecodable entries
@@ -825,11 +869,13 @@ impl SyncHandle {
             on_connected,
             on_disconnected.clone(),
             on_invite,
+            Arc::clone(&tracker),
         ));
         let contacts_handler = Arc::new(crate::contacts::CardResponder {
             endpoint: endpoint.clone(),
             hive: hive.clone(),
             peer_tickets: on_peer_ticket,
+            tracker: Arc::clone(&tracker),
         });
         let accept_endpoint = endpoint.clone();
         tokio::spawn(async move {
@@ -863,6 +909,22 @@ impl SyncHandle {
             }
         });
 
+        // Periodic SUK storage compaction (Q2): fold the processed events
+        // and older archives into the archive the batch threshold writes,
+        // so the event store stays small. `ingest_from_storage` above read
+        // whatever this has written at boot.
+        let compact_protocol = Arc::clone(&protocol);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(KEYHIVE_COMPACT_INTERVAL);
+            tick.tick().await; // first tick fires immediately; skip it
+            loop {
+                tick.tick().await;
+                if let Err(e) = compact_protocol.compact(KEYHIVE_ARCHIVE_STORAGE).await {
+                    tracing::warn!(error = %e, "suk: storage compaction failed");
+                }
+            }
+        });
+
         tracing::info!(peer_id = %peer_id, "subduction: sync handle created");
         Ok((
             Self {
@@ -874,6 +936,7 @@ impl SyncHandle {
                 keyhive: keyhive_handler,
                 hive: hive_shared,
                 pending_ciphertexts: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                tracker,
             },
             heads_rx,
         ))
@@ -889,6 +952,15 @@ impl SyncHandle {
     /// the startup materialization sweep's doc list (ticket 008 Q4).
     pub async fn sedimentree_ids(&self) -> Vec<SedimentreeId> {
         self.subduction.sedimentree_ids().await
+    }
+
+    /// The wire-telemetry registry this endpoint feeds: the dial and
+    /// accept sites register live connections into it, and its sampler
+    /// publishes the per-peer, per-ALPN readout on the watch the caller
+    /// forwards into its UI state.
+    #[must_use]
+    pub fn telemetry(&self) -> Arc<ConnTracker> {
+        Arc::clone(&self.tracker)
     }
 
     /// This peer's Iroh endpoint address (for the connection card).
@@ -931,7 +1003,17 @@ impl SyncHandle {
         tokio::spawn(result.sender_task);
 
         let peer_id = result.authenticated.peer_id();
-        let auth = result.authenticated.map(MessageTransport::new);
+        // Wire telemetry: the transport wraps the QUIC connection, so the
+        // `Authenticated` proof hands it over on the map — the row is
+        // attributed from birth (the handshake verified `peer_id`).
+        let auth = result.authenticated.map(|transport| {
+            self.tracker.register(
+                transport.quic_connection().clone(),
+                subduction_iroh::ALPN,
+                Some(hex::encode(peer_id.as_bytes())),
+            );
+            MessageTransport::new(transport)
+        });
         self.subduction.add_connection(auth).await?;
 
         // Register the peer with SUK and poke a sync round, so certificates
@@ -1395,9 +1477,15 @@ impl SyncHandle {
         // Keyhive clones share state (Arc'd); lock only as long as the
         // clone takes, so the contacts exchange doesn't hold the UI out.
         let hive = self.hive.lock().await.clone();
-        crate::contacts::exchange(&self.endpoint, &addr, &hive, &self.connection_card())
-            .await
-            .map(Some)
+        crate::contacts::exchange(
+            &self.endpoint,
+            &addr,
+            &hive,
+            &self.connection_card(),
+            &self.tracker,
+        )
+        .await
+        .map(Some)
             .map_err(|e| anyhow!(e.to_string()))
     }
 }
@@ -1446,6 +1534,14 @@ async fn handle_incoming(
     tracing::info!(alpn = ?alpn, "incoming connection routed");
     if alpn == Vec::from(crate::contacts::ALPN) {
         let connection = contacts.on_accepting(accepting).await?;
+        // Wire telemetry: the dialer's identity is not knowable here — the
+        // card registration inside the exchange learns it, and the
+        // responder labels the row then.
+        contacts.tracker.register(
+            connection.clone(),
+            crate::contacts::ALPN,
+            None,
+        );
         contacts.accept(connection).await?;
         tracing::info!("contacts protocol exchange complete");
         return Ok(());

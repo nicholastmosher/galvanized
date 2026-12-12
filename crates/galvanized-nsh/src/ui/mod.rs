@@ -1,7 +1,10 @@
 use std::time::Duration;
 
+use std::collections::VecDeque;
+
 use crate::{
     DocData,
+    conn_telemetry::{ContactTelemetry, TelemetrySnapshot},
     directory::{self, ContactRecord, DirectoryBinding},
     doc_binding::{DocHandle, DocView},
     keyhive::KeyhiveHandle,
@@ -190,6 +193,7 @@ pub fn vault_screen_view(
     peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
     redial_unreachable: Signal<Vec<String>>,
     connected_peers: Signal<Vec<String>>,
+    telemetry: Signal<TelemetrySnapshot>,
 ) -> View {
     view()
         .flex_1()
@@ -352,6 +356,7 @@ pub fn vault_screen_view(
                                                         peer_ticket_tx.clone(),
                                                         redial_unreachable.clone(),
                                                         connected_peers.clone(),
+                                                        telemetry.clone(),
                                                         stores,
                                                     );
                                                 }
@@ -473,6 +478,7 @@ pub fn vault_screen_view(
                                                 peer_ticket_tx.clone(),
                                                 redial_unreachable.clone(),
                                                 connected_peers.clone(),
+                                                telemetry,
                                                 stores.clone(),
                                             );
                                         }
@@ -609,6 +615,7 @@ pub fn dashboard_view(
     share_open: Signal<bool>,
     share_rows: Signal<Vec<ShareRow>>,
     saving: Signal<bool>,
+    telemetry: Signal<TelemetrySnapshot>,
 ) -> View {
     view()
         .gap_4()
@@ -647,6 +654,7 @@ pub fn dashboard_view(
                 open_contact.clone(),
                 contact_records.clone(),
                 shared_docs.clone(),
+                telemetry.clone(),
             )
             .into_element(),
             Tab::Documents => documents_tab(
@@ -701,6 +709,7 @@ fn contacts_tab(
     open_contact: Signal<Option<String>>,
     contact_records: Signal<Vec<ContactRecord>>,
     shared_docs: Signal<Vec<(String, String)>>,
+    telemetry: Signal<TelemetrySnapshot>,
 ) -> View {
     view()
         .gap_4()
@@ -771,6 +780,7 @@ fn contacts_tab(
                 vault_session,
                 error_msg,
                 redial_unreachable,
+                telemetry,
             )
         }))
         // ── Connections (p2p): one ticket, one paste flow ──
@@ -1134,6 +1144,7 @@ fn address_book_view(
     vault_session: Stored<Option<UnlockedVault>>,
     error_msg: Signal<Option<String>>,
     redial_unreachable: Signal<Vec<String>>,
+    telemetry: Signal<TelemetrySnapshot>,
 ) -> View {
     // Read state through the hoisted `records` signal DIRECTLY — a read
     // through the `directory` Stored is untracked (nsh-core: Stored reads
@@ -1181,6 +1192,7 @@ fn address_book_view(
                     vault_session,
                     error_msg,
                     redial_unreachable,
+                    telemetry,
                 )
                 .into_element()
             }
@@ -1200,6 +1212,195 @@ fn address_book_view(
 /// would rebuild the input out from under every keystroke). The live
 /// pieces — connection state, shared documents — are reactive closures
 /// inside.
+///
+/// The wire-telemetry row: this contact's live readout — rate + cumulative
+/// wire totals + the latency line (direct vs relay separately) + the
+/// per-ALPN breakdown + the 60-sample sparkline. Reads the hoisted
+/// `telemetry` signal (per KNOWN_TRAPS: a read through the `Stored` sync
+/// handle is untracked, so the row cannot live on the handle).
+fn contact_telemetry_row(telemetry: Signal<TelemetrySnapshot>, identity_hex_for_row: &str) -> View {
+    let identity_hex = identity_hex_for_row.to_string();
+    let identity_hex_when = identity_hex.clone();
+    view().child(
+        when(
+            move || {
+                telemetry
+                    .get()
+                    .contacts
+                    .get(&identity_hex_when)
+                    .is_some_and(|t| !t.by_alpn.is_empty())
+            },
+            move || contact_telemetry_rows(telemetry, &identity_hex),
+        )
+        .otherwise(move || {
+            text("No live connection — the wire readout fills in while they're connected.")
+                .text_size(px(13.0))
+                .text_color(move || theme().muted_foreground)
+        }),
+    )
+}
+
+/// The live readout rows themselves (only rendered while a connection is
+/// tracked for this contact).
+fn contact_telemetry_rows(telemetry: Signal<TelemetrySnapshot>, identity_hex: &str) -> View {
+    view().gap_1().children(
+        telemetry
+            .get()
+            .contacts
+            .get(identity_hex)
+            .into_iter()
+            .flat_map(|t| telemetry_row_views(t)),
+    )
+}
+
+/// A contact's per-ALPN readout as rows: one summary line (rate + totals +
+/// latency, direct vs relay split) per ALPN, then the sparkline fed from
+/// the 60-sample ring.
+fn telemetry_row_views(tele: &ContactTelemetry) -> Vec<Text> {
+    let mut rows = Vec::new();
+    for (alpn, row) in &tele.by_alpn {
+        let mut line = format!(
+            "{}: ↑ {} {}· ↓ {} {} · totals ↑ {} / ↓ {}",
+            alpn_label(alpn),
+            fmt_bytes(row.up_rate),
+            if row.up_rate > 0 || row.down_rate > 0 {
+                "/s"
+            } else {
+                " "
+            },
+            fmt_bytes(row.down_rate),
+            if row.up_rate > 0 || row.down_rate > 0 {
+                "/s"
+            } else {
+                " "
+            },
+            fmt_bytes(row.sent_bytes),
+            fmt_bytes(row.recv_bytes),
+        );
+        if row.bandwidth_estimate.is_some()
+            || row.cwnd.is_some()
+            || row.current_mtu.is_some()
+            || row.lost_bytes > 0
+        {
+            line.push_str(" · debug:");
+            if let Some(bw) = row.bandwidth_estimate {
+                line.push_str(&format!(" est {}b/s", bw));
+            }
+            if let Some(cwnd) = row.cwnd {
+                line.push_str(&format!(" cwnd {}", fmt_bytes(cwnd)));
+            }
+            if let Some(mtu) = row.current_mtu {
+                line.push_str(&format!(" mtu {mtu}"));
+            }
+            if row.lost_bytes > 0 {
+                line.push_str(&format!(" lost {}", fmt_bytes(row.lost_bytes)));
+            }
+        }
+        rows.push(
+            text(line)
+                .text_size(px(13.0))
+                .text_color(move || theme().foreground),
+        );
+        // Latency line: direct vs relay shown separately (the same wire
+        // estimate, split by path kind).
+        let latencies = latency_line(row);
+        if let Some(latencies) = latencies {
+            rows.push(
+                text(latencies)
+                    .text_size(px(12.0))
+                    .text_color(move || theme().muted_foreground),
+            );
+        }
+    }
+    // The sparkline rides the contact's per-second ring (one glyph per
+    // sample, oldest first; the glyph weight follows the up+down bytes).
+    if let Some(spark) = sparkline(&tele.ring) {
+        rows.push(
+            text(spark)
+                .text_size(px(11.0))
+                .text_color(move || theme().muted_foreground),
+        );
+    }
+    rows
+}
+
+/// The per-contact readout row's latency fragment: the selected path's
+/// estimate plus the direct/relay split when both exist.
+fn latency_line(row: &crate::conn_telemetry::AlpnTelemetry) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(rtt) = row.rtt {
+        parts.push(format!("rtt {}", fmt_duration(rtt)));
+    }
+    if let Some(direct) = row.direct_rtt {
+        parts.push(format!("direct {}", fmt_duration(direct)));
+    }
+    if let Some(relay) = row.relay_rtt {
+        parts.push(format!("relay {}", fmt_duration(relay)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The ALPN's row label: the app's own protocols get short names;
+/// anything else displays verbatim.
+fn alpn_label(alpn: &str) -> &str {
+    match alpn {
+        "subduction/0" => "sync",
+        "galvanized/contacts/0" => "contacts",
+        other => other,
+    }
+}
+
+/// Wire bytes as a short form: B, then KiB/MiB/GiB with one decimal.
+fn fmt_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < KIB * KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else if b < KIB * KIB * KIB {
+        format!("{:.1} MiB", b / (KIB * KIB))
+    } else {
+        format!("{:.1} GiB", b / (KIB * KIB * KIB))
+    }
+}
+
+/// A round-trip time as a short form: under a second shows one decimal
+/// in ms, over a second shows one decimal in s.
+fn fmt_duration(duration: Duration) -> String {
+    let millis = duration.as_secs_f64() * 1000.0;
+    if millis < 1000.0 {
+        format!("{millis:.1} ms")
+    } else {
+        format!("{:.2} s", millis / 1000.0)
+    }
+}
+
+/// The contact's 60-sample ring as block glyphs sized against the ring's
+/// own busiest sample. The up and down counts share one glyph (weight =
+/// up + down bytes); an idle ring draws thin.
+fn sparkline(ring: &VecDeque<(u64, u64)>) -> Option<String> {
+    const BLOCKS: [&str; 8] = ["▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
+    let max = ring
+        .iter()
+        .map(|(up, down)| up + down)
+        .max()
+        .unwrap_or_default();
+    (max > 0).then(|| {
+        let mut line = String::with_capacity(ring.len());
+        for (up, down) in ring {
+            let weight = (up + down).min(u64::MAX - 8);
+            let index = ((weight * 8 / (max + 1)) as usize).min(7);
+            line.push_str(if weight == 0 {
+                "\u{2007}"
+            } else {
+                BLOCKS[index]
+            });
+        }
+        line
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn contact_page(
     record: ContactRecord,
@@ -1213,6 +1414,7 @@ fn contact_page(
     vault_session: Stored<Option<UnlockedVault>>,
     error_msg: Signal<Option<String>>,
     redial_unreachable: Signal<Vec<String>>,
+    telemetry: Signal<TelemetrySnapshot>,
 ) -> View {
     let identity_hex = record.identity_hex.clone();
     let hex_for_state = identity_hex.clone();
@@ -1278,6 +1480,11 @@ fn contact_page(
             text(move || format!("Connection: {}", state()))
                 .text_size(px(13.0)),
         )
+        // ── Wire telemetry (the per-contact readout row) ──
+        .child({
+            let telemetry = telemetry;
+            contact_telemetry_row(telemetry, &record.identity_hex)
+        })
         // ── Their ticket (the card they gave / traded) ──
         .child(match &ticket {
             Some(_) => view()
