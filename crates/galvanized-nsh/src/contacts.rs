@@ -32,6 +32,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler},
 };
 use keyhive_core::contact_card::ContactCard;
+use noq::VarInt;
 
 use crate::conn_telemetry::ConnTracker;
 use crate::sync::ConnectionCard;
@@ -87,11 +88,14 @@ impl ProtocolHandler for CardResponder {
         // pairing: the same, pre-existing posture the address book's
         // records take.
         if let Some(dialer_hex) = learned {
-            self.tracker.set_identity(
-                &hex::encode(connection.remote_id().as_bytes()),
-                &dialer_hex,
-            );
+            self.tracker
+                .set_identity(&hex::encode(connection.remote_id().as_bytes()), &dialer_hex);
         }
+        // The exchange is a one-shot the dialer may still be reading: the
+        // reply is done either way, so close explicitly rather than
+        // through reference drops (whose close waits for every handle to
+        // drop, the telemetry registry's included).
+        connection.close(VarInt::from_u32(0), b"card exchange complete");
         Ok(())
     }
 

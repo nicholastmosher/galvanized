@@ -825,17 +825,12 @@ impl SyncHandle {
         let hive_shared: Arc<async_lock::Mutex<Hive>> =
             Arc::new(async_lock::Mutex::new(hive.clone()));
         let protocol = Arc::new(
-            NshKeyhiveProtocol::new(
-                Arc::clone(&hive_shared),
-                keyhive,
-                kh_peer_id,
-                contact_card,
-            )
-            // A remote batch over the threshold writes one archive file
-            // instead of one file per event, and the compaction task below
-            // keeps consolidating archives + processed events into it. Both
-            // write the same stable `StorageHash` the next boot re-reads.
-            .with_archive_threshold(KEYHIVE_ARCHIVE_THRESHOLD, KEYHIVE_ARCHIVE_STORAGE),
+            NshKeyhiveProtocol::new(Arc::clone(&hive_shared), keyhive, kh_peer_id, contact_card)
+                // A remote batch over the threshold writes one archive file
+                // instead of one file per event, and the compaction task below
+                // keeps consolidating archives + processed events into it. Both
+                // write the same stable `StorageHash` the next boot re-reads.
+                .with_archive_threshold(KEYHIVE_ARCHIVE_THRESHOLD, KEYHIVE_ARCHIVE_STORAGE),
         );
 
         // Restore the SUK event history from disk BEFORE the engine builds
@@ -1486,7 +1481,7 @@ impl SyncHandle {
         )
         .await
         .map(Some)
-            .map_err(|e| anyhow!(e.to_string()))
+        .map_err(|e| anyhow!(e.to_string()))
     }
 }
 
@@ -1537,11 +1532,9 @@ async fn handle_incoming(
         // Wire telemetry: the dialer's identity is not knowable here — the
         // card registration inside the exchange learns it, and the
         // responder labels the row then.
-        contacts.tracker.register(
-            connection.clone(),
-            crate::contacts::ALPN,
-            None,
-        );
+        contacts
+            .tracker
+            .register(connection.clone(), crate::contacts::ALPN, None);
         contacts.accept(connection).await?;
         tracing::info!("contacts protocol exchange complete");
         return Ok(());
@@ -1828,24 +1821,25 @@ mod restart_tests {
     use sedimentree_core::{id::SedimentreeId, loose_commit::id::CommitId};
     use subduction_keyhive::change_id::ChangeId;
 
-    const PASSWORD: &str = "restart-test-password";
+    /// The vault-screen password all restart-shaped tests share.
+    pub(crate) const PASSWORD: &str = "restart-test-password";
 
     /// Everything the vault screens hold after a successful create/unlock.
     /// Dropping it (plus the test runtime) stands in for app exit.
-    struct BootedSession {
+    pub(crate) struct BootedSession {
         /// The app's `stores` signal — the bundle it opened at boot.
-        bundle: StoreBundle,
-        vault_db: IdentityVault,
-        vault_session: UnlockedVault,
+        pub(crate) bundle: StoreBundle,
+        pub(crate) vault_db: IdentityVault,
+        pub(crate) vault_session: UnlockedVault,
         /// The app's `keyhive` signal — the restored handle.
-        handle: KeyhiveHandle,
-        sync: SyncHandle,
-        peer_rx: tokio::sync::mpsc::Receiver<String>,
+        pub(crate) handle: KeyhiveHandle,
+        pub(crate) sync: SyncHandle,
+        pub(crate) peer_rx: tokio::sync::mpsc::Receiver<String>,
     }
 
     /// The vault-CREATE screen flow: open the stores, mint an identity,
     /// persist the vault row, unlock, restore, build the SyncHandle.
-    async fn boot_create(root: &std::path::Path, password: &str) -> BootedSession {
+    pub(crate) async fn boot_create(root: &std::path::Path, password: &str) -> BootedSession {
         let bundle = StoreBundle::open(root.to_path_buf()).expect("stores open");
         let vault_db = IdentityVault::open(&bundle.vault_path())
             .await
@@ -1870,7 +1864,7 @@ mod restart_tests {
 
     /// The vault-UNLOCK screen flow (the NEXT session): reopen the stores and
     /// registry, unlock the row, restore, build the SyncHandle.
-    async fn boot_unlock(root: &std::path::Path, password: &str) -> BootedSession {
+    pub(crate) async fn boot_unlock(root: &std::path::Path, password: &str) -> BootedSession {
         let bundle = StoreBundle::open(root.to_path_buf()).expect("stores reopen");
         let vault_db = IdentityVault::open(&bundle.vault_path())
             .await
@@ -1948,7 +1942,7 @@ mod restart_tests {
     /// The documents-view "Generate Document" flow: a fresh empty Automerge
     /// doc's `save()` bytes seed the keyhive doc; the sealed anchor publishes
     /// before the first edit.
-    async fn create_doc_like_documents_view(
+    pub(crate) async fn create_doc_like_documents_view(
         session: &BootedSession,
         doc: &Automerge,
     ) -> SedimentreeId {
@@ -1971,7 +1965,7 @@ mod restart_tests {
 
     /// `spawn_vault_snapshot`: re-seal the vault row with a fresh archive
     /// snapshot from the live handle.
-    async fn refresh_vault_snapshot(session: &BootedSession) {
+    pub(crate) async fn refresh_vault_snapshot(session: &BootedSession) {
         let bytes = session
             .handle
             .archive_snapshot()
@@ -2560,6 +2554,368 @@ mod restart_tests {
                 original_id,
                 "the endpoint id rotated"
             );
+        });
+    }
+}
+
+#[cfg(test)]
+mod two_peer_tests {
+    //! The relay-gated two-peer tests: the wire-telemetry readout over a
+    //! live connection, and the restarted-peer warm redial — the headless
+    //! frame the multi-peer restart smoke mirrors, with two peers on their
+    //! own data dirs. Both dial over the real N0 relay, like
+    //! `restart_tests::dial_flow_two_peer_gate_admits`.
+
+    use std::time::Duration;
+
+    use super::restart_tests::{
+        BootedSession, PASSWORD, boot_create, boot_unlock, create_doc_like_documents_view,
+        refresh_vault_snapshot,
+    };
+    use super::{ConnectionCard, InviteRequest, SyncHandle, hex_to_sed_id};
+    use crate::conn_telemetry::{AlpnTelemetry, ConnTracker, ContactTelemetry, TelemetrySnapshot};
+    use crate::keyhive::KeyhiveHandle;
+    use automerge::transaction::Transactable as _;
+    use galvanized_store::StoreBundle;
+    use iroh::SecretKey;
+    use keyline::power::Power;
+    use sedimentree_core::{id::SedimentreeId, loose_commit::id::CommitId};
+    use subduction_keyhive::change_id::ChangeId;
+
+    /// The subduction sync ALPN, as the readout names it.
+    const SYNC_ALPN: &str = "subduction/0";
+    /// The contacts-protocol ALPN, as the readout names it.
+    const CONTACTS_ALPN: &str = "galvanized/contacts/0";
+
+    /// Poll a tracker's readout for one contact's row for `alpn` until
+    /// `predicate` holds; panic on timeout with `what`.
+    async fn wait_for_row(
+        tracker: &ConnTracker,
+        identity: &str,
+        alpn: &str,
+        timeout: Duration,
+        what: &str,
+        mut predicate: impl FnMut(&ContactTelemetry, &AlpnTelemetry) -> bool,
+    ) -> (ContactTelemetry, AlpnTelemetry) {
+        let rx = tracker.watch();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let snapshot: TelemetrySnapshot = rx.borrow().clone();
+            if let Some(rows) = snapshot.contacts.get(identity)
+                && let Some(row) = rows.by_alpn.get(alpn)
+                && predicate(rows, row)
+            {
+                return (rows.clone(), row.clone());
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for the telemetry row: {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Dial `handle` against `card`, retrying across the relay's
+    /// onboarding window: a freshly bound endpoint's relay path can take
+    /// tens of seconds on a cold network, and one attempt's own timeout
+    /// then lapses just before the relay links — a retry lands right
+    /// after.
+    async fn dial_until_relay_ready(
+        handle: &SyncHandle,
+        card: &ConnectionCard,
+        overall: Duration,
+        what: &str,
+    ) -> anyhow::Result<()> {
+        let deadline = tokio::time::Instant::now() + overall;
+        let mut last_error = None;
+        loop {
+            let attempt =
+                tokio::time::timeout(Duration::from_secs(35), handle.connect_from_card(card)).await;
+            match attempt {
+                Ok(Ok(_)) => return Ok(()),
+                Ok(Err(e)) => last_error = Some(format!("{e:#}")),
+                Err(_) => last_error = None,
+            }
+            if tokio::time::Instant::now() >= deadline {
+                anyhow::bail!(
+                    "dial never got through the relay ({what}): last error {last_error:?}"
+                );
+            }
+            tracing::warn!(what, last_error, "dialing again while the relay onboards");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// One boot-shaped SyncHandle for the smoke: fresh identity, its own
+    /// stores, and auto-accepted invitations (the UI's bridge stands in).
+    async fn boot_sync_handle(
+        dir: &tempfile::TempDir,
+        keyhive: &KeyhiveHandle,
+        signer: [u8; 32],
+    ) -> SyncHandle {
+        let bundle = StoreBundle::open(dir.path().to_path_buf()).expect("bundle opens");
+        let (a_conn_tx, mut a_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
+        tokio::spawn(async move { while a_conn_rx.recv().await.is_some() {} });
+        let (a_disc_tx, mut a_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
+        tokio::spawn(async move { while a_disc_rx.recv().await.is_some() {} });
+        let (invite_tx, mut invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
+        tokio::spawn(async move {
+            while let Some(request) = invite_rx.recv().await {
+                let _ = request.reply.send(true);
+            }
+        });
+        let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<ConnectionCard>(16);
+        tokio::spawn(async move { while line_rx.recv().await.is_some() {} });
+        SyncHandle::create(
+            a_conn_tx,
+            a_disc_tx,
+            invite_tx,
+            line_tx,
+            signer,
+            SecretKey::generate().to_bytes(),
+            keyhive.hive(),
+            bundle,
+        )
+        .await
+        .expect("sync handle creates")
+        .0
+    }
+
+    /// The two-peer telemetry smoke: after B dials A and a granted
+    /// document's round trip, A's serving side reports nonzero wire bytes
+    /// received on the right (peer, ALPN) key, B's dialing side reports
+    /// nonzero bytes sent, both rows carry the identity the exchange
+    /// proved, tracker totals sit below the endpoint socket counters, and
+    /// the contacts row leaves the readout once its connection ended.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "dials over the real N0 relay; run explicitly with --ignored"]
+    async fn telemetry_wire_rows_track_the_live_connection() {
+        let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .try_init();
+        let (a_keyhive, a_signer) = KeyhiveHandle::create().await.expect("sender keyhive");
+        let (b_keyhive, b_signer) = KeyhiveHandle::create().await.expect("dialer keyhive");
+        let dir_a = tempfile::tempdir().expect("a stores");
+        let dir_b = tempfile::tempdir().expect("b stores");
+        let a = boot_sync_handle(&dir_a, &a_keyhive, a_signer).await;
+        let b = boot_sync_handle(&dir_b, &b_keyhive, b_signer).await;
+
+        let a_hex = a_keyhive.identity_hex();
+        let b_hex = b_keyhive.identity_hex();
+
+        // B pastes A's ticket: dial + handshake + contacts-card exchange,
+        // with retries while the fresh endpoints' relay paths onboard.
+        let card = a.connection_card();
+        tokio::time::timeout(
+            Duration::from_secs(150),
+            dial_until_relay_ready(&b, &card, Duration::from_secs(120), "the smoke's dial"),
+        )
+        .await
+        .expect("dial completes in time")
+        .expect("dial succeeds");
+
+        // The dialer's row toward A: nonzero wire bytes on the subduction
+        // row, attributed to A's identity.
+        let (_, _b_row) = wait_for_row(
+            &b.telemetry(),
+            a_hex.as_str(),
+            SYNC_ALPN,
+            Duration::from_secs(30),
+            "the dialer's live subduction row",
+            |_rows, row| row.sent_bytes > 0 && row.recv_bytes > 0,
+        )
+        .await;
+
+        // Real content traffic, in the grant-then-write order the CGKA
+        // group admission needs (a grant followed by no write never
+        // issues the Add — KNOWN_TRAPS): B creates the document, grants
+        // A, then publishes the sealed anchor — that write issues the
+        // group Add carrying A's certificate — and A fetches it over the
+        // live connection.
+        let automerge_doc = automerge::Automerge::new();
+        let seed = {
+            let anchor = automerge_doc.save();
+            let digest = blake3::hash(&anchor);
+            ChangeId::new(CommitId::new(*digest.as_bytes()))
+        };
+        let doc_hex = b_keyhive
+            .create_document(&[seed])
+            .await
+            .expect("B creates a doc");
+        b_keyhive
+            .add_member(&a_hex, &doc_hex, Power::Admin)
+            .await
+            .expect("B grants A");
+        let sed_id: SedimentreeId = hex_to_sed_id(&doc_hex);
+        b.publish_document(&automerge_doc, sed_id, &[])
+            .await
+            .expect("B publishes the anchored, granted doc");
+        // A fetches with patience: the grant's certificates must ride the
+        // SUK event sync before A's fetch is authorized (KNOWN_TRAPS: an
+        // unknown document never fetches).
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            match a.fetch_document(sed_id).await {
+                Ok(Some(_)) => break,
+                Ok(None) | Err(_) => {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "A never fetched the granted document"
+                    );
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+
+        // Serving side (A): nonzero received wire bytes on the right
+        // (peer, ALPN) key, attributed to B's identity.
+        let (_, _a_row) = wait_for_row(
+            &a.telemetry(),
+            b_hex.as_str(),
+            SYNC_ALPN,
+            Duration::from_secs(30),
+            "the serving side's received-bytes row",
+            |_rows, row| row.recv_bytes > 0,
+        )
+        .await;
+
+        // The contacts connection ended with the explicit close: its row
+        // leaves both readouts once the close record lands (one grace
+        // period + one sample round at most).
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let gone = a
+                .telemetry()
+                .watch()
+                .borrow()
+                .contacts
+                .get(b_hex.as_str())
+                .is_none_or(|rows| !rows.by_alpn.contains_key(CONTACTS_ALPN));
+            if gone {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the contacts row never left the readout after the exchange"
+            );
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        // The invariant, explicitly: both trackers' totals sit at or below
+        // the endpoint socket counters (not only the sampler's debug
+        // assert).
+        let a_snapshot = a.telemetry().watch().borrow().clone();
+        a.telemetry().assert_below_socket(&a_snapshot);
+        let b_snapshot = b.telemetry().watch().borrow().clone();
+        b.telemetry().assert_below_socket(&b_snapshot);
+    }
+
+    /// The restarted-peer frame for the multi-peer restart smoke: two
+    /// peers on their own data dirs; B dials A, creates + publishes a
+    /// document (A granted); B's runtime exits (the stand-in for quitting
+    /// the app); B re-boots from ITS dir, sees the document, and warm
+    /// re-dials the still-live A, whose readout row lights up again.
+    #[test]
+    #[ignore = "dials over the real N0 relay; run explicitly with --ignored"]
+    fn restarted_peer_redials_the_live_peer_and_recovers_their_state() {
+        let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .try_init();
+        let dir_a = tempfile::tempdir().expect("a data dir");
+        let dir_b = tempfile::tempdir().expect("b data dir");
+
+        // Session A boots on its own data dir and its runtime is never
+        // dropped (leaked): B's whole lifecycle runs while A stays up.
+        let card_a = {
+            let runtime_a = tokio::runtime::Runtime::new().expect("session-A runtime");
+            let session_a = runtime_a.block_on(boot_create(dir_a.path(), PASSWORD));
+            let card_a = session_a.sync.connection_card();
+            assert!(!card_a.endpoints.is_empty(), "A's ticket dials somewhere");
+            std::mem::forget(runtime_a);
+            card_a
+        };
+        let a_hex = card_a.keyhive_id.clone();
+
+        // Session B (its only life): dial A, publish + snapshot, exit.
+        let (b_doc_id, b_endpoint_before) = {
+            let runtime_b = tokio::runtime::Runtime::new().expect("session-B runtime");
+            runtime_b.block_on(async {
+                let session_b: BootedSession = boot_create(dir_b.path(), PASSWORD).await;
+                dial_until_relay_ready(
+                    &session_b.sync,
+                    &card_a,
+                    Duration::from_secs(120),
+                    "session B's dial",
+                )
+                .await
+                .expect("B dials A in time");
+                let sed_id: SedimentreeId =
+                    create_doc_like_documents_view(&session_b, &automerge::Automerge::new()).await;
+                session_b
+                    .handle
+                    .add_member(&a_hex, &hex::encode(sed_id.as_bytes()), Power::Admin)
+                    .await
+                    .expect("B grants A");
+                // The post-grant write: it issues the group Add that admits
+                // A's certificates (a grant followed by no write never
+                // admits — KNOWN_TRAPS), published as the delta since the
+                // anchor publish.
+                let mut edit = automerge::Automerge::new();
+                let mut tx = edit.transaction();
+                tx.put(automerge::ROOT, "title", "written-for-the-grant")
+                    .expect("title put");
+                tx.commit();
+                session_b
+                    .sync
+                    .publish_document(&edit, sed_id, &[])
+                    .await
+                    .expect("the post-grant edit publishes");
+                refresh_vault_snapshot(&session_b).await;
+                let endpoint = session_b.sync.endpoint_id();
+                drop(session_b);
+                (sed_id, endpoint)
+            })
+            // The runtime drops here: B exits.
+        };
+
+        // The OS releases the redb/sqlite file locks.
+        std::thread::sleep(Duration::from_millis(500));
+
+        // Session B': unlocked from ITS dir; the document re-materializes
+        // and the warm re-dial reaches the still-live A.
+        let runtime = tokio::runtime::Runtime::new().expect("session-B' runtime");
+        runtime.block_on(async move {
+            let session = boot_unlock(dir_b.path(), PASSWORD).await;
+            assert_eq!(
+                session.sync.endpoint_id(),
+                b_endpoint_before,
+                "the restarted peer holds its endpoint"
+            );
+            let ids = session.sync.sedimentree_ids().await;
+            assert!(
+                ids.contains(&b_doc_id),
+                "the restarted peer sees the published document: {ids:?}"
+            );
+            // The warm re-dial: the restarted peer holds the SAME ticket
+            // for A (its stored card from the first dial), and A — whose
+            // runtime never dropped — accepts it again.
+            dial_until_relay_ready(
+                &session.sync,
+                &card_a,
+                Duration::from_secs(120),
+                "the re-dial",
+            )
+            .await
+            .expect("B' warm re-dials the live A");
+            let (_, row) = wait_for_row(
+                &session.sync.telemetry(),
+                a_hex.as_str(),
+                SYNC_ALPN,
+                Duration::from_secs(60),
+                "the re-dial's live row",
+                |_rows, row| row.sent_bytes > 0,
+            )
+            .await;
+            let _ = row;
+            drop(session);
         });
     }
 }

@@ -27,8 +27,8 @@
 //! of the endpoint's traffic, so a total that exceeded them would mean
 //! attribution the endpoint never moved.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::collections::btree_map::Entry as Slot;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -254,7 +254,12 @@ impl ConnTracker {
     /// contacts exchange learns it only after the card registration).
     /// Called from the dial/accept sites: safe from any task, never
     /// across an `.await`.
-    pub(crate) fn register(self: &Arc<Self>, connection: Connection, alpn: &[u8], identity: Option<String>) {
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        connection: Connection,
+        alpn: &[u8],
+        identity: Option<String>,
+    ) {
         let key = ConnKey {
             peer: hex::encode(connection.remote_id().as_bytes()),
             alpn: String::from_utf8_lossy(alpn).to_string(),
@@ -365,8 +370,10 @@ impl ConnTracker {
                     let sample = poll(&tracked.connection);
                     advance_state(&mut tracked.state, &sample);
                 }
-                let states: Vec<EntryState> =
-                    entries.values().map(|tracked| tracked.state.clone()).collect();
+                let states: Vec<EntryState> = entries
+                    .values()
+                    .map(|tracked| tracked.state.clone())
+                    .collect();
                 let snapshot = aggregate(&states);
                 self.assert_below_socket(&snapshot);
                 snapshot
@@ -378,8 +385,10 @@ impl ConnTracker {
     /// The published shape of the entries' current (unpolled) state.
     fn snapshot_current(&self) -> TelemetrySnapshot {
         let entries = self.entries.lock().expect("poisoned");
-        let states: Vec<EntryState> =
-            entries.values().map(|tracked| tracked.state.clone()).collect();
+        let states: Vec<EntryState> = entries
+            .values()
+            .map(|tracked| tracked.state.clone())
+            .collect();
         aggregate(&states)
     }
 
@@ -389,7 +398,7 @@ impl ConnTracker {
     /// counters carry whole wire sizes while `udp_tx`/`udp_rx` count
     /// inside-datagram bytes). Debug builds only: a violation means a
     /// bookkeeping bug, not a traffic number.
-    fn assert_below_socket(&self, snapshot: &TelemetrySnapshot) {
+    pub(crate) fn assert_below_socket(&self, snapshot: &TelemetrySnapshot) {
         let Some(socket) = &self.socket else {
             return;
         };
@@ -582,6 +591,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn state(
         peer: &str,
         alpn: &str,
