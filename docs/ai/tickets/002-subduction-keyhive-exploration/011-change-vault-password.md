@@ -1,7 +1,7 @@
 # 011 — Change a vault's password
 
-**Status:** DRAFT — vault-crypto adjacent; implementation awaits Nick's
-review of the ceremony
+**Status:** REFINED — all three design questions ruled by Nick in chat
+2026-12-11 (see Rulings); ready to pick up
 **Depends on:** 002/008 (persistence: vault rows + session reseal — landed;
 its multi-peer smoke remains, not a hard dependency of this change)
 
@@ -66,15 +66,19 @@ leaked currently has no remediation short of losing the identity
    that in the UI only if it matters once 002/008's multi-device
    picture settles.
 
+## Rulings (Nick, 2026-12-11, in chat)
+
+1. **Fresh salt per change — ruled: yes.** A salt is per-ceremony;
+   never reused even for the same password.
+2. **API shape — ruled: return a new migrated `UnlockedVault`**;
+   explicit swap at the caller. The in-place
+   `rotate_session(new_password)` shape is declined.
+3. **Strength prompt — ruled: deferred.** No minimum-length/policy
+   guidance now.
+
 ## Design questions for Nick
 
-1. **Fresh salt per change** — propose yes (a salt is per-ceremony,
-   never reused even with the same password). Confirm.
-2. **API shape** — return a new migrated `UnlockedVault` (this
-   proposal, explicit swap at the caller) vs. an in-place
-   `rotate_session(new_password)` on the live session.
-3. **Strength prompt** — any minimum-length/policy guidance now, or
-   defer?
+None open — all ruled in chat 2026-12-11 (see Rulings).
 
 ## Verification
 

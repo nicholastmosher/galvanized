@@ -47,8 +47,8 @@ separately.
 | 008 | Persistence: survive a restart | IN_PROGRESS (pure crates + NSH wrapper + startup sweep landed; headless restart tests green; doc-persistence root cause fixed 2026-12-03; boot materialization immediate same day; namestore + directory docs landed same day; multi-peer restart smoke + Q2 compact cadence remain) | 007; pairs with Onomancy 002, vault |
 | 009 | UX & domain-modeling brainstorm (renumbered from duplicate `004` on 2026-12-10) | DRAFT (brainstorm, not a spec) | 001 (adopt), 003 (landed) |
 | 010 | Iroh bandwidth telemetry: per-protocol, per-peer bytes readable on-device | REFINED (Nick ruled Q1–Q4 + latency in chat 2026-12-10: per-contact rows with rates+totals, per-connection wire-bytes keyed by ALPN, 1 s tick + 60-sample sparkline, galvanized-nsh scope, RTT from `PathStats.rtt`; scope from the docs-verified iroh 1.5.0 API investigation same day) | 003 |
-| 011 | Change a vault's password | DRAFT (re-seal ceremony + Settings UI; awaits review) | 008 |
-| 012 | Vault password recovery (forgotten password) | DRAFT — security-shaped, blocks implementation pending Nick's mechanism ruling | 011 |
+| 011 | Change a vault's password | REFINED (all 3 questions ruled in chat 2026-12-11: fresh salt per change; returns a new migrated `UnlockedVault` with explicit caller swap; strength prompt deferred; ready to pick up — 008's remaining multi-peer smoke is not a hard dependency) | 008 |
+| 012 | Vault password recovery (forgotten password) | REFINED (mechanism ruled 2026-12-11: in-row dual seal + exported kit, both enveloping the full `VaultPayload` under a rendered random recovery phrase, ≥6-word entropy floor; password-gated minting, kits are permanent escrow, password change orthogonal to recovery; one non-blocking impl-time check — stale-archive CGKA semantics in keyhive-core; ready after 011) | 011 |
 
 > Note: the brainstorm ticket formerly `004-domain-modeling.md` was
 > renumbered to `009-domain-modeling.md` on 2026-12-10 to clear the arc's

@@ -1,7 +1,8 @@
 # 012 — Vault password recovery (forgotten password)
 
-**Status:** DRAFT — security-shaped; blocks implementation pending Nick's
-ruling on the mechanism
+**Status:** REFINED — mechanism ruled by Nick in chat 2026-12-11 (see
+Rulings); ready to pick up once 002/011 implements. One non-blocking
+implementation-time check remains (Rulings, final item).
 **Depends on:** 002/011 (the change/re-seal ceremony this composes)
 
 ## Why
@@ -16,8 +17,9 @@ backup/recovery for the identity keypair (002/009's ARK relay), and the
 password-manager mental model 002/009 ratified inherits exactly that.
 **Any recovery mechanism therefore weakens the primary guarantee
 (password-only access to the identity) and is a deliberate trade:
-nothing is implemented here until Nick rules on the mechanism.** This
-ticket's job is to put the options and their costs in one place.
+nothing is implemented here until Nick rules on the mechanism — ruled
+2026-12-11, see Rulings. This ticket's job is to put the options and
+their costs in one place.
 
 ## Current state (anchors — re-derive before leaning on)
 
@@ -81,26 +83,93 @@ restored into a fresh row; endpoint secrets and anchors come back with
 the payload (they are payload bytes today, `vault.rs:36-55` + recorded
 `record_*` fields).
 
+## Rulings (Nick, 2026-12-11, in chat)
+
+**Mechanism — ruled: options (a) + (b) as one mechanism — in-row dual
+seal plus an exported kit — with the following five deltas.**
+(c) key-wrap declined; (d) social/sharded stays deferred.
+
+1. **Sealed material — the full `VaultPayload`, not just the signer
+   key.** `KeyhiveHandle::restore` requires `archive_bytes` alongside
+   `signer_bytes` (`keyhive.rs:167-175`; the archive↔signer binding
+   fails mismatched snapshots), and the payload also carries the
+   endpoint secret and the namestore/directory anchors — none
+   derivable from the signing key. Both holders (the row's second
+   seal and the kit) envelope the same full payload; the kit is
+   self-sufficient payload JSON, superseding the "private key
+   ciphertext" framing from the initial proposal.
+2. **Phrase form — random-rendered, never user-chosen, with an
+   explicit entropy floor (≥ 6 words ≈ 77 bits from a 7776-list;
+   render 7–8 words ≈ 90–103 bits).** Canonical form: lowercase
+   wordlist words, single spaces, NFC — reject other input rather
+   than auto-normalize. Unlock/kit copy states plainly: the phrase
+   is a second password for this identity; anyone holding it can
+   take over.
+3. **Both holders live: the in-row dual seal co-seals on every
+   `store_snapshot`; the kit is the point-in-time export.** The
+   recovery seal key derives once per unlock (one extra Argon2id)
+   and caches beside the session key, zeroized on drop — the
+   existing `store_snapshot` clone+zeroize pattern. Payload drift
+   never strands the second seal; a stale kit only loses
+   post-export changes (nudge: "re-export after significant
+   changes").
+4. **Password change is orthogonal to recovery.** 002/011's change
+   re-seals only the primary seal (fresh salt, per its ruling); the
+   phrase seal and any existing kit stay untouched — no kit rotation
+   on password change, superseding the earlier verification note.
+5. **Kit envelope — versioned self-sufficient JSON:** version,
+   in-band Argon2id params (memory/time/lanes) so KDF bumps don't
+   strand old kits, fresh salt, GCM-SIV nonce, AAD = version string
+   (+ optional verifying key), `created_at`, and the public
+   verifying key so restore displays "this kit restores identity X
+   (fingerprint…)" and refuses mismatches.
+
+**Ceremony shape (ruled):** minting and phrase rotation are
+password-gated — a locked row cannot mint recovery material. Phrase
+shown once with copy/export + a confirmation gate; never persisted
+or logged, zeroized after use. Kit storage guidance points
+off-device (cloud acceptable — self-contained ciphertext). Row +
+phrase can rewrite the password without the old one — accepted as
+the cost of dual sealing (inherent to (b); (c) is strictly worse).
+Restore: unlock-screen "Forgot password?" link (only when a second
+seal exists) → phrase + kit-or-row → verify verifying-key
+fingerprint → choose a new password → fresh row with a fresh salt →
+the existing boot path re-materializes the special docs from the
+restored anchors. **Kits are permanent escrow:** the signer key
+does not rotate in this stack, so every kit ever minted stays valid
+until identity rotation (a separate, much bigger mechanism); the
+ceremony copy carries this. Opt-out at creation ("skip —
+password-only") keeps the posture opt-in; the Settings retro-fit
+wizard composes 002/011's re-seal (entry point: both, per the
+proposal).
+
+**Open at implementation (non-blocking): stale-archive CGKA
+semantics.** Whether restoring a stale or fresh-empty archive still
+decrypts content sealed to past member material needs a
+keyhive-core check before the restore UI lands; the in-row dual
+seal is immune (always the current payload), so this affects only
+old kit files. Resolve by reading the CGKA rebuild path; if stale
+kits are unsafe, restore warns (or requires a current re-export)
+rather than silently proceeding.
+
 ## Design questions for Nick
 
-1. **Mechanism** — (a)+(b) as recommended, (c), or (d) later? Ruling,
-   please.
-2. **Recovery secret form** — memorable passphrase (lower entropy, KDF
-   cost doubles) vs. a random phrase rendered for handwriting (higher
-   entropy, must be stored)? Propose the rendered phrase.
-3. **Shown at creation only, or with the Settings retro-fit?** Propose
-   both.
-4. **Kit contents** — payload JSON (self-sufficient restore onto a
-   fresh device; recommended) vs. the vault.db row bytes (device-bound).
-5. **Row interplay** — does enabling recovery change unlock behavior
-   (e.g. `WrongPassword` copy, lockout), or stay invisible until used?
+None open — all ruled in chat 2026-12-11 (see Rulings; the
+stale-archive check is an implementation-time item, non-blocking).
 
 ## Verification
 
-(Design-first; implementation gates on Nick's ruling.) Once landed:
-vault round trips — sealed payload + phrase on a fresh
-`Vault::open` → restored identity via `KeyhiveHandle::restore` with
-signer-key byte-equality; wrong phrase rejected; the kit survives
-002/011's password change (its recovery seal rotated too); an end-to-end
-restart test driving the forgotten-password path; runtime smoke with
-light/dark screenshots of the ceremony and restore screens.
+(Once landed; the mechanism is ruled — see Rulings.) Vault round
+trips — sealed payload + phrase → fresh restore via
+`KeyhiveHandle::restore` with signer-key byte-equality AND
+archive/anchors/endpoint-secret equality (the kit envelopes the
+full payload); wrong phrase → clean AEAD-failure error, no lockout;
+**password change is orthogonal** — after a 002/011 change, the
+phrase seal and any existing kit still open, and the row's dual
+seal is current again on the next `store_snapshot`; end-to-end
+restart test driving the forgotten-password path (row second-seal
+and kit-file variants); restore refuses tampered version/AAD and a
+verifying-key mismatch; stale-kit handling decided per the
+Rulings' keyhive-core check before the restore UI lands; runtime
+smoke with light/dark screenshots of the ceremony and restore
+screens.
