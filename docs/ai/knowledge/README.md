@@ -170,10 +170,19 @@ text conflicts; resolve at landing and state what was resolved.
   tokens, reactivity + component model. Window: this session's docs
   exploration; all facts verified against the served doc pages
   (`docs/design-guides`, `docs/coding-guides`, `docs/styling`,
-  `docs/tailwind`, `docs/layout`, `docs/reactivity`,
+  docs/tailwind`, `docs/layout`, `docs/reactivity`,
   `docs/jsx-and-components`, `docs/animation`). Docs cover NSH 0.8.0
   while the local tree pins 0.6.0 — version-skew caveat recorded in the
   subject README and each note's Applies-to.
+- **2026-12-12 (fleet auto-harvest, `design-overhaul`)** — expanded `nsh/`
+  with `0-8-1-migration.md` (window model v2 — the host never shows, apps
+  declare windows with `window()`; clipboard `Answer`; the per-runtime
+  reactive graph + test recipe; the macOS backend's unimplemented
+  `Tokens` command at 0.8.1). Window: this session's ticket `003/010`
+  work — the 0.5.1 → 0.8.1 bump, the shares framing fix, the theme, and
+  the no-window boot regression root-caused and verified fixed in the
+  running app. Sources: nsh-core/nsh-platform-macos 0.8.1 sources,
+  nsh docs tool, galvanized-nsh's `src/lib.rs` boot fix + tests.
 
 ## Design questions
 

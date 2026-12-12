@@ -33,7 +33,7 @@ use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use iroh::SecretKey;
 use keyhive::KeyhiveHandle;
 use nsh_base::{alert_dialog, theme};
-use nsh_core::prelude::*;
+use nsh_core::{element::desktop::window as app_window, prelude::*};
 use onomancy::NameStoreBinding;
 use sync::SyncHandle;
 
@@ -953,82 +953,98 @@ pub fn App() -> impl IntoElement {
         });
     }
 
-    view()
-        .flex_1()
-        .bg(move || theme().background)
-        .text_color(move || theme().foreground)
-        .child(
-            scroll().flex_1().child(
-                view().gap_4().px_6().py_4().child(
-                    when(
-                        move || identity.get().is_empty(),
-                        move || {
-                            // Vault screens (ticket 008): create or unlock,
-                            // then the session boots and the dashboard shows.
-                            vault_screen_view(
-                                vault_phase,
-                                password,
-                                password2,
-                                creating,
-                                vault_error,
-                                vault_db,
-                                stores,
-                                vault_id,
-                                vault_session,
-                                keyhive,
-                                identity,
-                                sync_handle,
-                                doc_handles.clone(),
-                                doc_anchors.clone(),
-                                namestore.clone(),
-                                directory.clone(),
-                                peer_tx.clone(),
-                                disconn_tx.clone(),
-                                invite_tx.clone(),
-                                peer_ticket_tx.clone(),
-                                redial_unreachable.clone(),
-                                connected_peers.clone(),
-                                telemetry.clone(),
+    // The app's one window, declared in the tree (window model v2): the
+    // platform's host window is invisible, so the app owns its windows.
+    app_window()
+        .id("main")
+        .title("GalvaniZed — Doc Binding Demo")
+        .default_size(size(px(480.0), px(640.0)))
+        .content(move || {
+            // The four session channels are `Fn`-closure captures: cloned per
+            // opening, since the engine may build the content again.
+            let (peer_tx, disconn_tx, invite_tx, peer_ticket_tx) = (
+                peer_tx.clone(),
+                disconn_tx.clone(),
+                invite_tx.clone(),
+                peer_ticket_tx.clone(),
+            );
+            view()
+                .flex_1()
+                .bg(move || theme().background)
+                .text_color(move || theme().foreground)
+                .child(
+                    scroll().flex_1().child(
+                        view().gap_4().px_6().py_4().child(
+                            when(
+                                move || identity.get().is_empty(),
+                                move || {
+                                    // Vault screens (ticket 008): create or unlock,
+                                    // then the session boots and the dashboard shows.
+                                    vault_screen_view(
+                                        vault_phase,
+                                        password,
+                                        password2,
+                                        creating,
+                                        vault_error,
+                                        vault_db,
+                                        stores,
+                                        vault_id,
+                                        vault_session,
+                                        keyhive,
+                                        identity,
+                                        sync_handle,
+                                        doc_handles.clone(),
+                                        doc_anchors.clone(),
+                                        namestore.clone(),
+                                        directory.clone(),
+                                        peer_tx.clone(),
+                                        disconn_tx.clone(),
+                                        invite_tx.clone(),
+                                        peer_ticket_tx.clone(),
+                                        redial_unreachable.clone(),
+                                        connected_peers.clone(),
+                                        telemetry.clone(),
+                                    )
+                                },
                             )
-                        },
-                    )
-                    .otherwise(move || {
-                        dashboard_view(
-                            identity,
-                            directory,
-                            petname_input,
-                            anchor_input,
-                            doc_anchors,
-                            doc_handles,
-                            open_doc,
-                            json_key_input,
-                            json_value_input,
-                            namestore,
-                            sync_handle,
-                            connection_card,
-                            connect_input,
-                            connected_peers,
-                            fetch_input,
-                            member_input,
-                            power_level,
-                            can_edit,
-                            error_msg,
-                            keyhive,
-                            vault_session,
-                            redial_unreachable,
-                            rotate_status,
-                            open_contact,
-                            contact_records,
-                            shared_docs,
-                            active_tab,
-                            is_admin,
-                            share_open,
-                            share_rows,
-                            saving,
-                            telemetry,
-                        )
-                    }),
-                ),
-            ),
-        )
+                            .otherwise(move || {
+                                dashboard_view(
+                                    identity,
+                                    directory,
+                                    petname_input,
+                                    anchor_input,
+                                    doc_anchors,
+                                    doc_handles,
+                                    open_doc,
+                                    json_key_input,
+                                    json_value_input,
+                                    namestore,
+                                    sync_handle,
+                                    connection_card,
+                                    connect_input,
+                                    connected_peers,
+                                    fetch_input,
+                                    member_input,
+                                    power_level,
+                                    can_edit,
+                                    error_msg,
+                                    keyhive,
+                                    vault_session,
+                                    redial_unreachable,
+                                    rotate_status,
+                                    open_contact,
+                                    contact_records,
+                                    shared_docs,
+                                    active_tab,
+                                    is_admin,
+                                    share_open,
+                                    share_rows,
+                                    saving,
+                                    telemetry,
+                                )
+                            }),
+                        ),
+                    ),
+                )
+        })
 }

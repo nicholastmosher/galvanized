@@ -28,6 +28,7 @@ is 0.6.0 — verify exact APIs against the tree before porting).
 - [`design-guides-motion.md`](design-guides-motion.md) — NSH 0.8.0 motion system: UI-thread-native animation, tool-by-what-changes taxonomy, the required motion inventory, motion tokens, named recipes (sliding selection, popup growth, list wave), reduced motion.
 - [`styling-tailwind-theme-tokens.md`](styling-tailwind-theme-tokens.md) — NSH 0.8.0 styling/Tailwind: one native style set via Rust methods / style prop / classes; natively applied state styles and web-CSS differences; theme tokens (nsh.json `"theme"`) with light/dark and runtime `setTheme`.
 - [`reactivity-and-component-model.md`](reactivity-and-component-model.md) — NSH 0.8.0 reactivity/component model: run-once components + native bindings, traps, resource; unit choice (plain fn vs `#[component]`), three-layer architecture, presentation rules (cursor, selectable, variants).
+- [`0-8-1-migration.md`](0-8-1-migration.md) — NSH 0.8.1 platform migration facts: window model v2 (the host never shows — declare windows with `window()`), clipboard `Answer`, the per-runtime reactive graph (test recipe), the unimplemented backend `Tokens` command at 0.8.1 (macOS).
 
 **Source of the notes:** Nick-directed survey (`/harvest`, 2026-12-12) of
 `examples/gallery-rs` — the Rust-only gallery app (`theme.json`, `native/src/ui/`,
