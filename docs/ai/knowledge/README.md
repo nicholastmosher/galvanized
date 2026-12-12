@@ -164,6 +164,16 @@ text conflicts; resolve at landing and state what was resolved.
   read from the primary sources (`native/src/ui/*`, `shell.rs`,
   `demos/`, `theme.json`); scoped for porting the patterns into
   `galvanized-nsh`'s UI (cf. `docs/ai/FLEET_WAVES.md`).
+- **2026-12-12 (second run, explicit /harvest, Nick-directed)** — expanded `nsh/`
+  with four notes from NSH **0.8.0 documentation** (nsh docs tool):
+  normative visual language, motion system, styling/Tailwind/theme
+  tokens, reactivity + component model. Window: this session's docs
+  exploration; all facts verified against the served doc pages
+  (`docs/design-guides`, `docs/coding-guides`, `docs/styling`,
+  `docs/tailwind`, `docs/layout`, `docs/reactivity`,
+  `docs/jsx-and-components`, `docs/animation`). Docs cover NSH 0.8.0
+  while the local tree pins 0.6.0 — version-skew caveat recorded in the
+  subject README and each note's Applies-to.
 
 ## Design questions
 

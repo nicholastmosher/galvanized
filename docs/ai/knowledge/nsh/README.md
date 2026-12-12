@@ -7,7 +7,10 @@ apps do — and how — is reference material for `galvanized-nsh`'s UI
 (`crates/galvanized-nsh/src/ui/`, cf. fleet waves in `docs/ai/FLEET_WAVES.md`).
 
 **Applies to:** NSH 0.6.0 (workspace `Cargo.toml` `[workspace.package]`,
-edition 2024, rust-version 1.97) — pin facts to this when citing.
+edition 2024, rust-version 1.97) — pin facts to this when citing. Note:
+the **docs tool serves NSH 0.8.0 documentation**; the 2026-12-12 docs notes
+below are pinned to 0.8.0 and carry a version-skew caveat (the local tree
+is 0.6.0 — verify exact APIs against the tree before porting).
 
 **Canonical links** (repository-relative to the nsh tree):
 
@@ -21,6 +24,10 @@ edition 2024, rust-version 1.97) — pin facts to this when citing.
 - [`gallery-rs-component-patterns.md`](gallery-rs-component-patterns.md) — gallery-rs component patterns: stateless builders with a styled root (`styled_root!`/`content!` macros) vs stateful native-motion controls with the owner-driven prop/event contract.
 - [`gallery-rs-motion.md`](gallery-rs-motion.md) — gallery-rs motion and visual candy: shared spring constants, one animated value driving several bound visuals, staggering, press feedback, canvas effects.
 - [`gallery-rs-responsive-shell.md`](gallery-rs-responsive-shell.md) — gallery-rs responsive shell: sidebar+pane desktop layout, round-robin card columns, the terminal idiom, and device-input adaptation.
+- [`design-guides-visual-language.md`](design-guides-visual-language.md) — NSH 0.8.0 design guides: normative visual language (semantic-only color tokens, spacing grammar, concentric radii, alignment invariants, density tiers, text-size-is-zoom, elevation) + stable shells, hidden desktop title bar, responsive ladder.
+- [`design-guides-motion.md`](design-guides-motion.md) — NSH 0.8.0 motion system: UI-thread-native animation, tool-by-what-changes taxonomy, the required motion inventory, motion tokens, named recipes (sliding selection, popup growth, list wave), reduced motion.
+- [`styling-tailwind-theme-tokens.md`](styling-tailwind-theme-tokens.md) — NSH 0.8.0 styling/Tailwind: one native style set via Rust methods / style prop / classes; natively applied state styles and web-CSS differences; theme tokens (nsh.json `"theme"`) with light/dark and runtime `setTheme`.
+- [`reactivity-and-component-model.md`](reactivity-and-component-model.md) — NSH 0.8.0 reactivity/component model: run-once components + native bindings, traps, resource; unit choice (plain fn vs `#[component]`), three-layer architecture, presentation rules (cursor, selectable, variants).
 
 **Source of the notes:** Nick-directed survey (`/harvest`, 2026-12-12) of
 `examples/gallery-rs` — the Rust-only gallery app (`theme.json`, `native/src/ui/`,
