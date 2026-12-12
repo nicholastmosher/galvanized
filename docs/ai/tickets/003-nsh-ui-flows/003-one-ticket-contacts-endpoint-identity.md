@@ -8,8 +8,12 @@ with the boot redial), petname set/replace/remove (record field), private
 metadata editor (phone/email/notes write-through), shared-documents probe
 (read-only, effect-guarded), and Remove Contact (confirm → revoke-all →
 remove → snapshot → close; failures surfaced, removal continues — the 002
-rule). Remaining: the D3 three-tab split (re-home rows + page), hover
-popups, and Nick's GUI verification of the whole contacts surface.
+rule). **The D3 three-tab split LANDED 2026-12-10** (commit
+`444f6655` — Contacts / Documents / Settings tabs live in
+`dashboard_view` on the `active_tab` signal; the address book +
+per-contact page + connections re-homed under the Contacts tab).
+Remaining: hover popups and Nick's GUI verification of the whole
+contacts surface.
 
 ## What `yto` proved (the idea to replicate)
 
@@ -217,7 +221,9 @@ Candidates:
 as ruled in 001 and built at `yto`) vs grafting the address book into
 the current single-page dashboard. The tab split is the ruled direction
 ("supersedes the single-page dashboard") but is a bigger UI change on
-top of today's dashboard code.
+top of today's dashboard code. **LANDED 2026-12-10** (commit
+`444f6655`): the three-tab split, with the address book + contact page
++ connections re-homed under the Contacts tab; hover popups remain.
 
 **F. Card string/binary shape (D2 — decision).** Adopt `yto`'s
 `ConnectionCard { keyhive_id, endpoints }` and move prekey material to

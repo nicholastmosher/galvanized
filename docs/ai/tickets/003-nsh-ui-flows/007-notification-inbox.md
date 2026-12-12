@@ -1,6 +1,7 @@
 # 007 — Notifications inbox (invitations and similar notifications)
 
-**Status:** DRAFT
+**Status:** REFINED — all design questions ruled by Nick in chat
+2026-12-11 (see Rulings); ready to pick up
 **Depends on:** 006 (share invites are the first producer; the inbox is
 their consent surface)
 
@@ -29,9 +30,12 @@ events from 003/004), does not exist.
 - Device-scoped alternative: fields of the vault payload
   (`vault.rs:36-55` schema; `record_*` setters) — device-local, not
   synced across the identity's devices.
-- UI: the dashboard's single-page shape today, with the ruled but
-  un-landed three-tab split (003/003 item D3) as the future home for
-  an inbox surface.
+- UI: the dashboard's three-tab split (003/003 item D3) — verified
+  live in-tree 2026-12-11: `Tab` { Contacts, Documents, Settings }
+  (`ui/mod.rs:511-515`), `tab_strip` (`ui/mod.rs:539+`), the
+  `active_tab` signal (`lib.rs:715-721`), and `dashboard_view`
+  switching on it (`ui/mod.rs:630+`). The notifications tab joins
+  this set.
 
 ## Proposal
 
@@ -44,46 +48,71 @@ events from 003/004), does not exist.
    through the inbox as well so a first-sighting invitation is never
    lost — the alert becomes one presentation of a record, not the
    record itself.
-2. **Storage (design-first).** Candidates: (a) an owner-owned sealed
-   keyhive document like the directory doc — synced across that
-   identity's devices, reuses the special-doc plumbing
-   (`ensure_special_documents`, `lib.rs:130+`), matches the directory
-   precedent (INFERRED as the right match since invitations are
-   per-identity); (b) rows in the vault payload or a local redb
-   column — device-only, simplest, but invites vanish across devices.
-   This ticket proposes (a) unless Nick rules otherwise.
-3. **UI.** An inbox surface with an unread badge: rows with kind +
-   summary + inline actions (Accept / Decline / Dismiss). Accepting a
-   share-request performs 006's accept — in its one-frame flow the
-   request already carries the doc anchor, so accept binds it into
-   the local store to sync and shows the doc's carried name, marking
-   the record done. Alerts may still fire, but the record outlives
-   the dialog — the missed-alert race this ticket exists to close.
-4. **Retention.** Terminal actions (accept/decline) keep the row with
-   a status; dismiss deletes. Trimming old records can ride the ruled
-   compact cadence from 002/008's sweep (unruled for inbox — design
-   question below).
+2. **Storage — ruled (2026-12-11): the sealed keyhive doc.** An
+   owner-owned sealed keyhive document like the directory doc —
+   synced across that identity's devices, reuses the special-doc
+   plumbing (`ensure_special_documents`, `lib.rs:130+`), matches the
+   directory precedent (invitations are per-identity). Device-local
+   vault-payload/redo rows were declined (invites would vanish
+   across devices).
+3. **UI.** A **notifications tab** with an unread badge: unread rows
+   with kind + summary + inline actions (Accept / Decline for share
+   invites); a dedicated **archive view** reviews read records. The
+   tab split is live in-tree (`Tab` { Contacts, Documents, Settings
+   }, `ui/mod.rs:511-515`; the `active_tab` signal,
+   `lib.rs:715-721`), so the inbox surface joins the tab set (exact
+   fit is an implementation choice; Nick: "may change it later").
+   Accepting a share-request performs 006's accept — in its
+   one-frame flow the request already carries the doc anchor, so
+   accept binds it into the local store to sync and shows the doc's
+   carried name. Alerts still fire (ruled: both), but the record
+   outlives the dialog — the missed-alert race this ticket exists to
+   close.
+4. **Retention — ruled (2026-12-11): durable until explicitly
+   deleted; no automatic trimming.** Records move through three
+   states: **Unread** — visible in the inbox, reverse chronological
+   (most recent first); **Read** — hidden from the inbox, viewable
+   in the dedicated archive view where past notifications are
+   reviewed; **Deleted** — actually deleted. INFERRED: acting on a
+   record (share-invite accept/decline, contact-invite response)
+   marks it read and keeps the outcome in the record's status so the
+   archive shows what happened; explicit Delete is the only exit.
+
+## Rulings (Nick, 2026-12-11, in chat)
+
+1. **Storage home — ruled: sealed keyhive doc.** The directory-doc
+   precedent stands; the inbox doc is an owner-owned sealed keyhive
+   document like the directory doc. With the 005/006 pending-send
+   ruling, both halves of the share flow now live on sealed keyhive
+   docs.
+2. **Alert relationship — ruled: both.** Alerts fire and the durable
+   record is kept; the inbox is the safety net for missed-alert
+   moments.
+3. **Initial producers — ruled: just the two.** Share-invite (006)
+   and the contacts `InviteRequest` drain; `kind` stays data-driven
+   so later kinds (share receipts, rotation notices, 003/004
+   discovery events) are additive.
+4. **Retention — ruled: records stay durable until explicitly
+   deleted.** States: Unread (visible, newest first) → Read (hidden;
+   dedicated archive view for review) → Deleted (actually deleted).
+   No compact-cadence trimming for inbox records.
+5. **Home — ruled: a notifications tab.** Verified against the tree
+   during the ruling — the three-tab split is live (`Tab`
+   { Contacts, Documents, Settings }, `ui/mod.rs:511-515`;
+   `dashboard_view` 630-667; `active_tab` signal,
+   `lib.rs:715-721`). Nick: "sufficient for now, we may change it
+   later."
 
 ## Design questions for Nick
 
-1. **Storage home** — sealed keyhive doc (synced, directory
-   precedent) vs. device-local vault field. Recommend the doc.
-   (Note 2026-12-11: the *A-side pending-send* state was ruled into
-   directory fields via 005/006; this question concerns the inbox's
-   own *received* records — if the ruled answer here is (a), both
-   live on sealed keyhive docs and the directory precedent
-   strengthens.)
-2. **Alert relationship** — inbox-first (alerts only while online/focus)
-   vs. both (alert AND durable record, this proposal). Confirm.
-3. **Initial producers** — share-invite + contacts invite only, or
-   also route gossip/rotation notices now? Recommend the two, with
-   kinds data-driven so later kinds are additive.
+None open — all ruled in chat 2026-12-11 (see Rulings).
 
 ## Verification
 
 - `cargo fmt / clippy / test -p galvanized-nsh`: record round-trip,
-  unread counting, accept/decline/dismiss state-machine unit tests.
+  unread counting, accept/decline + the unread/read/deleted
+  state machine, archive-view filtering.
 - Headless: two-peer — B offline while A shares; B boots with the
   invite sitting unread; accept → doc bound via 006's path; record
   survives restart (special-doc sweep + reseal).
-- Runtime: badge + list smoke, light/dark screenshots.
+- Runtime: badge + inbox/archive smoke, light/dark screenshots.
