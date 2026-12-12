@@ -2060,6 +2060,7 @@ fn connections_view(
                             phone: None,
                             email: None,
                             notes: None,
+                            pending_shares: None,
                         };
                         if let Err(e) = directory.with(|d| d.add_contact(record)) {
                             error_msg.set(Some(e.to_string()));
@@ -2107,6 +2108,7 @@ fn connections_view(
                             phone: None,
                             email: None,
                             notes: None,
+                            pending_shares: None,
                         };
                         if let Err(e) = directory.with(|d| d.add_contact(record)) {
                             error_msg.set(Some(e.to_string()));

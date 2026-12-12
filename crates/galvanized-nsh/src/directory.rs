@@ -18,7 +18,7 @@
 //!
 //! ```text
 //! "galvanized.directory" → {
-//!     "schema": 4,
+//!     "schema": 5,
 //!     "namestore": "<doc-id hex>",
 //!     "contacts": {
 //!         "<identity hex>": {
@@ -28,6 +28,7 @@
 //!             "phone": "<phone>",                // when set
 //!             "email": "<email>",                // when set
 //!             "notes": "<notes>",                // when set
+//!             "pending_shares": "<json array>",  // when undelivered shares exist
 //!         },
 //!         ...
 //!     },
@@ -36,10 +37,13 @@
 //!
 //! v4 adds the petname + metadata fields (v3 kept one ticket per contact
 //! — the contact-card bytes no longer ride records; the contacts/0
-//! protocol exchanges them live). `read` is field-tolerant: v3 documents
-//! adopt unchanged and the new fields hydrate as `None`.
+//! protocol exchanges them live). v5 adds the pending-shares field: the
+//! share requests this user saved but could not deliver yet, one entry
+//! per request (`shares::PendingShare`); the dial sweep redelivers them
+//! and clears the entries on success. `read` is field-tolerant: v3 / v4
+//! documents adopt unchanged and the new fields hydrate as `None` / empty.
 
-use automerge::{Automerge, ObjType, ReadDoc, transaction::Transactable};
+use automerge::{transaction::Transactable, Automerge, ObjType, ReadDoc};
 
 use crate::doc_binding::AnchoredDoc;
 use nsh_core::prelude::*;
@@ -49,7 +53,22 @@ use nsh_core::prelude::*;
 pub const DIRECTORY_KEY: &str = "galvanized.directory";
 
 /// The schema marker stored under the directory map.
-const SCHEMA: u64 = 4;
+const SCHEMA: u64 = 5;
+
+/// One share request saved for a contact, not delivered yet: the dial
+/// sweep redelivers it and clears the entry on success. `access` carries
+/// the granted level's wire tag (`shares::ACCESS_TAGS`, never `none`) and
+/// `doc_anchor` the anchored document (`automerge:<bs58check>`) exactly
+/// as the request frame does.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingShare {
+    /// Idempotency id of the request frame this entry stands for.
+    pub invite_id: String,
+    /// The anchored document the frame invites the contact to hold.
+    pub doc_anchor: String,
+    /// The granted access level's wire tag.
+    pub access: String,
+}
 
 /// One durable contact record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +95,11 @@ pub struct ContactRecord {
     pub email: Option<String>,
     /// Private contact metadata — freeform notes.
     pub notes: Option<String>,
+    /// The share requests saved for this contact and not delivered yet.
+    /// `None` leaves the stored entries untouched on an upsert (the same
+    /// keep semantics as every other field); `Some(entries)` replaces
+    /// them — `Some(vec![])` clears.
+    pub pending_shares: Option<Vec<PendingShare>>,
 }
 
 impl ContactRecord {
@@ -91,6 +115,7 @@ impl ContactRecord {
             phone: None,
             email: None,
             notes: None,
+            pending_shares: None,
         }
     }
 }
@@ -180,6 +205,14 @@ pub fn read(doc: &Automerge) -> DirectoryData {
                     _ => None,
                 })
         };
+        let pending_shares = field("pending_shares")
+            .and_then(|json| {
+                serde_json::from_str::<Vec<PendingShare>>(&json)
+                    .map_err(|e| {
+                        tracing::debug!(error = %e, "directory: unreadable pending-shares field treated as empty")
+                    })
+                    .ok()
+            });
         contacts.push(ContactRecord {
             identity_hex,
             ticket: field("ticket"),
@@ -188,6 +221,7 @@ pub fn read(doc: &Automerge) -> DirectoryData {
             phone: field("phone"),
             email: field("email"),
             notes: field("notes"),
+            pending_shares,
         });
     }
     contacts.sort_by(|a, b| a.identity_hex.cmp(&b.identity_hex));
@@ -255,6 +289,16 @@ pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(),
     }
     if let Some(notes) = &record.notes {
         tx.put(&contact, "notes", notes)
+            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+    }
+    // The pending-shares list rides one JSON scalar: single-writer
+    // last-write-wins keeps the upsert-keep semantics trivial (`None` =
+    // untouched), and entries are only ever written by this user's own
+    // share-save / dial-delivery flows.
+    if let Some(pending) = &record.pending_shares {
+        let json =
+            serde_json::to_string(pending).map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+        tx.put(&contact, "pending_shares", json)
             .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
     }
     tx.commit();
@@ -367,6 +411,32 @@ impl DirectoryBinding {
         Ok(())
     }
 
+    /// Replaces one contact's pending-share entries in place. The record's
+    /// other fields ride through unchanged (read-modify-write on the same
+    /// document): passing an empty list clears the entries (delivery
+    /// succeeded) and a non-empty list is the sweep's redelivery state
+    /// after saving shares the contact could not receive yet.
+    pub fn set_pending_shares(
+        &self,
+        identity_hex: &str,
+        shares: Vec<PendingShare>,
+    ) -> Result<(), DirectoryError> {
+        let mut record = self
+            .doc
+            .as_ref()
+            .ok_or(DirectoryError::NotReady)?
+            .handle
+            .read(read)
+            .contacts
+            .into_iter()
+            .find(|record| record.identity_hex == identity_hex)
+            .ok_or(DirectoryError::InvalidRecord(format!(
+                "no record for identity {identity_hex}"
+            )))?;
+        record.pending_shares = Some(shares);
+        self.add_contact(record)
+    }
+
     /// Re-read the document and push the contact records into the signal.
     fn rehydrate(&self) {
         let Some(doc) = &self.doc else { return };
@@ -389,7 +459,90 @@ mod tests {
             phone: None,
             email: None,
             notes: None,
+            pending_shares: None,
         }
+    }
+
+    fn pending(invite: &str) -> PendingShare {
+        PendingShare {
+            invite_id: invite.to_string(),
+            doc_anchor: "automerge:5DoNotParseThisTestAnchor".to_string(),
+            access: "edit".to_string(),
+        }
+    }
+
+    #[test]
+    fn pending_shares_round_trip_and_keep_on_other_refreshes() {
+        let runtime = Runtime::default();
+        let _guard = runtime.enter();
+        Owner::detached().run(|| {
+            let doc = initial_doc(&"aa".repeat(32)).expect("initial doc");
+            let records = signal(Vec::new());
+            let mut binding = DirectoryBinding::new(records);
+            binding.set_doc(AnchoredDoc::new(
+                "bb".repeat(32),
+                crate::doc_binding::DocHandle::from_doc(doc),
+            ));
+            let identity = "cc".repeat(32);
+            binding.add_contact(record(&identity)).expect("add record");
+
+            // Recording two undelivered requests, then reading them back.
+            binding
+                .set_pending_shares(&identity, vec![pending("one"), pending("two")])
+                .expect("set pending");
+            let stored = &binding.contacts().get()[0];
+            assert_eq!(
+                stored.pending_shares.as_deref(),
+                Some(&[pending("one"), pending("two")][..])
+            );
+
+            // A ticket refresh (an empty record upsert) must not touch the
+            // stored entries: the keep semantics of every other field.
+            let mut refresh = record(&identity);
+            refresh.ticket = Some("EP ticket".to_string());
+            binding.add_contact(refresh).expect("refresh");
+            let stored = &binding.contacts().get()[0];
+            assert_eq!(stored.ticket.as_deref(), Some("EP ticket"));
+            assert_eq!(
+                stored.pending_shares.as_deref(),
+                Some(&[pending("one"), pending("two")][..])
+            );
+
+            // Delivery success clears the list.
+            binding
+                .set_pending_shares(&identity, Vec::new())
+                .expect("clear pending");
+            let stored = &binding.contacts().get()[0];
+            assert_eq!(stored.pending_shares.as_deref(), Some(&[][..]));
+        });
+    }
+
+    #[test]
+    fn a_document_without_pending_shares_reads_tolerantly() {
+        // A directory document minted before the pending-shares field,
+        // plus a record whose field is corrupt, both read without error.
+        let mut doc = initial_doc(&"aa".repeat(32)).expect("initial doc");
+        let (_, directory) = doc
+            .get(automerge::ROOT, DIRECTORY_KEY)
+            .ok()
+            .flatten()
+            .expect("directory map present");
+        let (_, contacts) = doc
+            .get(&directory, "contacts")
+            .ok()
+            .flatten()
+            .expect("contacts map present");
+        let mut tx = doc.transaction();
+        let contact = tx
+            .put_object(&contacts, "cc".repeat(32), ObjType::Map)
+            .expect("contact map");
+        tx.put(&contact, "pending_shares", "definitely not json")
+            .expect("corrupt field stored");
+        tx.commit();
+
+        let data = read(&doc);
+        assert_eq!(data.contacts.len(), 1);
+        assert!(data.contacts[0].pending_shares.is_none());
     }
 
     #[test]

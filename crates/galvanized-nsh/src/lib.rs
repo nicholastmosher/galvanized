@@ -20,6 +20,7 @@ mod directory;
 mod doc_binding;
 mod keyhive;
 mod onomancy;
+mod shares;
 mod sync;
 mod ui;
 
@@ -797,6 +798,7 @@ pub fn App() -> impl IntoElement {
                         phone: None,
                         email: None,
                         notes: None,
+                        pending_shares: None,
                     };
                     if let Err(e) = directory.with(|d| d.add_contact(exchange_refresh)) {
                         tracing::warn!(
@@ -867,6 +869,7 @@ pub fn App() -> impl IntoElement {
                         phone: None,
                         email: None,
                         notes: None,
+                        pending_shares: None,
                     };
                     if let Err(e) = directory.with(|d| d.add_contact(record)) {
                         tracing::warn!(error = %e, "invite: registering the contact failed");

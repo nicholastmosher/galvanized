@@ -2116,6 +2116,7 @@ mod restart_tests {
                     phone: None,
                     email: None,
                     notes: None,
+                    pending_shares: None,
                 };
                 dir.add_contact(record.clone()).expect("add contact");
                 let dir_hex = directory_hex.clone();
