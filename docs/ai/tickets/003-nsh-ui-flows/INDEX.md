@@ -35,6 +35,7 @@ graph TD
     T7[007: notifications inbox]
     T8[008: doc name via onomancy petname]
     T9[009: periodic redial + dial button]
+    T10[010: UI design-system overhaul on NSH 0.8.x]
 
     T1 --> T2
     T2 --> T3
@@ -44,8 +45,8 @@ graph TD
     T3 --> T6
     T5 --> T6
     T6 --> T7
-    S008[002/008: persistence, landed] --> T3
     T3 --> T9
+    T3 --> T10
 ```
 
 ## Tickets
@@ -63,6 +64,7 @@ graph TD
 (share-frame name field) **answered** 2026-12-11 — the frame carries
 the anchor only; awaits review (name required at creation) | 003 |
 | 009 | Periodic contact redial + explicit dial button | DRAFT | 003 |
+| 010 | UI design-system overhaul on NSH 0.8.x (theme tokens, shared `ui/` layer, motion, stable shell) | DRAFT | 003 |
 
 ## Relationship to other arcs
 
