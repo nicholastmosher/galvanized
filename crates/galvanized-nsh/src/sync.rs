@@ -691,15 +691,6 @@ pub struct ConnectionCard {
 }
 
 impl ConnectionCard {
-    /// Encode as lowercase base32.
-    #[must_use]
-    pub fn to_string(&self) -> String {
-        let bytes = serde_json::to_vec(self).expect("serde_json::to_vec is infallible");
-        let mut text = BASE32_NOPAD.encode(&bytes);
-        text.make_ascii_lowercase();
-        text
-    }
-
     /// Decode from base32.
     pub fn from_str(s: &str) -> Result<Self> {
         let bytes = BASE32_NOPAD
@@ -710,8 +701,12 @@ impl ConnectionCard {
 }
 
 impl std::fmt::Display for ConnectionCard {
+    /// Encode as lowercase base32.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.to_string())
+        let bytes = serde_json::to_vec(self).expect("serde_json::to_vec is infallible");
+        let mut text = BASE32_NOPAD.encode(&bytes);
+        text.make_ascii_lowercase();
+        f.write_str(&text)
     }
 }
 

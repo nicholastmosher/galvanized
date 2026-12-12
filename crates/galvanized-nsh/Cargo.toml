@@ -7,8 +7,8 @@ publish = false
 # [workspace]
 
 [dependencies]
-nsh-base = "0.5.1"
-nsh-core = "0.5.1"
+nsh-base = "0.8.1"
+nsh-core = "0.8.1"
 # nsh-ui-mobile = "0.1.1"
 env_logger = "0.11"
 automerge.workspace = true
@@ -57,10 +57,10 @@ tokio.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.5.1", default-features = false }
+nsh-platform-linux = { version = "0.8.1", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.5.1", default-features = false }
+nsh-platform-macos = { version = "0.8.1", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.5.1", default-features = false }
+nsh-platform-windows = { version = "0.8.1", default-features = false }

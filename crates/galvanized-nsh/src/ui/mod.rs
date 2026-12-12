@@ -2638,7 +2638,9 @@ fn documents_view(
                                         "Copy",
                                         move || theme().secondary,
                                         move || theme().secondary_foreground,
-                                        move || set_clipboard(a_for_copy.clone()),
+                                        move || {
+                                            set_clipboard(a_for_copy.clone());
+                                        },
                                     ))
                             })
                             .collect::<Vec<_>>()

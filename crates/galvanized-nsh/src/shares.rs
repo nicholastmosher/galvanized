@@ -400,33 +400,30 @@ impl ProtocolHandler for ShareResponder {
     async fn shutdown(&self) {}
 }
 
-/// Read one length-prefixed frame (mirroring `contacts.rs`' framing).
+/// Read one request frame: the writer emits its full wire form
+/// (`[len][frame][len][signature]`, then finishes the stream), so read
+/// everything to EOF — capped — and decode the whole envelope. Decoding
+/// only the first length-prefixed field would hand [`SignedShareRequest::
+/// decode`] the frame without its signature, which truncates.
 async fn read_request(recv: &mut RecvStream) -> Result<SignedShareRequest, ShareRequestError> {
-    let mut len_bytes = [0u8; 4];
-    read_exact(recv, &mut len_bytes).await?;
-    let len = u32::from_be_bytes(len_bytes) as usize;
-    if len > MAX_FRAME_BYTES {
-        return Err(ShareRequestError::TooLarge);
-    }
-    let mut bytes = vec![0u8; len];
-    read_exact(recv, &mut bytes).await?;
-    SignedShareRequest::decode(&bytes)
-}
-
-/// Fill `buf` from `recv`, which reads in chunks.
-async fn read_exact(recv: &mut RecvStream, buf: &mut [u8]) -> Result<(), ShareRequestError> {
-    let mut done = 0;
-    while done < buf.len() {
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
         let Some(chunk) = recv
-            .read(&mut buf[done..])
+            .read(&mut buf)
             .await
             .map_err(|_e| ShareRequestError::Truncated)?
         else {
-            return Err(ShareRequestError::Truncated);
+            break;
         };
-        done += chunk;
+        if chunk > 0 {
+            bytes.extend_from_slice(&buf[..chunk]);
+        }
+        if bytes.len() > MAX_FRAME_BYTES + 128 {
+            return Err(ShareRequestError::TooLarge);
+        }
     }
-    Ok(())
+    SignedShareRequest::decode(&bytes)
 }
 
 /// Delivers one signed share request to the peer at `addr`: opens a
@@ -815,6 +812,12 @@ mod tests {
         // materializes via the authorized fetch; B writes and A sees the
         // edit; the declined second share holds nothing; a forged third-
         // party request is refused; a redelivered frame duplicates nothing.
+        //
+        // The doc handles bind NSH reactive signals; 0.8.x hosts signals
+        // on an explicit reactive runtime (the restart tests enter one the
+        // same way).
+        let reactive = nsh_core::element::reactive::Runtime::default();
+        let _reactive_guard = reactive.enter();
         let runtime = tokio::runtime::Runtime::new().expect("start tokio runtime");
         runtime.block_on(async {
             let (a_keyhive, a_signer) = KeyhiveHandle::create().await.expect("A identity");
