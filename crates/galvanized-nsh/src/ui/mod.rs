@@ -10,7 +10,10 @@ mod state;
 
 pub(crate) use self::{
     controls::Button,
-    parts::{Notice, Section, field_input as input_field, hex_text, power_label, truncate_hex},
+    parts::{
+        Notice, Section, badge, badge_accent, field_input as input_field, hex_text, power_label,
+        truncate_hex,
+    },
     shell::Tab,
     state::{AppUi, app_ui},
 };
@@ -442,19 +445,45 @@ pub fn dashboard_view() -> View {
 /// synced directory's address book as the page's main list underneath
 /// (with the shared-documents probe for the open contact page).
 fn contacts_tab() -> View {
-    let AppUi { identity, .. } = app_ui();
-    let identity_block = view()
-        .flex_col()
+    let AppUi {
+        identity,
+        sync_handle,
+        connection_card,
+        error_msg,
+        ..
+    } = app_ui();
+    // The identity half: two half-width copy buttons — the ID and the
+    // current ticket copy straight to the clipboard on press (no reveal
+    // step; the ticket reads the sync handle's live one).
+    let copy_id = Button::secondary("Copy ID", {
+        let error_msg = error_msg.clone();
+        move || {
+            set_clipboard(identity.get());
+        }
+    });
+    let copy_ticket = Button::secondary("Copy Ticket", {
+        let sync_handle = sync_handle.clone();
+        let connection_card = connection_card.clone();
+        let error_msg = error_msg.clone();
+        move || {
+            let Some(sh) = sync_handle.with(|s| s.clone()) else {
+                error_msg.set(Some(
+                    "the ticket is ready once the app finishes opening".to_string(),
+                ));
+                return;
+            };
+            let ticket = sh.connection_card().to_string();
+            connection_card.set(ticket.clone());
+            set_clipboard(ticket);
+        }
+    });
+    let copy_half = view()
+        .flex_row()
         .gap_2()
-        .child(
-            text("Your identity (Ed25519 verifying key):")
-                .text_size(px(14.0))
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(hex_text(identity.get(), 16).text_size(px(16.0)));
-    let phone_identity = identity_block.clone();
-    let connections_block = view().flex_col().gap_2().flex_1().child(connections_view());
-    let phone_connections = connections_block.clone();
+        .child(copy_id.clone().flex_1())
+        .child(copy_ticket.clone().flex_1());
+    let desktop_copy_half = copy_half.clone();
+    let phone_copy_half = copy_half;
     view()
         .gap_4()
         // ── One panel: Identity and Connections side by side ──
@@ -464,15 +493,26 @@ fn contacts_tab() -> View {
                     view()
                         .flex_row()
                         .gap_6()
-                        .child(identity_block.clone().flex_1())
-                        .child(connections_block.clone().flex_1())
+                        .child(
+                            view()
+                                .flex_1()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    text("Your identity (Ed25519 verifying key):")
+                                        .text_size(px(14.0))
+                                        .text_color(move || theme().muted_foreground),
+                                )
+                                .child(desktop_copy_half.clone()),
+                        )
+                        .child(view().flex_1().flex_col().gap_2().child(connections_view()))
                 })
                 .otherwise(move || {
                     view()
                         .flex_col()
                         .gap_4()
-                        .child(phone_identity.clone())
-                        .child(phone_connections.clone().flex_1())
+                        .child(phone_copy_half.clone())
+                        .child(connections_view())
                 }),
             ),
         )
@@ -1479,8 +1519,9 @@ fn roster_view(
                 .or(record.display_name.clone())
                 .unwrap_or_else(|| truncate_hex(&identity_hex, 12));
             let id_for_press = identity_hex.clone();
-            let id_for_dot = identity_hex.clone();
-            let id_for_state = identity_hex.clone();
+            let id_for_badge = identity_hex.clone();
+            let id_for_endpoint_a = identity_hex.clone();
+            let id_for_endpoint_b = identity_hex;
             view()
                 .flex_1()
                 .px_2()
@@ -1492,30 +1533,44 @@ fn roster_view(
                 .hover(|s| s.bg(move || theme().muted))
                 .active(|s| s.bg(move || theme().accent))
                 .on_press(move || open_contact.set(Some(id_for_press.clone())))
-                .child(text("●").text_size(px(14.0)).text_color(move || {
-                    if connected_peers.get().iter().any(|p| p == &id_for_dot) {
-                        theme().primary
-                    } else {
-                        theme().muted_foreground
-                    }
-                }))
                 .child(
                     text(label)
                         .text_size(px(14.0))
                         .text_color(move || theme().foreground),
                 )
                 .child(view().flex_1())
-                .child(
-                    text(move || connected_peers_state(&connected_peers, &id_for_state))
-                        .text_size(px(13.0))
-                        .text_color(move || theme().muted_foreground),
-                )
+                // The row's badges: the identity's prefix, and — while a
+                // dial is live — the endpoint's prefix (which peer id the
+                // connection runs on).
+                .child(badge(truncate_hex(&id_for_badge, 8)))
+                .child(when(
+                    move || {
+                        connected_peers
+                            .get()
+                            .iter()
+                            .any(|p| p == &id_for_endpoint_a)
+                    },
+                    move || {
+                        badge_accent(
+                            connected_peers
+                                .get()
+                                .iter()
+                                .find(|p| p.as_str() == id_for_endpoint_b.as_str())
+                                .map(|p| truncate_hex(p, 8))
+                                .unwrap_or_else(String::new),
+                        )
+                    },
+                ))
                 .child(text("▸").text_color(move || theme().muted_foreground))
         }))
 }
 
 /// A contact's connection-state label (two states today: the dial-in-flight
 /// state arrives with the status bridge rework).
+#[allow(
+    dead_code,
+    reason = "kept for the contact page's status line until the status bridge rework"
+)]
 fn connected_peers_state(connected_peers: &Signal<Vec<String>>, identity_hex: &str) -> String {
     if connected_peers.get().iter().any(|p| p == identity_hex) {
         "Connected".to_string()
@@ -2397,40 +2452,10 @@ fn connections_view() -> View {
     } = app_ui();
     view()
         .gap_2()
-        // Your ticket is the ONLY card (ticket 003): regenerate to pick up
-        // a rotated endpoint — a fresh ticket moves any peer's re-dial
-        // onto the newest address.
-        .child(Button::secondary("Generate My Ticket", {
-            let sync_handle = sync_handle;
-            let connection_card = connection_card;
-            let error_msg = error_msg;
-            move || {
-                let Some(sh) = sync_handle.with(|s| s.clone()) else {
-                    error_msg.set(Some(
-                        "the ticket is ready once the app finishes opening".to_string(),
-                    ));
-                    return;
-                };
-                connection_card.set(sh.connection_card().to_string());
-            }
-        }))
-        .child(when(
-            move || !connection_card.get().is_empty(),
-            move || {
-                let connection_card = connection_card;
-                view()
-                    .gap_1()
-                    .child(
-                        text("Your ticket (share with a peer):")
-                            .text_size(px(14.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .child(hex_text(connection_card.get(), 32).text_size(px(13.0)))
-            },
-        ))
         // Exchange a ticket with a peer. A known contact connects
         // automatically (the fresh ticket re-aims the redial); a first
         // sighting asks before adding and connecting, per the ruling.
+        // (Your own ticket copies from the Copy Ticket button above.)
         .child(input_field(connect_input).placeholder("Paste a ticket..."))
         .child(Button::primary("Connect", {
             let sync_handle = sync_handle;
@@ -2543,27 +2568,10 @@ fn connections_view() -> View {
                 });
             }
         }))
-        .child(when(
-            move || !connected_peers.get().is_empty(),
-            move || {
-                view()
-                    .gap_1()
-                    .child(
-                        text("Connected peers:")
-                            .text_size(px(14.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .children(
-                        connected_peers
-                            .get()
-                            .iter()
-                            .map(|p| text(format!("* {p}")).text_size(px(13.0))),
-                    )
-            },
-        ))
         // Peers whose stored number could not be dialed this boot (ticket
         // 003 item C): they may have rotated — exchange tickets with them
         // again, or wait for their first dial to teach the new number.
+        // (The connected roster moved to the Address Book's badges.)
         .child(when(
             move || !redial_unreachable.get().is_empty(),
             move || {

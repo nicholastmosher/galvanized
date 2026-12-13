@@ -109,6 +109,41 @@ impl IntoElement for Section {
     }
 }
 
+/// A small informational chip: a tabular mono-ish label on a muted tint
+/// (`badge`), or the accent-tinted chip state surfaces use (`badge_accent`).
+/// Badges label facts — a row's id prefix, a live state — they never
+/// button or link.
+pub(crate) fn badge(label: impl IntoReactive<SharedString>) -> View {
+    view()
+        .px_2()
+        .py(px(2.0))
+        .rounded_sm()
+        .bg(move || theme().muted)
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().muted_foreground)
+                .tabular_nums(),
+        )
+}
+
+/// The accent (connected-style) chip: primary-tinted fill, primary text.
+pub(crate) fn badge_accent(label: impl IntoReactive<SharedString>) -> View {
+    view()
+        .px_2()
+        .py(px(2.0))
+        .rounded_sm()
+        .bg(move || theme().primary.opacity(0.18))
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().primary)
+                .tabular_nums(),
+        )
+}
+
 /// A text field on the app's `input` border, with the focus ring's color.
 pub(crate) fn field_input(value: Signal<String>) -> Input {
     input()
