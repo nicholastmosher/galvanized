@@ -33,3 +33,5 @@ same recipes but re-derived paths. What this session verified on 0.8.1:
 - Shell threshold from the gallery is `window().width >= px(700)` on
   desktop OSes, `px(900)` otherwise, via `is_desktop()`; reading
   `window()` subscribes so the shell re-makes on crossing.
+
+- Two runtime traps found when this shipped (both verified in the running app's absence of tab content): a shell wrapper view with no flex grew to content height, collapsing the flex-1 scroll region inside it to 0 — every wrapper between the root and a flex-1 scroll needs `.flex_1()`; and `when(desktop(), …)` freezes the branch at the first build (the 0×0 first frame), so the shell never re-lays out — pass the function item itself (`when(desktop, …)`), which `IntoReactive` accepts for fn pointers on 0.8.1 (element/reactive.rs L1301).
