@@ -38,8 +38,8 @@ use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use iroh::SecretKey;
 use nsh_base::{
-    ToggleGroupElement, alert_dialog, checkbox as todo_checkbox, switch as lan_switch, theme,
-    toggle_group,
+    ToggleGroupElement, alert_dialog, checkbox as todo_checkbox, radio as vault_radio,
+    radio_group as vault_group, switch as lan_switch, theme, toggle_group,
 };
 use nsh_core::{element::input, geometry::Axis, prelude::*};
 
@@ -366,24 +366,35 @@ pub fn vault_screen_view() -> View {
                     .border_1()
                     .border_color(move || theme().border)
                     .bg(move || theme().card)
-                    // ── The vault picker: one selectable row per vault row
-                    // on disk, badge with its id prefix (multi-vault). ──
+                    // ── The vault picker: one [`nsh_base::Radio`] row per
+                    // vault row on disk (pick exactly one; the group's
+                    // arrow keys move between them), badge with its id
+                    // prefix (multi-vault). ──
                     .child(when(
                         move || !vault_ids.get().is_empty(),
                         move || {
-                            view()
+                            vault_group()
+                                .axis(Some(Axis::Vertical))
+                                .accessibility_label("Vaults")
                                 .flex_col()
                                 .gap_1()
                                 .min_w(px(360.0))
                                 .children(vault_ids.get().into_iter().map(|id| {
-                                    let id_for_press = id.clone();
+                                    let id_for_change = id.clone();
                                     let id_for_read = id.clone();
                                     let id_for_state = id.clone();
                                     let label = truncate_hex(&id_for_read, 16);
-                                    let is_chosen = move || chosen.get().as_str() == id_for_state.as_str();
+                                    let is_chosen =
+                                        move || chosen.get().as_str() == id_for_state.as_str();
+                                    let is_chosen_border = is_chosen.clone();
                                     let is_chosen_bg = is_chosen.clone();
-                                    let is_chosen_state = is_chosen.clone();
-                                    view()
+                                    vault_radio()
+                                        .checked(is_chosen.clone())
+                                        .on_change(move |_: &bool| {
+                                            vault_id.with(|v| *v = Some(id_for_change.clone()));
+                                            chosen.set(id_for_change.clone());
+                                        })
+                                        .w_full()
                                         .flex_row()
                                         .items_center()
                                         .gap_2()
@@ -391,9 +402,8 @@ pub fn vault_screen_view() -> View {
                                         .py_2()
                                         .rounded_md()
                                         .border_1()
-                                        .w_full()
                                         .border_color(move || {
-                                            if is_chosen() {
+                                            if is_chosen_border() {
                                                 theme().primary
                                             } else {
                                                 theme().border
@@ -405,17 +415,6 @@ pub fn vault_screen_view() -> View {
                                             } else {
                                                 theme().background
                                             }
-                                        })
-                                        .role(AccessibilityRole::Button)
-                                        .label(format!("Unlock vault {label}"))
-                                        .accessibility_state(move || AccessibilityState {
-                                            selected: is_chosen_state(),
-                                            ..AccessibilityState::default()
-                                        })
-                                        .on_press(move || {
-                                            let id_for_press = id_for_press.clone();
-                                            vault_id.with(|v| *v = Some(id_for_press.clone()));
-                                            chosen.set(id_for_press.clone());
                                         })
                                         .child(badge(truncate_hex(&id_for_read, 8)))
                                         .child(
