@@ -1,7 +1,7 @@
 //! The app's controls with behavior of their own: [`Button`], styled from
 //! the theme's per-variant state tokens.
 
-use nsh_base::theme;
+use nsh_base::{ToggleElement, theme, toggle};
 use nsh_core::element::{PressEvent, StyleRefinement};
 use nsh_core::prelude::*;
 
@@ -71,39 +71,54 @@ impl ButtonVariant {
     }
 }
 
-/// The look of the picker state [`Button::selected_when`] binds: unselected
-/// rows read the quiet `muted` tokens, selected rows the main action's.
-struct SelectedLook {
-    rest: AdaptiveColor,
-    foreground: AdaptiveColor,
-}
-
-fn selected_look(selected: bool) -> SelectedLook {
-    if selected {
-        SelectedLook {
-            rest: theme().primary,
-            foreground: theme().primary_foreground,
-        }
-    } else {
-        SelectedLook {
-            rest: theme().muted,
-            foreground: theme().muted_foreground,
-        }
-    }
+/// One position of an access picker, on the base [`nsh_base::Toggle`]: the
+/// chosen level raised on the primary color, the rest on the muted tier —
+/// the established picker shape. `pressed` reads live, so a pick settles
+/// its highlight without a re-render; a [`nsh_base::ToggleGroup`] around
+/// the positions carries them, with its roving arrow keys between them.
+pub(crate) fn access_pick(
+    label: &'static str,
+    pressed: impl Fn() -> bool + Clone + 'static,
+    on_change: impl Fn(&bool) + Clone + 'static,
+) -> ToggleElement {
+    let pressed_for_bg = pressed.clone();
+    let pressed_for_fg = pressed;
+    toggle()
+        .pressed(pressed_for_bg.clone())
+        .on_change(on_change)
+        .px_4()
+        .py_2()
+        .rounded_md()
+        .bg(move || {
+            if pressed_for_bg() {
+                theme().primary
+            } else {
+                theme().muted
+            }
+        })
+        .hover(|s| s.bg(move || theme().accent))
+        .active(|s| s.scale(0.97))
+        .child(
+            text(label)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || {
+                    if pressed_for_fg() {
+                        theme().primary_foreground
+                    } else {
+                        theme().muted_foreground
+                    }
+                }),
+        )
 }
 
 /// A press target styled as a button: variant tokens for rest / hover /
 /// active, a light press scale for tactile feedback, and a disabled state
 /// that removes the press handlers and dims the label.
-///
-/// The access pickers use [`Button::selected_when`]: the row reads as a
-/// *selected button* — the main action's look while it holds, the muted
-/// look otherwise — and carries the accessibility selected state.
 #[derive(Clone)]
 pub(crate) struct Button {
     label: Reactive<SharedString>,
     variant: ButtonVariant,
-    selected: Option<Reactive<bool>>,
     disabled: Prop<bool>,
     on_press: Option<Listener<PressEvent>>,
     root: View,
@@ -143,7 +158,6 @@ impl Button {
         Self {
             label: label.into_reactive(),
             variant,
-            selected: None,
             disabled: false.into(),
             on_press: Some(on_press.into_listener()),
             root: view(),
@@ -153,19 +167,6 @@ impl Button {
     /// Takes no presses.
     pub(crate) fn disabled(mut self, disabled: impl Into<Prop<bool>>) -> Self {
         self.disabled = disabled.into();
-        self
-    }
-
-    /// While `selected` holds, the button shows as the chosen picker row:
-    /// the main action's look and the selected accessibility state; muted
-    /// otherwise.
-    pub(crate) fn selected_when(mut self, selected: impl IntoReactive<bool>) -> Self {
-        self.selected = Some(selected.into_reactive());
-        self
-    }
-
-    fn variant(mut self, variant: ButtonVariant) -> Self {
-        self.variant = variant;
         self
     }
 }
@@ -183,7 +184,6 @@ impl IntoElement for Button {
         let Self {
             label,
             variant,
-            selected,
             disabled,
             on_press,
             root,
@@ -191,43 +191,19 @@ impl IntoElement for Button {
         let label = text(label)
             .text_size(px(14.0))
             .font_weight(FontWeight::MEDIUM);
-        match selected {
-            // The picker row: one look bound to the selection.
-            Some(selected) => {
-                let bg_look = selected.clone();
-                let fg = selected.clone().map(|sel| selected_look(sel).foreground);
-                root.disabled(disabled)
-                    .px_4()
-                    .py_2()
-                    .rounded_md()
-                    .bg(move || selected_look(bg_look.get()).rest)
-                    .hover(|s| s.bg(move || theme().accent))
-                    .active(|s| s.scale(0.97))
-                    .disabled_style(|s| s.opacity(0.4))
-                    .role(AccessibilityRole::Button)
-                    .accessibility_state(move || AccessibilityState {
-                        selected: selected.clone().get(),
-                        ..AccessibilityState::default()
-                    })
-                    .when_some(on_press, |v, press| v.on_press(press))
-                    .child(label.text_color(fg))
-            }
-            None => {
-                let hover = variant.hover();
-                let active = variant.active();
-                root.disabled(disabled)
-                    .px_4()
-                    .py_2()
-                    .rounded_md()
-                    .bg(variant.rest())
-                    .hover(move |s| s.bg(hover))
-                    .active(move |s| s.scale(0.97).bg(active))
-                    .disabled_style(|s| s.opacity(0.4))
-                    .role(AccessibilityRole::Button)
-                    .when_some(on_press, |v, press| v.on_press(press))
-                    .child(label.text_color(variant.foreground()))
-            }
-        }
-        .into_element()
+        let hover = variant.hover();
+        let active = variant.active();
+        root.disabled(disabled)
+            .px_4()
+            .py_2()
+            .rounded_md()
+            .bg(variant.rest())
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.scale(0.97).bg(active))
+            .disabled_style(|s| s.opacity(0.4))
+            .role(AccessibilityRole::Button)
+            .when_some(on_press, |v, press| v.on_press(press))
+            .child(label.text_color(variant.foreground()))
+            .into_element()
     }
 }

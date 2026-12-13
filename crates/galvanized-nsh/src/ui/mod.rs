@@ -37,8 +37,8 @@ use crate::{
 use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use iroh::SecretKey;
-use nsh_base::{alert_dialog, theme};
-use nsh_core::{element::input, prelude::*};
+use nsh_base::{ToggleGroupElement, alert_dialog, theme, toggle_group};
+use nsh_core::{element::input, geometry::Axis, prelude::*};
 
 /// Recompute whether the local identity may edit the document at `idx` in
 /// its hive (holds at least [`keyline::power::Power::Edit`]). Sets
@@ -2264,12 +2264,7 @@ fn share_row_view(
                     .text_color(move || theme().foreground),
             ),
         )
-        .child(view().flex_row().gap_1().children(access_picker_buttons(
-            row.live,
-            row.chosen,
-            row_index,
-            share_rows.clone(),
-        )))
+        .child(access_picker(row_index, share_rows.clone()))
         .child(
             text(move || {
                 pending_state_text(&contact_records, &anchor_str, &identity_hex, row_live)
@@ -2279,15 +2274,12 @@ fn share_row_view(
         )
 }
 
-/// The five picker buttons for one row (None / Relay / Read / Edit /
-/// Admin), styled like the editor's power picker: the chosen level is
-/// raised on the primary color, the rest stay muted.
-fn access_picker_buttons(
-    live: Option<keyline::power::Power>,
-    chosen: Option<keyline::power::Power>,
-    row_index: usize,
-    share_rows: Signal<Vec<ShareRow>>,
-) -> Vec<View> {
+/// The access picker for one row: the five positions (None / Relay / Read
+/// / Edit / Admin) as a [`nsh_base::ToggleGroup`]. Pressing one picks its
+/// level (the pressed states read the rows signal live, so a pick settles
+/// without a re-render); the group's arrow keys move between the
+/// positions.
+fn access_picker(row_index: usize, share_rows: Signal<Vec<ShareRow>>) -> ToggleGroupElement {
     let options = [
         ("None", None),
         ("Relay", Some(keyline::power::Power::Relay)),
@@ -2295,22 +2287,28 @@ fn access_picker_buttons(
         ("Edit", Some(keyline::power::Power::Edit)),
         ("Admin", Some(keyline::power::Power::Admin)),
     ];
-    options
-        .into_iter()
-        .map(|(label, level)| {
-            let is_selected = chosen == level;
-            let share_rows = share_rows.clone();
-            Button::primary(label, move || {
-                share_rows.update(|current| {
-                    if let Some(row) = current.get_mut(row_index) {
-                        row.chosen = level;
-                    }
-                });
-            })
-            .selected_when(is_selected)
-        })
-        .map(|button| view().child(button))
-        .collect()
+    toggle_group()
+        .axis(Some(Axis::Horizontal))
+        .flex_row()
+        .gap_1()
+        .children(options.into_iter().map(move |(label, level)| {
+            controls::access_pick(
+                label,
+                move || {
+                    share_rows
+                        .get()
+                        .get(row_index)
+                        .is_some_and(|row| row.chosen == level)
+                },
+                move |_: &bool| {
+                    share_rows.update(|current| {
+                        if let Some(row) = current.get_mut(row_index) {
+                            row.chosen = level;
+                        }
+                    });
+                },
+            )
+        }))
 }
 
 /// This document's delivery-state label for a contact, from local
@@ -3534,24 +3532,24 @@ fn typed_editor_view(
                         .placeholder("Member identity hex..."),
                 )
                 .child(
-                    view()
+                    toggle_group()
+                        .axis(Some(Axis::Horizontal))
                         .flex_row()
                         .gap_2()
-                        .child(
-                            Button::primary("Relay", move || power_level.set("relay".to_string()))
-                                .selected_when(move || power_level.get() == "relay"),
-                        )
-                        .child(
-                            Button::primary("Read", move || power_level.set("read".to_string()))
-                                .selected_when(move || power_level.get() == "read"),
-                        )
-                        .child(
-                            Button::primary("Edit", move || power_level.set("edit".to_string()))
-                                .selected_when(move || power_level.get() == "edit"),
-                        )
-                        .child(
-                            Button::primary("Admin", move || power_level.set("admin".to_string()))
-                                .selected_when(move || power_level.get() == "admin"),
+                        .children(
+                            [
+                                ("relay", "Relay"),
+                                ("read", "Read"),
+                                ("edit", "Edit"),
+                                ("admin", "Admin"),
+                            ]
+                            .map(|(value, label)| {
+                                controls::access_pick(
+                                    label,
+                                    move || power_level.get() == value,
+                                    move |_: &bool| power_level.set(value.to_string()),
+                                )
+                            }),
                         ),
                 )
                 .child({
