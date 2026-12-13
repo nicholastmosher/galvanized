@@ -2333,71 +2333,72 @@ fn documents_view() -> View {
             move || {
                 let doc_anchors = doc_anchors;
                 let open_doc = open_doc;
-                view()
-                    .gap_1()
-                    .child(
-                        text("Generated documents (click to open):")
-                            .text_size(px(14.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .children({
-                        doc_anchors
-                            .get()
-                            .iter()
-                            .enumerate()
-                            .map(|(i, a)| {
-                                let a = a.to_string();
-                                let a_for_label = a.clone();
-                                let a_for_copy = a.clone();
-                                // Petnames from the synced namestore (Q5-a):
-                                // a named document shows its first petname
-                                // path next to the anchor. The binding's
-                                // signal is copied out of the Stored (untracked
-                                // read) so the LABEL closure can track it — a
-                                // pin now updates the label live.
-                                let entries_signal = namestore.with(|ns| ns.entries());
-                                let open_doc = open_doc;
-                                view()
-                                    .flex_row()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded(px(4.0))
-                                            .hover(|s| s.bg(move || theme().muted))
-                                            .active(|s| s.bg(move || theme().accent))
-                                            .on_press(move || open_doc.set(Some(i)))
-                                            .child(
-                                                // Show the label (petname when
-                                                // pinned, else the full anchor)
-                                                // so text selection + Ctrl+C
-                                                // works.
-                                                text(move || {
-                                                    let named = entries_signal
-                                                        .get()
-                                                        .into_iter()
-                                                        .find(|entry| entry.target == a_for_label)
-                                                        .map(|entry| entry.path);
-                                                    match named {
-                                                        Some(path) => {
-                                                            format!("{path} — {a_for_label}")
-                                                        }
-                                                        None => a_for_label.clone(),
-                                                    }
-                                                })
-                                                .text_size(px(11.0))
-                                                .text_color(move || theme().accent),
-                                            ),
-                                    )
-                                    .child(Button::secondary("Copy", move || {
+                view().gap_1().children({
+                    doc_anchors
+                        .get()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| {
+                            let a = a.to_string();
+                            let a_for_label = a.clone();
+                            let a_for_label_color = a.clone();
+                            let a_for_copy = a.clone();
+                            let a_for_badge = a.clone();
+                            // Petnames from the synced namestore (Q5-a):
+                            // a named document shows its first petname
+                            // path as its label; the anchor rides as the
+                            // row's id badge. The binding's signal is
+                            // copied out of the Stored (untracked read) so
+                            // the LABEL closure can track it — a pin now
+                            // updates the label live.
+                            let entries_signal = namestore.with(|ns| ns.entries());
+                            let unnamed = a_for_badge;
+                            let open_doc = open_doc.clone();
+                            view()
+                                .flex_1()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .hover(|s| s.bg(move || theme().muted))
+                                .active(|s| s.bg(move || theme().accent))
+                                .on_press(move || open_doc.set(Some(i)))
+                                .child(
+                                    text(move || {
+                                        entries_signal
+                                            .get()
+                                            .into_iter()
+                                            .find(|entry| entry.target == a_for_label)
+                                            .map(|entry| entry.path)
+                                            .unwrap_or_else(|| "Untitled document".to_string())
+                                    })
+                                    .text_size(px(14.0))
+                                    .text_color(move || {
+                                        if entries_signal
+                                            .get()
+                                            .iter()
+                                            .any(|entry| entry.target == a_for_label_color)
+                                        {
+                                            theme().foreground
+                                        } else {
+                                            theme().muted_foreground
+                                        }
+                                    }),
+                                )
+                                .child(view().flex_1())
+                                .child(badge(truncate_hex(&unnamed, 12)))
+                                .child(
+                                    Button::secondary("Copy", move || {
                                         set_clipboard(a_for_copy.clone());
-                                    }))
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                                    })
+                                    .px_2()
+                                    .py_1(),
+                                )
+                        })
+                        .collect::<Vec<_>>()
+                })
             },
         ))
         // Fetch document from a remote peer
