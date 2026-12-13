@@ -3184,7 +3184,7 @@ fn block_editor_view(
                                         .text_size(px(12.0))
                                         .text_color(move || theme().primary_foreground)
                                         .opacity(move || {
-                                            if checked_for_mark() { 1.0 } else { 0.0 }
+                                            if checked_for_mark() { 1.0_f32 } else { 0.0_f32 }
                                         })),
                             )
                             .child(

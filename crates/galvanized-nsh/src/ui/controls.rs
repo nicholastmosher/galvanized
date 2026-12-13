@@ -1,8 +1,8 @@
 //! The app's controls with behavior of their own: [`Button`], styled from
 //! the theme's per-variant state tokens.
 
-use nsh_base::{ToggleElement, theme, toggle};
-use nsh_core::element::{PressEvent, StyleRefinement};
+use nsh_base::{ButtonElement, ToggleElement, button, theme, toggle};
+use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
 
 /// A [`Button`]'s look: its filled variant's tokens.
@@ -112,23 +112,24 @@ pub(crate) fn access_pick(
         )
 }
 
-/// A press target styled as a button: variant tokens for rest / hover /
-/// active, a light press scale for tactile feedback, and a disabled state
-/// that removes the press handlers and dims the label.
-#[derive(Clone)]
+/// A press target styled as a button, on the base [`nsh_base::button`] (its
+/// presses, disabled state and the button role are its): the variant
+/// tokens for rest / hover / active, a light press scale for tactile
+/// feedback, and a disabled state that dims the label. (A saving's
+/// “Saving…' label stays the app's; `busy` is a later wiring.)
 pub(crate) struct Button {
     label: Reactive<SharedString>,
     variant: ButtonVariant,
     disabled: Prop<bool>,
-    on_press: Option<Listener<PressEvent>>,
-    root: View,
+    on_press: Option<Listener<()>>,
+    root: ButtonElement,
 }
 
 impl Button {
     /// The main action's button: `label` pressing `on_press`.
     pub(crate) fn primary<M>(
         label: impl IntoReactive<SharedString>,
-        on_press: impl IntoListener<PressEvent, M>,
+        on_press: impl IntoListener<(), M>,
     ) -> Self {
         Self::of(label, on_press, ButtonVariant::Primary)
     }
@@ -136,7 +137,7 @@ impl Button {
     /// A quiet control fill.
     pub(crate) fn secondary<M>(
         label: impl IntoReactive<SharedString>,
-        on_press: impl IntoListener<PressEvent, M>,
+        on_press: impl IntoListener<(), M>,
     ) -> Self {
         Self::of(label, on_press, ButtonVariant::Secondary)
     }
@@ -144,7 +145,7 @@ impl Button {
     /// A destructive action's fill.
     pub(crate) fn danger<M>(
         label: impl IntoReactive<SharedString>,
-        on_press: impl IntoListener<PressEvent, M>,
+        on_press: impl IntoListener<(), M>,
     ) -> Self {
         Self::of(label, on_press, ButtonVariant::Danger)
     }
@@ -152,7 +153,7 @@ impl Button {
     /// A button of `variant`.
     fn of<M>(
         label: impl IntoReactive<SharedString>,
-        on_press: impl IntoListener<PressEvent, M>,
+        on_press: impl IntoListener<(), M>,
         variant: ButtonVariant,
     ) -> Self {
         Self {
@@ -160,7 +161,7 @@ impl Button {
             variant,
             disabled: false.into(),
             on_press: Some(on_press.into_listener()),
-            root: view(),
+            root: button(),
         }
     }
 
@@ -201,7 +202,6 @@ impl IntoElement for Button {
             .hover(move |s| s.bg(hover))
             .active(move |s| s.scale(0.97).bg(active))
             .disabled_style(|s| s.opacity(0.4))
-            .role(AccessibilityRole::Button)
             .when_some(on_press, |v, press| v.on_press(press))
             .child(label.text_color(variant.foreground()))
             .into_element()
