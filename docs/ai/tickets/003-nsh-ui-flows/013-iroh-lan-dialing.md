@@ -1,6 +1,6 @@
 # 013 — Iroh LAN dialing via mDNS address lookup
 
-**Status:** DRAFT
+**Status:** DECIDED (Nick ruled all 4 design questions 2026-12-13 — recorded inline; ready to pick up. Awaiting landing on main)
 **Depends on:** 003 (one ticket: combined contact/connection flow + first-class contacts + endpoint identity)
 **Blocks:** —
 
@@ -85,20 +85,30 @@ Two facts make this cheap to fix:
    are off-LAN) and add the mDNS lookup, per the crate's docs:
    ```rust
    let endpoint = Endpoint::builder(N0).secret_key(secret_key);
-   let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder()
-       .build(endpoint_id)  // id available pre-bind
-       .map_err(...)?;
-   endpoint.address_lookup().map_err(...)?.add(mdns.clone());
+   // mDNS advertisement is OPT-IN (ruled 2026-12-13): only attach the
+   // lookup when the user has enabled LAN discovery in Settings.
+   if lan_discovery_enabled {
+       let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder()
+           .build(endpoint_id)  // id available pre-bind
+           .map_err(...)?;
+       endpoint.address_lookup().map_err(...)?.add(mdns.clone());
+   }
    let endpoint = endpoint.bind().await?;
    ```
    (Exact ordering verified against the crate docs; the builder allows
    adding lookups before bind — confirm at implementation time.)
-3. **LAN-aware UI (small):** `mdns.subscribe()` yields
+   **Gated per platform** (ruled 2026-12-13): feature/cfg-gate so the
+   lookup attaches only where mDNS is available (desktop); the web
+   target and platforms where multicast is unavailable see the setting
+   disabled/absent.
+3. **LAN-aware UI (small, IN SCOPE — ruled 2026-12-13):** `mdns.subscribe()` yields
    `DiscoveryEvent::Discovered/Expired` with the discovered
    `EndpointAddr`. Expose a "peers on this network" list in the
    Contacts tab — a local peer not in the directory can be dialed by
    tap, which naturally enters the existing one-ticket/consent flow.
-   Keep this minimal; the dial machinery (003/003) is unchanged.
+   Keep this minimal; the dial machinery (003/003) is unchanged. The
+   opt-in setting (item 2) lives in Settings; when off, the LAN-peers
+   list is hidden too.
 4. **Log a path annotation:** our `ConnTracker` telemetry can record
    whether a connection's remote addr is LAN-local vs relay, so we can
    *see* LAN pairing working (reuse the per-connection remote addr;
@@ -106,21 +116,20 @@ Two facts make this cheap to fix:
 
 ## Design questions for Nick
 
-1. **Keep the relay at all?** Proposal: yes — relay as fallback costs
-   nothing when unused and keeps off-LAN contacts working. Alternative:
-   a LAN-only mode (`presets::N0DisableRelay` exists) behind a setting.
-2. **mDNS privacy.** The mDNS advertisement broadcasts this endpoint's
-   id + addresses to everyone on the LAN. The endpoint id is an
-   already-public key (it is published to `iroh.link` today), but
-   LAN broadcast makes the device's presence locally enumerable —
-   security/privacy-adjacent, so flagged: is advertising always-on
-   acceptable, or should it pause when the directory is empty?
-3. **Scope of the "peers on this network" UI** — in this ticket, or
-   filed separately after direct LAN pairing is proven?
-4. **Platform envelope:** the mDNS lookup is a desktop crate
-   (UDP multicast). NSH's web target can't do it and mobile varies;
-   confirm the feature availability matrix (gated per-platform) before
-   landing.
+Ruled by Nick in chat, 2026-12-13:
+
+1. **Keep the relay at all?** — **RULED: yes.** Relay stays as fallback;
+   it costs nothing when unused and keeps off-LAN contacts working. The
+   LAN-only `presets::N0DisableRelay` mode is not used.
+2. **mDNS privacy.** — **RULED: opt-in, not on by default.** The mDNS
+   advertisement attaches only when the user enables LAN discovery in
+   Settings; off by default. (This answers the enumerated-presence
+   concern: nothing is broadcast until opted in.)
+3. **Scope of the "peers on this network" UI** — **RULED: in this
+   ticket.**
+4. **Platform envelope** — **RULED: gated per platform is fine.** The
+   lookup is feature/cfg-gated to desktop platforms; web stays without
+   it.
 
 ## Verification
 
