@@ -6,11 +6,13 @@
 mod controls;
 mod parts;
 mod shell;
+mod state;
 
 pub(crate) use self::{
     controls::Button,
     parts::{Notice, Section, field_input as input_field, hex_text, power_label, truncate_hex},
     shell::{Tab, tab_strip},
+    state::{AppUi, app_ui},
 };
 
 use std::time::Duration;
@@ -73,31 +75,33 @@ fn recompute_can_edit(
 /// state is passed as signals/storeds — no handler plumbing). Passwords
 /// are masked.
 #[allow(clippy::too_many_arguments)]
-pub fn vault_screen_view(
-    phase: Signal<crate::VaultPhase>,
-    password: Signal<String>,
-    password2: Signal<String>,
-    creating: Signal<bool>,
-    vault_error: Signal<Option<String>>,
-    vault_db: Stored<Option<IdentityVault>>,
-    stores: Stored<Option<StoreBundle>>,
-    vault_id: Stored<Option<String>>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    identity: Signal<String>,
-    sync_handle: Stored<Option<SyncHandle>>,
-    doc_handles: Stored<Vec<DocHandle>>,
-    doc_anchors: Signal<Vec<String>>,
-    namestore: Stored<NameStoreBinding>,
-    directory: Stored<DirectoryBinding>,
-    peer_tx: tokio::sync::mpsc::Sender<String>,
-    disconn_tx: tokio::sync::mpsc::Sender<String>,
-    invite_tx: tokio::sync::mpsc::Sender<crate::sync::InviteRequest>,
-    peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
-    redial_unreachable: Signal<Vec<String>>,
-    connected_peers: Signal<Vec<String>>,
-    telemetry: Signal<TelemetrySnapshot>,
-) -> View {
+pub fn vault_screen_view() -> View {
+    let AppUi {
+        vault_phase: phase,
+        password,
+        password2,
+        creating,
+        vault_error,
+        vault_db,
+        stores,
+        vault_id,
+        vault_session,
+        keyhive,
+        identity,
+        sync_handle,
+        doc_handles,
+        doc_anchors,
+        namestore,
+        directory,
+        peer_tx,
+        disconn_tx,
+        invite_tx,
+        peer_ticket_tx,
+        redial_unreachable,
+        connected_peers,
+        telemetry,
+        ..
+    } = app_ui();
     view()
         .flex_1()
         .items_center()
@@ -410,40 +414,9 @@ pub fn vault_screen_view(
 /// state is the shell's ([`Tab`]) — errors surface in the app's notice
 /// layer (the error norms), not in a tab's column.
 #[allow(clippy::too_many_arguments)]
-pub fn dashboard_view(
-    identity: Signal<String>,
-    directory: Stored<DirectoryBinding>,
-    petname_input: Signal<String>,
-    anchor_input: Signal<String>,
-    doc_anchors: Signal<Vec<String>>,
-    doc_handles: Stored<Vec<DocHandle>>,
-    open_doc: Signal<Option<usize>>,
-    json_key_input: Signal<String>,
-    json_value_input: Signal<String>,
-    namestore: Stored<NameStoreBinding>,
-    sync_handle: Stored<Option<SyncHandle>>,
-    connection_card: Signal<String>,
-    connect_input: Signal<String>,
-    connected_peers: Signal<Vec<String>>,
-    fetch_input: Signal<String>,
-    member_input: Signal<String>,
-    power_level: Signal<String>,
-    can_edit: Signal<bool>,
-    error_msg: Signal<Option<String>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    redial_unreachable: Signal<Vec<String>>,
-    rotate_status: Signal<Option<String>>,
-    open_contact: Signal<Option<String>>,
-    contact_records: Signal<Vec<ContactRecord>>,
-    shared_docs: Signal<Vec<(String, String)>>,
-    active_tab: Signal<Tab>,
-    is_admin: Signal<bool>,
-    share_open: Signal<bool>,
-    share_rows: Signal<Vec<ShareRow>>,
-    saving: Signal<bool>,
-    telemetry: Signal<TelemetrySnapshot>,
-) -> View {
+pub fn dashboard_view() -> View {
+    let app_ui = app_ui();
+    let AppUi { active_tab, .. } = app_ui.clone();
     view()
         .gap_4()
         // ── Tab strip (ticket 001 decision 2 / 003 D3) ──
@@ -456,66 +429,14 @@ pub fn dashboard_view(
         .child(
             when(
                 move || active_tab.get() == Tab::Contacts,
-                move || {
-                    contacts_tab(
-                        identity.clone(),
-                        directory.clone(),
-                        doc_anchors.clone(),
-                        sync_handle.clone(),
-                        keyhive.clone(),
-                        vault_session.clone(),
-                        error_msg.clone(),
-                        redial_unreachable.clone(),
-                        connection_card.clone(),
-                        connect_input.clone(),
-                        connected_peers.clone(),
-                        open_contact.clone(),
-                        contact_records.clone(),
-                        shared_docs.clone(),
-                        telemetry.clone(),
-                    )
-                    .into_element()
-                },
+                move || contacts_tab().into_element(),
             )
             .otherwise(move || {
                 when(
                     move || active_tab.get() == Tab::Documents,
-                    move || {
-                        documents_tab(
-                            keyhive.clone(),
-                            doc_anchors.clone(),
-                            doc_handles.clone(),
-                            sync_handle.clone(),
-                            open_doc.clone(),
-                            fetch_input.clone(),
-                            vault_session.clone(),
-                            error_msg.clone(),
-                            namestore.clone(),
-                            petname_input.clone(),
-                            anchor_input.clone(),
-                            member_input.clone(),
-                            power_level.clone(),
-                            can_edit.clone(),
-                            is_admin.clone(),
-                            directory.clone(),
-                            contact_records.clone(),
-                            share_open.clone(),
-                            share_rows.clone(),
-                            saving.clone(),
-                        )
-                        .into_element()
-                    },
+                    move || documents_tab().into_element(),
                 )
-                .otherwise(move || {
-                    settings_tab(
-                        sync_handle.clone(),
-                        vault_session.clone(),
-                        keyhive.clone(),
-                        error_msg.clone(),
-                        rotate_status.clone(),
-                    )
-                    .into_element()
-                })
+                .otherwise(move || settings_tab().into_element())
             }),
         )
 }
@@ -523,23 +444,8 @@ pub fn dashboard_view(
 /// The Contacts tab (ticket 001 decision 2): your identity, the synced
 /// directory's address book (with the shared-documents probe for the
 /// open contact page), and the ticket exchange that adds contacts.
-fn contacts_tab(
-    identity: Signal<String>,
-    directory: Stored<DirectoryBinding>,
-    doc_anchors: Signal<Vec<String>>,
-    sync_handle: Stored<Option<SyncHandle>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    error_msg: Signal<Option<String>>,
-    redial_unreachable: Signal<Vec<String>>,
-    connection_card: Signal<String>,
-    connect_input: Signal<String>,
-    connected_peers: Signal<Vec<String>>,
-    open_contact: Signal<Option<String>>,
-    contact_records: Signal<Vec<ContactRecord>>,
-    shared_docs: Signal<Vec<(String, String)>>,
-    telemetry: Signal<TelemetrySnapshot>,
-) -> View {
+fn contacts_tab() -> View {
+    let AppUi { identity, .. } = app_ui();
     view()
         .gap_4()
         // ── Identity ──
@@ -553,162 +459,51 @@ fn contacts_tab(
                 )
                 .child(hex_text(identity.get(), 16).text_size(px(16.0)))
         }))
-        // ── Address Book (the synced directory doc, Q5-a) ──
-        .child(Section::new("Address Book").child({
-            let connected_peers = connected_peers;
-            let error_msg = error_msg;
-            // Shared documents (002 mechanics 9): probe the opened contact's
-            // access to every doc; only written while the same contact stays
-            // open, cleared when none is open.
-            {
-                let shared_docs = shared_docs;
-                let keyhive = keyhive;
-                let doc_anchors = doc_anchors.clone();
-                let open_contact = open_contact;
-                effect(move || {
-                    let Some(identity) = open_contact.get() else {
-                        shared_docs.set(Vec::new());
-                        return;
-                    };
-                    let anchors = doc_anchors.get();
-                    let Some(handle) = keyhive.with(|k| k.clone()) else {
-                        return;
-                    };
-                    spawn_detached(async move {
-                        let mut rows = Vec::new();
-                        for anchor in anchors {
-                            let Ok(parsed) = onomancy::parse_anchor(&anchor) else {
-                                continue;
-                            };
-                            let doc_hex = hex::encode(parsed.verifying_key().to_bytes());
-                            let access = handle
-                                .access_for_doc(&identity, &doc_hex)
-                                .await
-                                .ok()
-                                .flatten();
-                            if let Some(power) = access {
-                                rows.push((anchor, power_label(Some(power))));
-                            }
-                        }
-                        // Only write while the same Contact is still open.
-                        if open_contact.get_untracked().as_deref() == Some(identity.as_str()) {
-                            shared_docs.set(rows);
-                        }
-                    });
-                });
-            }
-            address_book_view(
-                directory,
-                contact_records,
-                connected_peers,
-                open_contact,
-                shared_docs,
-                doc_anchors,
-                sync_handle,
-                keyhive,
-                vault_session,
-                error_msg,
-                redial_unreachable,
-                telemetry,
-            )
-        }))
+        // ── Address Book (the synced directory doc, Q5-a; the probe effect
+        // lives in the view) ──
+        .child(Section::new("Address Book").child(address_book_view()))
         // ── Connections (p2p): one ticket, one paste flow ──
-        .child(Section::new("Connections").child({
-            let keyhive = keyhive;
-            let sync_handle = sync_handle;
-            let directory = directory;
-            let connection_card = connection_card;
-            let connect_input = connect_input;
-            let connected_peers = connected_peers;
-            let error_msg = error_msg;
-            connections_view(
-                sync_handle,
-                directory,
-                connection_card,
-                connect_input,
-                connected_peers,
-                vault_session,
-                keyhive,
-                error_msg,
-                redial_unreachable,
-            )
-        }))
+        .child(Section::new("Connections").child(connections_view()))
 }
 
 /// The Documents tab (ticket 001 decision 2): the document list and the
 /// namestore's petname pins; while a document is open its editor replaces
 /// the tab's content (the `open_doc` pattern) and ← Back returns to
 /// the list.
-fn documents_tab(
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    doc_anchors: Signal<Vec<String>>,
-    doc_handles: Stored<Vec<DocHandle>>,
-    sync_handle: Stored<Option<SyncHandle>>,
-    open_doc: Signal<Option<usize>>,
-    fetch_input: Signal<String>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    error_msg: Signal<Option<String>>,
-    namestore: Stored<NameStoreBinding>,
-    petname_input: Signal<String>,
-    anchor_input: Signal<String>,
-    member_input: Signal<String>,
-    power_level: Signal<String>,
-    can_edit: Signal<bool>,
-    is_admin: Signal<bool>,
-    directory: Stored<DirectoryBinding>,
-    contact_records: Signal<Vec<ContactRecord>>,
-    share_open: Signal<bool>,
-    share_rows: Signal<Vec<ShareRow>>,
-    saving: Signal<bool>,
-) -> impl IntoElement {
+fn documents_tab() -> impl IntoElement {
+    let AppUi {
+        doc_handles,
+        sync_handle,
+        open_doc,
+        vault_session,
+        error_msg,
+        namestore,
+        petname_input,
+        anchor_input,
+        member_input,
+        power_level,
+        can_edit,
+        is_admin,
+        directory,
+        contact_records,
+        share_open,
+        share_rows,
+        saving,
+        keyhive,
+        doc_anchors,
+        ..
+    } = app_ui();
     let make_list = move || {
         view()
             .gap_4()
             // ── Documents ──
-            .child(Section::new("Documents").child({
-                let keyhive = keyhive;
-                let doc_anchors = doc_anchors;
-                let doc_handles = doc_handles;
-                let open_doc = open_doc;
-                let error_msg = error_msg;
-                let vault_session = vault_session;
-                let namestore = namestore;
-                documents_view(
-                    keyhive,
-                    doc_anchors,
-                    doc_handles,
-                    sync_handle,
-                    open_doc,
-                    fetch_input,
-                    vault_session,
-                    error_msg,
-                    namestore,
-                )
-            }))
-            .child(Section::new("Petnames").child({
-                let namestore = namestore;
-                let error_msg = error_msg;
-                petnames_view(petname_input, anchor_input, namestore, error_msg)
-            }))
+            .child(Section::new("Documents").child(documents_view()))
+            .child(Section::new("Petnames").child(petnames_view()))
     };
     // ── Share view (when open, replaces even the editor) ──
     when(
         move || share_open.get() && open_doc.get().is_some(),
-        move || {
-            let idx = open_doc.get().unwrap_or(0);
-            share_view(
-                doc_anchors.clone(),
-                idx,
-                share_rows.clone(),
-                share_open.clone(),
-                saving.clone(),
-                contact_records.clone(),
-                keyhive.clone(),
-                directory.clone(),
-                vault_session.clone(),
-                error_msg.clone(),
-            )
-        },
+        move || share_view(open_doc.get_untracked().unwrap_or(0)).into_element(),
     )
     .otherwise(move || {
         // ── Typed Document Editor (when a document is open) ──
@@ -797,16 +592,7 @@ fn documents_tab(
 
                     typed_editor_view(
                         typed_view,
-                        doc_anchors,
                         idx,
-                        open_doc,
-                        keyhive,
-                        member_input,
-                        power_level,
-                        can_edit,
-                        is_admin,
-                        vault_session,
-                        error_msg,
                         open_share_handler(
                             directory.clone(),
                             keyhive.clone(),
@@ -828,22 +614,16 @@ fn documents_tab(
 /// The Settings tab (ticket 003 D3/D5): your connection address — the
 /// endpoint id, treated like a phone number — and its explicit rotation
 /// control. Everything here is yours alone.
-fn settings_tab(
-    sync_handle: Stored<Option<SyncHandle>>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    error_msg: Signal<Option<String>>,
-    rotate_status: Signal<Option<String>>,
-) -> View {
-    view().child(
-        Section::new("Connection Address").child(endpoint_settings_view(
-            sync_handle,
-            vault_session,
-            keyhive,
-            error_msg,
-            rotate_status,
-        )),
-    )
+fn settings_tab() -> View {
+    let AppUi {
+        sync_handle,
+        vault_session,
+        keyhive,
+        error_msg,
+        rotate_status,
+        ..
+    } = app_ui();
+    view().child(Section::new("Connection Address").child(endpoint_settings_view()))
 }
 
 /// Your connection address and its rotation (ticket 003 item C): the
@@ -851,13 +631,15 @@ fn settings_tab(
 /// user gets a new one. Rotation queues into the vault and applies next
 /// boot; contacts learn it from the first dial (contacts exchange), or
 /// from a fresh ticket sent out-of-band.
-fn endpoint_settings_view(
-    sync_handle: Stored<Option<SyncHandle>>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    error_msg: Signal<Option<String>>,
-    rotate_status: Signal<Option<String>>,
-) -> View {
+fn endpoint_settings_view() -> View {
+    let AppUi {
+        sync_handle,
+        vault_session,
+        keyhive,
+        error_msg,
+        rotate_status,
+        ..
+    } = app_ui();
     view().child(when(
         move || sync_handle.with(|s| s.is_some()),
         move || {
@@ -958,20 +740,62 @@ fn endpoint_settings_view(
 /// Press opens the per-contact page (the `open_doc` pattern), which
 /// replaces the roster until ← Back. Reads go through the hoisted
 /// `records` signal — see the comment in [`address_book_view`].
-fn address_book_view(
-    directory: Stored<DirectoryBinding>,
-    records: Signal<Vec<ContactRecord>>,
-    connected_peers: Signal<Vec<String>>,
-    open_contact: Signal<Option<String>>,
-    shared_docs: Signal<Vec<(String, String)>>,
-    doc_anchors: Signal<Vec<String>>,
-    sync_handle: Stored<Option<SyncHandle>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    error_msg: Signal<Option<String>>,
-    redial_unreachable: Signal<Vec<String>>,
-    telemetry: Signal<TelemetrySnapshot>,
-) -> View {
+fn address_book_view() -> View {
+    let AppUi {
+        directory,
+        contact_records: records,
+        connected_peers,
+        open_contact,
+        shared_docs,
+        doc_anchors,
+        sync_handle,
+        keyhive,
+        vault_session,
+        error_msg,
+        redial_unreachable,
+        telemetry,
+        ..
+    } = app_ui();
+    // Shared documents (002 mechanics 9): probe the opened contact's access
+    // to every doc; only written while the same contact stays open, cleared
+    // when none is open.
+    {
+        let shared_docs = shared_docs;
+        let keyhive = keyhive;
+        let doc_anchors = doc_anchors.clone();
+        let open_contact = open_contact;
+        effect(move || {
+            let Some(identity) = open_contact.get() else {
+                shared_docs.set(Vec::new());
+                return;
+            };
+            let anchors = doc_anchors.get();
+            let Some(handle) = keyhive.with(|k| k.clone()) else {
+                return;
+            };
+            spawn_detached(async move {
+                let mut rows = Vec::new();
+                for anchor in anchors {
+                    let Ok(parsed) = onomancy::parse_anchor(&anchor) else {
+                        continue;
+                    };
+                    let doc_hex = hex::encode(parsed.verifying_key().to_bytes());
+                    let access = handle
+                        .access_for_doc(&identity, &doc_hex)
+                        .await
+                        .ok()
+                        .flatten();
+                    if let Some(power) = access {
+                        rows.push((anchor, power_label(Some(power))));
+                    }
+                }
+                // Only write while the same Contact is still open.
+                if open_contact.get_untracked().as_deref() == Some(identity.as_str()) {
+                    shared_docs.set(rows);
+                }
+            });
+        });
+    }
     // Read state through the hoisted `records` signal DIRECTLY — a read
     // through the `directory` Stored is untracked (nsh-core: Stored reads
     // subscribe nothing), so neither a `when` flip nor a `dynamic` region
@@ -1003,21 +827,7 @@ fn address_book_view(
                         )
                         .into_element();
                 };
-                contact_page(
-                    record,
-                    directory,
-                    connected_peers,
-                    open_contact,
-                    shared_docs,
-                    doc_anchors,
-                    sync_handle,
-                    keyhive,
-                    vault_session,
-                    error_msg,
-                    redial_unreachable,
-                    telemetry,
-                )
-                .into_element()
+                contact_page(record).into_element()
             }
         }))
 }
@@ -1225,20 +1035,21 @@ fn sparkline(ring: &VecDeque<(u64, u64)>) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn contact_page(
-    record: ContactRecord,
-    directory: Stored<DirectoryBinding>,
-    connected_peers: Signal<Vec<String>>,
-    open_contact: Signal<Option<String>>,
-    shared_docs: Signal<Vec<(String, String)>>,
-    doc_anchors: Signal<Vec<String>>,
-    sync_handle: Stored<Option<SyncHandle>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    error_msg: Signal<Option<String>>,
-    redial_unreachable: Signal<Vec<String>>,
-    telemetry: Signal<TelemetrySnapshot>,
-) -> View {
+fn contact_page(record: ContactRecord) -> View {
+    let AppUi {
+        directory,
+        connected_peers,
+        open_contact,
+        shared_docs,
+        doc_anchors,
+        sync_handle,
+        keyhive,
+        vault_session,
+        error_msg,
+        redial_unreachable,
+        telemetry,
+        ..
+    } = app_ui();
     let identity_hex = record.identity_hex.clone();
     let hex_for_state = identity_hex.clone();
     let hex_for_set = identity_hex.clone();
@@ -1796,18 +1607,19 @@ fn open_share_view(
 /// applying the whole diff at commit time — re-reading the committed
 /// access first, so a stale picker never clobbers another admin's change.
 #[allow(clippy::too_many_arguments)]
-fn share_view(
-    doc_anchors: Signal<Vec<String>>,
-    idx: usize,
-    share_rows: Signal<Vec<ShareRow>>,
-    share_open: Signal<bool>,
-    saving: Signal<bool>,
-    contact_records: Signal<Vec<ContactRecord>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    directory: Stored<DirectoryBinding>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    error_msg: Signal<Option<String>>,
-) -> View {
+fn share_view(idx: usize) -> View {
+    let AppUi {
+        doc_anchors,
+        share_rows,
+        share_open,
+        saving,
+        contact_records,
+        keyhive,
+        directory,
+        vault_session,
+        error_msg,
+        ..
+    } = app_ui();
     let rows = share_rows.get();
     let anchor_str = doc_anchors.get().get(idx).cloned().unwrap_or_default();
     let self_label = keyhive
@@ -2254,17 +2066,19 @@ fn drop_pending_shares_for_doc(
     }
 }
 
-fn documents_view(
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    doc_anchors: Signal<Vec<String>>,
-    doc_handles: Stored<Vec<DocHandle>>,
-    sync_handle: Stored<Option<SyncHandle>>,
-    open_doc: Signal<Option<usize>>,
-    fetch_input: Signal<String>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    error_msg: Signal<Option<String>>,
-    namestore: Stored<NameStoreBinding>,
-) -> View {
+fn documents_view() -> View {
+    let AppUi {
+        keyhive,
+        doc_anchors,
+        doc_handles,
+        sync_handle,
+        open_doc,
+        fetch_input,
+        vault_session,
+        error_msg,
+        namestore,
+        ..
+    } = app_ui();
     view()
         .gap_2()
         .child(
@@ -2465,12 +2279,14 @@ fn documents_view(
         }))
 }
 
-fn petnames_view(
-    petname_input: Signal<String>,
-    anchor_input: Signal<String>,
-    namestore: Stored<NameStoreBinding>,
-    error_msg: Signal<Option<String>>,
-) -> View {
+fn petnames_view() -> View {
+    let AppUi {
+        petname_input,
+        anchor_input,
+        namestore,
+        error_msg,
+        ..
+    } = app_ui();
     view()
         .gap_2()
         .child(
@@ -2551,17 +2367,19 @@ fn petnames_view(
 /// paste a peer's ticket to add and connect (consent alerts gate first
 /// sightings and answering invites), and the connected/unreachable peer
 /// lists. The connection address itself lives on the Settings tab.
-fn connections_view(
-    sync_handle: Stored<Option<SyncHandle>>,
-    directory: Stored<DirectoryBinding>,
-    connection_card: Signal<String>,
-    connect_input: Signal<String>,
-    connected_peers: Signal<Vec<String>>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    error_msg: Signal<Option<String>>,
-    redial_unreachable: Signal<Vec<String>>,
-) -> View {
+fn connections_view() -> View {
+    let AppUi {
+        sync_handle,
+        directory,
+        connection_card,
+        connect_input,
+        connected_peers,
+        vault_session,
+        keyhive,
+        error_msg,
+        redial_unreachable,
+        ..
+    } = app_ui();
     view()
         .gap_2()
         // Your ticket is the ONLY card (ticket 003): regenerate to pick up
@@ -2865,18 +2683,21 @@ fn open_share_handler(
 /// the legacy member picker, and the Admin-gated Share action.
 fn typed_editor_view(
     doc_view: DocView<DocData>,
-    doc_anchors: Signal<Vec<String>>,
     idx: usize,
-    open_doc: Signal<Option<usize>>,
-    keyhive: Stored<Option<KeyhiveHandle>>,
-    member_input: Signal<String>,
-    power_level: Signal<String>,
-    can_edit: Signal<bool>,
-    is_admin: Signal<bool>,
-    vault_session: Stored<Option<UnlockedVault>>,
-    error_msg: Signal<Option<String>>,
     on_share: impl Fn() + Clone + 'static,
 ) -> View {
+    let AppUi {
+        doc_anchors,
+        open_doc,
+        keyhive,
+        member_input,
+        power_level,
+        can_edit,
+        is_admin,
+        vault_session,
+        error_msg,
+        ..
+    } = app_ui();
     let data = doc_view.data();
     let title_view = doc_view.clone();
     let body_view = doc_view.clone();

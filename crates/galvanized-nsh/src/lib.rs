@@ -39,7 +39,7 @@ use sync::SyncHandle;
 
 use crate::conn_telemetry::TelemetrySnapshot;
 
-use crate::ui::{Notice, Tab, dashboard_view, vault_screen_view};
+use crate::ui::{AppUi, Notice, Tab, dashboard_view, vault_screen_view};
 
 /// The vault boot phase, driven by what the store dir contains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -953,6 +953,57 @@ pub fn App() -> impl IntoElement {
         });
     }
 
+    // One hand-over: every screen consumes `AppUi` (provided below) instead
+    // of threading signal handles through parameter chains.
+    let app_ui = ui::AppUi {
+        keyhive: keyhive.clone(),
+        sync_handle: sync_handle.clone(),
+        identity: identity.clone(),
+        creating: creating.clone(),
+        error_msg: error_msg.clone(),
+        stores: stores.clone(),
+        vault_db: vault_db.clone(),
+        vault_session: vault_session.clone(),
+        vault_id: vault_id.clone(),
+        vault_phase: vault_phase.clone(),
+        vault_error: vault_error.clone(),
+        password: password.clone(),
+        password2: password2.clone(),
+        namestore: namestore.clone(),
+        directory: directory.clone(),
+        contact_records: contact_records.clone(),
+        open_contact: open_contact.clone(),
+        shared_docs: shared_docs.clone(),
+        doc_anchors: doc_anchors.clone(),
+        doc_handles: doc_handles.clone(),
+        open_doc: open_doc.clone(),
+        fetch_input: fetch_input.clone(),
+        json_key_input: json_key_input.clone(),
+        json_value_input: json_value_input.clone(),
+        petname_input: petname_input.clone(),
+        anchor_input: anchor_input.clone(),
+        member_input: member_input.clone(),
+        power_level: power_level.clone(),
+        can_edit: can_edit.clone(),
+        is_admin: is_admin.clone(),
+        share_open: share_open.clone(),
+        share_rows: share_rows.clone(),
+        saving: saving.clone(),
+        connection_card: connection_card.clone(),
+        card_input: card_input.clone(),
+        connect_input: connect_input.clone(),
+        connected_peers: connected_peers.clone(),
+        redial_unreachable: redial_unreachable.clone(),
+        rotate_status: rotate_status.clone(),
+        telemetry: telemetry.clone(),
+        peer_tx: peer_tx.clone(),
+        disconn_tx: disconn_tx.clone(),
+        invite_tx: invite_tx.clone(),
+        peer_ticket_tx: peer_ticket_tx.clone(),
+        active_tab: active_tab.clone(),
+    };
+    provide_context(app_ui.clone());
+
     // The app's one window, declared in the tree (window model v2): the
     // platform's host window is invisible, so the app owns its windows.
     app_window()
@@ -960,14 +1011,6 @@ pub fn App() -> impl IntoElement {
         .title("GalvaniZed — Doc Binding Demo")
         .default_size(size(px(480.0), px(640.0)))
         .content(move || {
-            // The four session channels are `Fn`-closure captures: cloned per
-            // opening, since the engine may build the content again.
-            let (peer_tx, disconn_tx, invite_tx, peer_ticket_tx) = (
-                peer_tx.clone(),
-                disconn_tx.clone(),
-                invite_tx.clone(),
-                peer_ticket_tx.clone(),
-            );
             view()
                 .flex_1()
                 .bg(move || theme().background)
@@ -977,72 +1020,12 @@ pub fn App() -> impl IntoElement {
                         view().gap_4().px_6().py_4().child(
                             when(
                                 move || identity.get().is_empty(),
-                                move || {
-                                    // Vault screens (ticket 008): create or unlock,
-                                    // then the session boots and the dashboard shows.
-                                    vault_screen_view(
-                                        vault_phase,
-                                        password,
-                                        password2,
-                                        creating,
-                                        vault_error,
-                                        vault_db,
-                                        stores,
-                                        vault_id,
-                                        vault_session,
-                                        keyhive,
-                                        identity,
-                                        sync_handle,
-                                        doc_handles.clone(),
-                                        doc_anchors.clone(),
-                                        namestore.clone(),
-                                        directory.clone(),
-                                        peer_tx.clone(),
-                                        disconn_tx.clone(),
-                                        invite_tx.clone(),
-                                        peer_ticket_tx.clone(),
-                                        redial_unreachable.clone(),
-                                        connected_peers.clone(),
-                                        telemetry.clone(),
-                                    )
-                                },
+                                // Vault screens (ticket 008): create or unlock,
+                                // then the session boots and the dashboard shows.
+                                // Both self-serve the app state from context.
+                                move || vault_screen_view(),
                             )
-                            .otherwise(move || {
-                                dashboard_view(
-                                    identity,
-                                    directory,
-                                    petname_input,
-                                    anchor_input,
-                                    doc_anchors,
-                                    doc_handles,
-                                    open_doc,
-                                    json_key_input,
-                                    json_value_input,
-                                    namestore,
-                                    sync_handle,
-                                    connection_card,
-                                    connect_input,
-                                    connected_peers,
-                                    fetch_input,
-                                    member_input,
-                                    power_level,
-                                    can_edit,
-                                    error_msg,
-                                    keyhive,
-                                    vault_session,
-                                    redial_unreachable,
-                                    rotate_status,
-                                    open_contact,
-                                    contact_records,
-                                    shared_docs,
-                                    active_tab,
-                                    is_admin,
-                                    share_open,
-                                    share_rows,
-                                    saving,
-                                    telemetry,
-                                )
-                            }),
+                            .otherwise(move || dashboard_view()),
                         ),
                     ),
                 )

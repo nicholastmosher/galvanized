@@ -23,7 +23,10 @@ macro_rules! styled_root {
     )*};
 }
 
-/// Takes content: `.child(..)`, `.children(..)`.
+/// Takes content: `.child(..)`, `.children(..)`. (Currently unused: the
+/// screens' content is one-element or per-variant; kept for the builders'
+/// shared shape as they grow.)
+#[allow(unused)]
 macro_rules! content {
     ($($name:ident),*) => {$(
         impl $name {
