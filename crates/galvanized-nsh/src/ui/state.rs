@@ -4,7 +4,6 @@
 //! nothing.
 
 use crate::{
-    VaultPhase,
     conn_telemetry::TelemetrySnapshot,
     directory::{ContactRecord, DirectoryBinding},
     doc_binding::DocHandle,
@@ -12,6 +11,7 @@ use crate::{
     onomancy::NameStoreBinding,
     sync::{ConnectionCard, InviteRequest, SyncHandle},
     ui::{ShareRow, Tab},
+    VaultPhase,
 };
 use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
@@ -36,6 +36,9 @@ pub(crate) struct AppUi {
     pub(crate) vault_session: Stored<Option<UnlockedVault>>,
     pub(crate) vault_id: Stored<Option<String>>,
     pub(crate) vault_phase: Signal<VaultPhase>,
+    /// Every vault row's id (the unlock screen's picker), in creation
+    /// order; hydrated at boot from the vault registry.
+    pub(crate) vault_ids: Signal<Vec<String>>,
     pub(crate) vault_error: Signal<Option<String>>,
     pub(crate) password: Signal<String>,
     pub(crate) password2: Signal<String>,

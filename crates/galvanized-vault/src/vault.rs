@@ -154,8 +154,7 @@ impl Vault {
     }
 
     /// The id of the first vault row, if any — the launch-flow uses it to
-    /// decide between the unlock and create screens (single-identity
-    /// prototype; multi-vault comes later).
+    /// decide between the unlock and create screens.
     ///
     /// # Errors
     ///
@@ -165,6 +164,21 @@ impl Vault {
             .query_one("SELECT vault_id FROM vaults ORDER BY rowid LIMIT 1", "")
             .await?;
         Ok(row.map(|(id,)| id))
+    }
+
+    /// Every vault row's id, in creation order: the unlock screen's vault
+    /// picker (multi-vault support).
+    ///
+    /// # Errors
+    ///
+    /// Errors on database failures.
+    pub async fn list_ids(&self) -> Result<Vec<String>, VaultError> {
+        let pool = self.connect().await?;
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT vault_id FROM vaults ORDER BY rowid")
+            .fetch_all(&pool)
+            .await
+            .map_err(|e| VaultError::Database(e.to_string()))?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
     async fn query_one<O>(&self, sql: &'static str, bind: &str) -> Result<Option<O>, VaultError>

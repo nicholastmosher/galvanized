@@ -716,6 +716,7 @@ pub fn App() -> impl IntoElement {
     let vault_db = stored(None::<IdentityVault>);
     let vault_session = stored(None::<UnlockedVault>);
     let vault_id = stored(None::<String>);
+    let vault_ids = signal(Vec::<String>::new());
     let vault_phase = signal(VaultPhase::Opening);
     let vault_error = signal(None::<String>);
     let password = signal(String::new());
@@ -923,6 +924,7 @@ pub fn App() -> impl IntoElement {
         let stores = stores;
         let vault_db = vault_db;
         let vault_id = vault_id;
+        let vault_ids = vault_ids;
         let vault_phase = vault_phase;
         let vault_error = vault_error;
         spawn_detached(async move {
@@ -934,20 +936,23 @@ pub fn App() -> impl IntoElement {
                 }
             };
             match IdentityVault::open(&bundle.vault_path()).await {
-                Ok(db) => match db.first_id().await {
-                    Ok(Some(id)) => {
-                        vault_id.with(|v| *v = Some(id));
-                        vault_db.with(|v| *v = Some(db));
-                        stores.with(|s| *s = Some(bundle));
-                        vault_phase.set(VaultPhase::Unlock);
+                Ok(db) => {
+                    let ids = db.list_ids().await.unwrap_or_default();
+                    vault_ids.with(|v| *v = ids.clone());
+                    match ids.first() {
+                        Some(id) => {
+                            vault_id.with(|v| *v = Some(id.clone()));
+                            vault_db.with(|v| *v = Some(db));
+                            stores.with(|s| *s = Some(bundle));
+                            vault_phase.set(VaultPhase::Unlock);
+                        }
+                        None => {
+                            vault_db.with(|v| *v = Some(db));
+                            stores.with(|s| *s = Some(bundle));
+                            vault_phase.set(VaultPhase::Create);
+                        }
                     }
-                    Ok(None) => {
-                        vault_db.with(|v| *v = Some(db));
-                        stores.with(|s| *s = Some(bundle));
-                        vault_phase.set(VaultPhase::Create);
-                    }
-                    Err(e) => vault_error.set(Some(format!("vault registry: {e}"))),
-                },
+                }
                 Err(e) => vault_error.set(Some(format!("vault open: {e}"))),
             }
         });
@@ -965,6 +970,7 @@ pub fn App() -> impl IntoElement {
         vault_db: vault_db.clone(),
         vault_session: vault_session.clone(),
         vault_id: vault_id.clone(),
+        vault_ids: vault_ids.clone(),
         vault_phase: vault_phase.clone(),
         vault_error: vault_error.clone(),
         password: password.clone(),

@@ -88,6 +88,7 @@ pub fn vault_screen_view() -> View {
         vault_db,
         stores,
         vault_id,
+        vault_ids,
         vault_session,
         keyhive,
         identity,
@@ -135,6 +136,8 @@ pub fn vault_screen_view() -> View {
                 let doc_anchors = doc_anchors.clone();
                 let vault_error = vault_error.clone();
                 let creating = creating.clone();
+                let vault_ids_create = vault_ids.clone();
+                let phase_back = phase.clone();
                 let namestore = namestore.clone();
                 let directory = directory.clone();
                 let peer_tx = peer_tx.clone();
@@ -282,6 +285,15 @@ pub fn vault_screen_view() -> View {
                                 });
                             },
                         ))
+                        .child(when(
+                            move || !vault_ids_create.get().is_empty(),
+                            move || {
+                                Button::secondary("← Back to vault list", {
+                                    let phase = phase_back.clone();
+                                    move || phase.set(VaultPhase::Unlock)
+                                })
+                            },
+                        ))
                     }
             }
         ))
@@ -305,11 +317,75 @@ pub fn vault_screen_view() -> View {
                 let invite_tx = invite_tx.clone();
                 let peer_ticket_tx = peer_ticket_tx.clone();
                 let vault_id = vault_id.clone();
+                let vault_id = vault_id.clone();
+                // The picker's choice mirrors the boot's vault_id; a read
+                // through the Stored is untracked, so the picker keeps its
+                // own tracked copy to highlight it.
+                let chosen = signal(vault_id.with(|v| v.clone()).unwrap_or_default());
                 view()
                     .items_center()
                     .gap_2()
-                    .child(
-                        text("Unlock your vault.")
+                    // ── The vault picker: one selectable row per vault row
+                    // on disk, badge with its id prefix (multi-vault). ──
+                    .child(when(
+                        move || !vault_ids.get().is_empty(),
+                        move || {
+                            view()
+                                .flex_col()
+                                .gap_1()
+                                .min_w(px(360.0))
+                                .children(vault_ids.get().into_iter().map(|id| {
+                                    let id_for_press = id.clone();
+                                    let id_for_read = id.clone();
+                                    let is_chosen = move || {
+                                        chosen.get().as_str() == id_for_read.as_str()
+                                    };
+                                    let label = truncate_hex(&id_for_read, 16);
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .w_full()
+                                        .border_color(move || {
+                                            if is_chosen() {
+                                                theme().primary
+                                            } else {
+                                                theme().border
+                                            }
+                                        })
+                                        .bg(move || {
+                                            if is_chosen() {
+                                                theme().card
+                                            } else {
+                                                theme().background
+                                            }
+                                        })
+                                        .role(AccessibilityRole::Button)
+                                        .label(format!("Unlock vault {label}"))
+                                        .accessibility_state(move || AccessibilityState {
+                                            selected: is_chosen(),
+                                            ..AccessibilityState::default()
+                                        })
+                                        .on_press(move || {
+                                            let id_for_press = id_for_press.clone();
+                                            vault_id.with(|v| *v = Some(id_for_press.clone()));
+                                            chosen.set(id_for_press.clone());
+                                        })
+                                        .child(badge(truncate_hex(&id_for_read, 8)))
+                                        .child(
+                                            text(label)
+                                                .text_size(px(14.0))
+                                                .tabular_nums()
+                                                .text_color(move || theme().foreground),
+                                        )
+                                }))
+                        },
+                    ))
+                    .child(text("Unlock the selected vault.")
                             .text_color(move || theme().muted_foreground),
                     )
                     .child(
@@ -401,6 +477,10 @@ pub fn vault_screen_view() -> View {
                             });
                         },
                     ))
+                    .child(Button::secondary("New Vault", {
+                        let phase = phase.clone();
+                        move || phase.set(VaultPhase::Create)
+                    }))
             },
         ))
         .child(when(

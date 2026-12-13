@@ -8,6 +8,11 @@
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
+use crate::{
+    ui::state::{app_ui, AppUi},
+    VaultPhase,
+};
+
 /// The dashboard's tabs (the three-tab split).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -85,7 +90,14 @@ fn desktop_shell(active_tab: Signal<Tab>, content: View) -> View {
         .flex_1()
         .flex_row()
         .gap_4()
-        .child(sidebar(active_tab))
+        .child(
+            view()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(sidebar(active_tab).flex_1())
+                .child(lock_footer()),
+        )
         .child(
             // The pane's page padding rides inside the scroll region.
             scroll()
@@ -93,6 +105,51 @@ fn desktop_shell(active_tab: Signal<Tab>, content: View) -> View {
                 .min_w(px(0.0))
                 .child(view().gap_4().px_6().py_5().child(content)),
         )
+}
+
+fn phone_shell(active_tab: Signal<Tab>, content: View) -> View {
+    view()
+        .flex_1()
+        .flex_col()
+        .gap_4()
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .child(tab_strip(active_tab).flex_1())
+                .child(super::controls::Button::secondary("Lock", move || lock())),
+        )
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(view().gap_4().px_6().py_5().child(content)),
+        )
+}
+
+/// Lock the session: drop the unlocked vault and return to the unlock
+/// screen. (Caveat surfaced to Nick: the sync engine keeps running until
+/// an engine-shutdown hook exists — this is a UI-level lock.)
+fn lock() {
+    let AppUi {
+        vault_session,
+        identity,
+        vault_phase,
+        ..
+    } = app_ui();
+    vault_session.set(None);
+    identity.set(String::new());
+    vault_phase.set(VaultPhase::Unlock);
+}
+
+/// The sidebar's footer: the lock control, under a hairline divider.
+fn lock_footer() -> View {
+    view()
+        .pt_2()
+        .border_t_1()
+        .border_color(move || theme().border)
+        .child(super::controls::Button::secondary("Lock", move || lock()).flex_1())
 }
 
 /// The phone shell: the single column — the tab strip pinned above the
