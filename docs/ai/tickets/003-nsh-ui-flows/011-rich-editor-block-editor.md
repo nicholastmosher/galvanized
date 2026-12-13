@@ -1,6 +1,6 @@
 # 011 — RichEditor-backed block editor over the synced documents
 
-**Status:** DRAFT
+**Status:** IN_PROGRESS — step 1 (session + mount) landed 2026-12-13
 **Depends on:** 003/010 (design-system overhaul: the `ui/` vocabulary, theme, persistence hop this builds on)
 **Blocks:** —
 

@@ -3,12 +3,14 @@
 //! [`controls`] and [`parts`]. The design-system layer is the one every
 //! screen shares; a screen's job is state and flows, not styling vocabulary.
 
+mod block_editor;
 mod controls;
 mod parts;
 mod shell;
 mod state;
 
 pub(crate) use self::{
+    block_editor::{blocks_to_doc, build_session, doc_to_blocks},
     controls::Button,
     parts::{
         Notice, Section, badge, badge_accent, badge_doc, field_input as input_field, hex_text,
