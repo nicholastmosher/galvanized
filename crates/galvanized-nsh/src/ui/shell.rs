@@ -5,8 +5,8 @@
 //! carries the motion pass's sliding selection; content entrances are
 //! staged here.
 
-use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_base::{TabsElement, tab as tab_item, tabs, theme};
+use nsh_core::{geometry::Axis, prelude::*};
 
 use crate::{
     VaultPhase,
@@ -32,16 +32,6 @@ impl Tab {
         }
     }
 }
-
-/// Motion constants (the gallery's shared spring vocabulary, motion pass).
-/// Selections settling at their rest.
-pub(crate) const SETTLE: Spring = Spring {
-    stiffness: 320.0,
-    damping: 30.0,
-    mass: 1.0,
-    velocity: None,
-    frame_rate: None,
-};
 
 /// A content entrance: one quick ease-out, under a quarter second.
 pub(crate) const ENTER_MS: f32 = 220.0;
@@ -253,66 +243,32 @@ fn sidebar(active_tab: Signal<Tab>) -> View {
 }
 
 /// The dashboard's tab strip: a muted track whose segments press open one
-/// tab's content, with one sliding selection — a measured track width, an
-/// indicator that starts where it lands and springs from there (`SETTLE`)
-/// when the selection moves (motion pass; reduced motion jumps).
-pub(crate) fn tab_strip(active_tab: Signal<Tab>) -> View {
-    let width = signal(0.0_f32);
-    let segment = computed(move || (width.get() - 8.0) / Tab::ALL.len() as f32);
-    // Indicator's offset: the first place jumps, later moves spring.
-    let x = animated_value(0.0);
-    let placed = stored(false);
-    let reduce = reduce_motion();
-    effect(move || {
-        let index = Tab::ALL
-            .iter()
-            .position(|tab| *tab == active_tab.get())
-            .unwrap_or(0);
-        let to = index as f32 * segment.get();
-        if width.get() <= 0.0 {
-            return;
-        }
-        if placed.replace(true) && !reduce {
-            x.spring(to, SETTLE);
-        } else {
-            x.set(to);
-        }
-    });
-    view()
-        .on_layout(move |frame: &Bounds<Points>| width.set(frame.size.width.0))
+/// tab's content, with one sliding selection — the [`nsh_base::Tabs`]
+/// indicator, a pill the core places on the selected tab and springs to
+/// the next one natively (reduced motion jumps). The tab behavior (presses,
+/// the selected role and state, roving arrow keys) is the base [`nsh_base::Tab`]'s;
+/// the tokens above are the app's look.
+pub(crate) fn tab_strip(active_tab: Signal<Tab>) -> TabsElement {
+    tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label("Sections")
+        .indicator_class("inset-y-1 rounded-full")
+        .indicator_style(|s| s.bg(move || theme().background))
         .h(px(34.0))
         .flex_row()
         .p_1()
         .rounded_md()
         .bg(move || theme().muted)
-        .role(AccessibilityRole::Tablist)
-        // The sliding selection: one pill, pointer-transparent.
-        .child(
-            view()
-                .absolute()
-                .top(px(4.0))
-                .left(px(4.0))
-                .bottom(px(4.0))
-                .w(move || px(segment.get().max(0.0)))
-                .rounded(px(13.0))
-                .bg(move || theme().background)
-                .pointer_events(PointerEvents::None)
-                .bind_translate_x(&x),
-        )
         .children(Tab::ALL.iter().map(move |tab| {
             let tab = *tab;
             let is_selected = move || active_tab.get() == tab;
-            view()
+            tab_item()
+                .selected(is_selected.clone())
                 .flex_1()
                 .flex_row()
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .role(AccessibilityRole::Tab)
-                .accessibility_state(move || AccessibilityState {
-                    selected: is_selected(),
-                    ..AccessibilityState::default()
-                })
                 .hover(move |s| {
                     s.bg(move || {
                         if is_selected() {
@@ -322,7 +278,7 @@ pub(crate) fn tab_strip(active_tab: Signal<Tab>) -> View {
                         }
                     })
                 })
-                .active(move |s| s.scale(0.98))
+                .active(|s| s.scale(0.98))
                 .on_press(move || active_tab.set(tab))
                 .child(
                     text(tab.label())
