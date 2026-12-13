@@ -23,7 +23,7 @@ use std::time::Duration;
 use std::collections::VecDeque;
 
 use crate::{
-    DocData,
+    Block, DocData,
     conn_telemetry::{ContactTelemetry, TelemetrySnapshot},
     directory::{self, ContactRecord, DirectoryBinding},
     doc_binding::{DocHandle, DocView},
@@ -2755,6 +2755,391 @@ fn open_share_handler(
 
 /// The open-document editor screen: title + body fields (gated on Edit),
 /// the legacy member picker, and the Admin-gated Share action.
+/// The block editor: a vertical block list over the doc's `block_editor:[...]`
+/// field — text, h1-h6, bullets, ordered items, to-dos, quotes, tables — each
+/// with a drag handle that grabs it (then moves ↑/↓; pointer reordering has
+/// no move events on 0.8.1, so the grabbed block offers the two arrows).
+fn block_editor_view(
+    doc_view: DocView<DocData>,
+    data: Signal<DocData>,
+    can_edit: Signal<bool>,
+) -> View {
+    let grabbed = signal(None::<usize>);
+    // The doc view in a Stored (Copy) so every sub-closure can capture it.
+    let doc_view = stored(doc_view);
+    // Seed legacy docs: a body's lines become text blocks once.
+    {
+        let data = data.clone();
+        let doc_view = doc_view.clone();
+        effect(move || {
+            let blocks = data.get().blocks;
+            if blocks.as_ref().map(|b| b.is_empty()).unwrap_or(true) {
+                let body = data.get().body;
+                if !body.is_empty() {
+                    let lines: Vec<Block> = body.lines().map(|l| Block::new("text", l)).collect();
+                    doc_view.with(|dv| dv.update(|d| d.blocks = Some(lines)));
+                }
+            }
+        });
+    }
+    view().gap_2().child(dynamic(move || {
+        let grabbed_idx = grabbed.get();
+        let blocks = data.get().blocks.unwrap_or_default();
+        let mut rows: Vec<AnyElement> = blocks
+            .iter()
+            .enumerate()
+            .map(|(i, block)| {
+                let held = grabbed_idx == Some(i);
+                let moves = if held {
+                    view().flex_col().gap(px(2.0)).children([
+                        text("\u{2191}")
+                            .text_size(px(13.0))
+                            .text_color(move || theme().muted_foreground)
+                            .role(AccessibilityRole::Button)
+                            .label("Move block up")
+                            .on_press({
+                                let grabbed = grabbed.clone();
+                                let doc_view = doc_view.clone();
+                                move || {
+                                    grabbed.set(Some(i.saturating_sub(1)));
+                                    if i > 0 {
+                                        doc_view.with(|dv| {
+                                            dv.update(|d| {
+                                                d.blocks.as_mut().map(|bs| bs.swap(i, i - 1));
+                                            });
+                                        });
+                                    }
+                                }
+                            }),
+                        text("\u{2193}")
+                            .text_size(px(13.0))
+                            .text_color(move || theme().muted_foreground)
+                            .role(AccessibilityRole::Button)
+                            .label("Move block down")
+                            .on_press({
+                                let grabbed = grabbed.clone();
+                                let doc_view = doc_view.clone();
+                                move || {
+                                    grabbed.set(Some(i + 1));
+                                    doc_view.with(|dv| {
+                                        dv.update(|d| {
+                                            d.blocks.as_mut().map(|bs| {
+                                                if i + 1 < bs.len() {
+                                                    bs.swap(i, i + 1);
+                                                }
+                                            });
+                                        });
+                                    });
+                                }
+                            }),
+                    ])
+                } else {
+                    view()
+                };
+                let grip = view().flex_row().items_center().gap_1().child(moves).child(
+                    text("\u{283F}")
+                        .text_size(px(14.0))
+                        .text_color(move || {
+                            if held {
+                                theme().primary
+                            } else {
+                                theme().muted_foreground
+                            }
+                        })
+                        .role(AccessibilityRole::Button)
+                        .label("Reorder block")
+                        .on_press({
+                            let grabbed = grabbed.clone();
+                            move || {
+                                let g = grabbed.get();
+                                grabbed.set(if g == Some(i) { None } else { Some(i) });
+                            }
+                        }),
+                );
+                let data = data.clone();
+                // Stored (Copy) so every field's on_change can take its own
+                // copy of the write-through closure.
+                let edit_doc_view = stored(doc_view);
+                let set_text = move |v: &str| {
+                    edit_doc_view.with(|dv| {
+                        dv.get().update(|d| {
+                            if let Some(bs) = d.blocks.as_mut() {
+                                bs[i].text = v.to_owned();
+                            }
+                        });
+                    });
+                };
+                let item_num = blocks[..i].iter().filter(|b| b.kind == block.kind).count() + 1;
+                let field = match block.kind.as_str() {
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        let sizes = [22.0, 19.0, 16.0, 15.0, 14.0, 13.0];
+                        let level: usize = block.kind[1..].parse().unwrap_or(1);
+                        let size = sizes[(level - 1).min(5)];
+                        view().flex_row().items_center().child(
+                            input()
+                                .flex_1()
+                                .value(move || {
+                                    data.get()
+                                        .blocks
+                                        .as_ref()
+                                        .map(|bs| bs[i].text.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(set_text)
+                                .text_size(px(size))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                    }
+                    "bullet" => view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text("\u{2022}")
+                                .text_size(px(14.0))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            input()
+                                .flex_1()
+                                .value(move || {
+                                    data.get()
+                                        .blocks
+                                        .as_ref()
+                                        .map(|bs| bs[i].text.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(set_text),
+                        ),
+                    "ordered" => view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text(format!("{item_num}."))
+                                .text_size(px(14.0))
+                                .tabular_nums()
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            input()
+                                .flex_1()
+                                .value(move || {
+                                    data.get()
+                                        .blocks
+                                        .as_ref()
+                                        .map(|bs| bs[i].text.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(set_text),
+                        ),
+                    "todo" => {
+                        let data_checked = data.clone();
+                        let doc_view_toggle = doc_view.clone();
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                view()
+                                    .w(px(16.0))
+                                    .h(px(16.0))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(move || theme().border)
+                                    .bg(move || {
+                                        if data_checked
+                                            .get()
+                                            .blocks
+                                            .as_ref()
+                                            .map(|bs| bs[i].checked)
+                                            .unwrap_or(false)
+                                        {
+                                            theme().primary
+                                        } else {
+                                            theme().background
+                                        }
+                                    })
+                                    .role(AccessibilityRole::Checkbox)
+                                    .accessibility_state(move || AccessibilityState {
+                                        checked: Some(
+                                            if data_checked
+                                                .get()
+                                                .blocks
+                                                .as_ref()
+                                                .map(|bs| bs[i].checked)
+                                                .unwrap_or(false)
+                                            {
+                                                nsh_core::Checked::True
+                                            } else {
+                                                nsh_core::Checked::False
+                                            },
+                                        ),
+                                        ..AccessibilityState::default()
+                                    })
+                                    .on_press({
+                                        let doc_view = doc_view_toggle.clone();
+                                        move || {
+                                            doc_view.with(|dv| {
+                                                let dv = dv.clone();
+                                                dv.update(|d| {
+                                                    if let Some(bs) = d.blocks.as_mut() {
+                                                        bs[i].checked = !bs[i].checked;
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    })
+                                    .child(
+                                        text("\u{2713}")
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().primary_foreground),
+                                    ),
+                            )
+                            .child(
+                                input()
+                                    .flex_1()
+                                    .value(move || {
+                                        data.get()
+                                            .blocks
+                                            .as_ref()
+                                            .map(|bs| bs[i].text.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .on_change(set_text),
+                            )
+                    }
+                    "quote" => view()
+                        .flex_row()
+                        .items_center()
+                        .pl_2()
+                        .border_l_1()
+                        .border_color(move || theme().border)
+                        .child(
+                            input()
+                                .flex_1()
+                                .value(move || {
+                                    data.get()
+                                        .blocks
+                                        .as_ref()
+                                        .map(|bs| bs[i].text.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(set_text),
+                        ),
+                    "table" => view().flex_col().gap_1().children(
+                        block
+                            .rows
+                            .clone()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ri, row)| {
+                                view()
+                                    .flex_row()
+                                    .gap_1()
+                                    .children(row.iter().enumerate().map(|(ci, _)| {
+                                        let doc_view = doc_view.clone();
+                                        let data = data.clone();
+                                        input()
+                                            .flex_1()
+                                            .value(move || {
+                                                data.get()
+                                                    .blocks
+                                                    .as_ref()
+                                                    .and_then(|bs| bs[i].rows.clone())
+                                                    .and_then(|rows| rows.get(ri).cloned())
+                                                    .and_then(|row| row.get(ci).cloned())
+                                                    .unwrap_or_default()
+                                            })
+                                            .on_change(move |v: &str| {
+                                                doc_view.with(|dv| {
+                                                    let dv = dv.clone();
+                                                    dv.update(|d| {
+                                                        if let Some(bs) = d.blocks.as_mut() {
+                                                            if let Some(rows) = bs[i].rows.as_mut()
+                                                            {
+                                                                if let Some(row) = rows.get_mut(ri)
+                                                                {
+                                                                    row[ci] = v.to_owned();
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+                                                });
+                                            })
+                                    }))
+                            }),
+                    ),
+                    _ => view().flex_row().items_center().child(
+                        input()
+                            .flex_1()
+                            .value(move || {
+                                data.get()
+                                    .blocks
+                                    .as_ref()
+                                    .map(|bs| bs[i].text.clone())
+                                    .unwrap_or_default()
+                            })
+                            .on_change(set_text),
+                    ),
+                };
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .bg(move || {
+                        if held {
+                            theme().secondary
+                        } else {
+                            theme().background
+                        }
+                    })
+                    .rounded_md()
+                    .child(grip)
+                    .child(field)
+                    .into_element()
+            })
+            .collect();
+        rows.push(
+            // The add row: one text block at the end.
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text("\u{FF0B} Block")
+                        .text_size(px(13.0))
+                        .text_color(move || theme().muted_foreground)
+                        .role(AccessibilityRole::Button)
+                        .label("Add a text block")
+                        .on_press({
+                            let doc_view = doc_view.clone();
+                            let grabbed = grabbed.clone();
+                            move || {
+                                let count =
+                                    data.get().blocks.as_ref().map(|b| b.len()).unwrap_or(0);
+                                grabbed.set(Some(count));
+                                doc_view.with(|dv| {
+                                    let dv = dv.clone();
+                                    dv.update(|d| {
+                                        d.blocks
+                                            .as_mut()
+                                            .map(|bs| bs.push(Block::new("text", "")))
+                                            .unwrap_or_else(|| {
+                                                d.blocks = Some(vec![Block::new("text", "")])
+                                            });
+                                    });
+                                });
+                            }
+                        }),
+                )
+                .into_element(),
+        );
+        view().flex_col().gap_1().children(rows).into_element()
+    }))
+}
+
 fn typed_editor_view(
     doc_view: DocView<DocData>,
     idx: usize,
@@ -2940,37 +3325,12 @@ fn typed_editor_view(
                     )
             }),
         )
-        // Body field — same edit gate as the title.
-        .child(
-            when(
-                move || can_edit.get(),
-                move || {
-                    let body_view = body_view.clone();
-                    view()
-                        .gap_1()
-                        .child(
-                            text("Body")
-                                .text_size(px(14.0))
-                                .text_color(move || theme().muted_foreground),
-                        )
-                        .child(
-                            input()
-                                .value(move || data.get().body)
-                                .on_change(move |v: &str| {
-                                    body_view.update(|d| d.body = v.to_owned());
-                                })
-                                .placeholder("Document body..."),
-                        )
-                },
-            )
-            .otherwise(move || {
-                view().gap_1().child(
-                    text(move || data.get().body)
-                        .text_size(px(14.0))
-                        .text_color(move || theme().foreground),
-                )
-            }),
-        )
+        // The block editor — the body's structured form. Same edit gate.
+        .child(block_editor_view(
+            doc_view.clone(),
+            data.clone(),
+            can_edit.clone(),
+        ))
         // Permissions section
         .child(
             view()

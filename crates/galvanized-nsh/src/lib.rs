@@ -692,11 +692,42 @@ fn spawn_session_boot(
     });
 }
 
+/// One block of the document's block editor (ticket: the block editor
+/// view). The kinds: `text`, `h1`..`h6`, `bullet`, `ordered`, `todo`,
+/// `quote`, `table`. In the automerge document each block is a child
+/// object of the doc root's `block_editor` list.
+#[derive(Clone, Debug, Default, PartialEq, autosurgeon::Hydrate, autosurgeon::Reconcile)]
+pub struct Block {
+    /// The block kind (one of the kinds above).
+    pub(crate) kind: String,
+    /// The block's text (a table stores nothing here).
+    pub(crate) text: String,
+    /// A to-do's checkbox.
+    pub(crate) checked: bool,
+    /// A table's rows (the first row is the header);
+    /// `None` for non-table blocks.
+    pub(crate) rows: Option<Vec<Vec<String>>>,
+}
+
+impl Block {
+    pub(crate) fn new(kind: &str, text: &str) -> Self {
+        Self {
+            kind: kind.to_string(),
+            text: text.to_string(),
+            checked: false,
+            rows: None,
+        }
+    }
+}
+
 /// Demo document data (from the doc_binding phase, kept for reference).
 #[derive(Clone, Default, PartialEq, autosurgeon::Hydrate, autosurgeon::Reconcile)]
 pub struct DocData {
     title: String,
     body: String,
+    /// The block editor's blocks (the body's structured form; legacy docs
+    /// hydrate `None` before the editor seeds them).
+    blocks: Option<Vec<Block>>,
 }
 
 /// The components available to the TSX entry through `app/native`.
