@@ -127,7 +127,7 @@ pub fn vault_screen_view() -> View {
                         .bg(move || theme().primary),
                 )
                 .child(
-                    text("GalvaniZed")
+                    text("Galvanized")
                         .text_size(px(24.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(move || theme().foreground),

@@ -68,7 +68,7 @@ fn main() -> impl std::process::Termination {
     platform::run_app(
         platform::AppSource::Rust(platform::Root::of::<galvanized_nsh::App>().app_id(app_id)),
         platform::AppOptions {
-            title: "GalvaniZed — Doc Binding Demo".to_owned(),
+            title: "Galvanized".to_owned(),
             app_id: app_id.to_owned(),
             size: (480, 640),
             ..Default::default()

@@ -1,4 +1,4 @@
-# GalvaniZed
+# Galvanized
 
 An experiment to put human beings back in charge of their own data.
 

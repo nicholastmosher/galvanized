@@ -12,7 +12,7 @@
 
 ## What Galvanized is
 
-GalvaniZed is an experiment to put human beings back in charge of their own data:
+Galvanized is an experiment to put human beings back in charge of their own data:
 a next-generation **local-first, peer-to-peer social and productivity app
 platform**. It aspires to be a tool for local community organization — a safe,
 secure way for a group to collaborate while avoiding prying eyes — and a

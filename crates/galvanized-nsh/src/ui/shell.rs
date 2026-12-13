@@ -185,7 +185,7 @@ fn sidebar(active_tab: Signal<Tab>) -> View {
                                 .bg(move || theme().primary),
                         )
                         .child(
-                            text("GalvaniZed")
+                            text("Galvanized")
                                 .text_size(px(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(move || theme().foreground),

@@ -1051,7 +1051,7 @@ pub fn App() -> impl IntoElement {
     // platform's host window is invisible, so the app owns its windows.
     app_window()
         .id("main")
-        .title("GalvaniZed — Doc Binding Demo")
+        .title("Galvanized")
         .default_size(size(px(480.0), px(640.0)))
         .content(move || {
             view()

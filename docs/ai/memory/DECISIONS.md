@@ -36,7 +36,7 @@ UI module layout convention: `components/` (reusable `RenderOnce`),
 `willow/` (data-access DSL). (README 2026-03-02.)
 
 ## 2026-04-14 — INFERRED from README
-Renamed the project **Tagged → GalvaniZed**. New icon, new intro, TOC with
+Renamed the project **Tagged → Galvanized**. New icon, new intro, TOC with
 jump links. (README 2026-04-14.)
 
 ## 2026-04-14 — INFERRED from README
