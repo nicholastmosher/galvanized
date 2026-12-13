@@ -145,16 +145,21 @@ fn phone_shell(active_tab: Signal<Tab>, content: View) -> View {
 }
 
 /// The desktop navigation: one 36-pt row per tab, hover fill, the accent
-/// selection bar on the chosen row, `role="tab"` + selected state.
-fn sidebar(active_tab: Signal<Tab>) -> View {
-    view()
+/// selection bar on the chosen row, `role="tab"` + selected state — the
+/// [`nsh_base::Tabs`] indicator (a spine the core places on the selected
+/// tab and moves natively), the brand block laid above the tab list.
+fn sidebar(active_tab: Signal<Tab>) -> TabsElement {
+    tabs()
+        .orientation(Some(Axis::Vertical))
+        .accessibility_label("Sections")
+        .indicator_class("left-2 w-[2px] inset-y-[9px] rounded-full")
+        .indicator_style(|s| s.bg(move || theme().primary))
         .w(px(SIDEBAR_W))
         .flex_col()
         .gap_1()
         .py_2()
         .border_r_1()
         .border_color(move || theme().border)
-        .role(AccessibilityRole::Tablist)
         // The brand block: name over its caption, then a hairline gap.
         .child(
             view()
@@ -190,34 +195,13 @@ fn sidebar(active_tab: Signal<Tab>) -> View {
         .children(Tab::ALL.iter().map(move |tab| {
             let tab = *tab;
             let selected = move || active_tab.get() == tab;
-            view()
+            tab_item()
+                .selected(selected.clone())
                 .h(px(36.0))
                 .flex_row()
                 .items_center()
                 .rounded_md()
                 .px_2()
-                .role(AccessibilityRole::Tab)
-                .accessibility_state(move || AccessibilityState {
-                    selected: selected(),
-                    ..AccessibilityState::default()
-                })
-                .on_press(move || active_tab.set(tab))
-                .child(
-                    // The selection bar: a spine row, accent bar on the
-                    // chosen one.
-                    view()
-                        .w(px(2.0))
-                        .h(px(18.0))
-                        .rounded_full()
-                        .mr_2()
-                        .bg(move || {
-                            if selected() {
-                                theme().primary
-                            } else {
-                                theme().border.opacity(0.0)
-                            }
-                        }),
-                )
                 .child(
                     text(tab.label())
                         .text_size(px(14.0))
