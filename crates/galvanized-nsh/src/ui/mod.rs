@@ -795,6 +795,8 @@ fn lan_discovery_settings_view() -> View {
         vault_session,
         keyhive,
         error_msg,
+        directory,
+        connected_peers,
         lan_discovery,
         lan_peers,
         lan_status,
@@ -843,7 +845,6 @@ fn lan_discovery_settings_view() -> View {
             });
         }
     };
-    let self_endpoint_id = sync_handle.with(|s| s.as_ref().map(|h| h.endpoint_id()));
     view()
         .gap_1()
         .child(text(
@@ -871,61 +872,65 @@ fn lan_discovery_settings_view() -> View {
         .child(when(
             move || lan_discovery.get(),
             move || {
-                let sync_handle_sh = sync_handle.clone();
-                let directory = app_ui().directory;
-                let connected_peers = app_ui().connected_peers;
-                let vault_session = vault_session.clone();
-                let keyhive = keyhive.clone();
-                let error_msg = error_msg.clone();
-                let self_id = self_endpoint_id.clone();
-                let ids: Vec<String> = lan_peers
-                    .get()
-                    .into_iter()
-                    .filter(|id| Some(id.as_str()) != self_id.as_deref())
-                    .collect();
-                if ids.is_empty() {
-                    return text("No peers discovered on this network yet")
-                        .text_size(px(13.0))
-                        .text_color(move || theme().muted_foreground)
-                        .into_element();
-                }
-                let mut list = view().gap_1();
-                for id in ids {
-                    let sync_handle = sync_handle_sh.clone();
-                    let directory = directory.clone();
-                    let connected_peers = connected_peers.clone();
-                    let vault_session = vault_session.clone();
-                    let keyhive = keyhive.clone();
-                    let error_msg = error_msg.clone();
-                    let label = format!("…{}", &id[id.len().saturating_sub(12)..]);
-                    let dial_id = id.clone();
-                    list = list.child(
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(text(label).text_size(px(13.0)))
-                            .child(Button::secondary("Connect", move || {
-                                let Some(sh) = sync_handle.with(|s| s.clone()) else {
-                                    error_msg.set(Some(
-                                        "connecting is ready once the app finishes opening"
-                                            .to_string(),
-                                    ));
-                                    return;
-                                };
-                                dial_lan_peer(
-                                    sh,
-                                    dial_id.clone(),
-                                    directory.clone(),
-                                    connected_peers.clone(),
-                                    vault_session,
-                                    keyhive.clone(),
-                                    error_msg.clone(),
-                                );
-                            })),
-                    );
-                }
-                list.into_element()
+                // Rows go through `each`, not a snapshot list: a `when` body
+                // runs once (reactivity — what runs, and when), so the
+                // discovered-peers list must be a reactive region or it
+                // only refreshed on a view swap.
+                view()
+                    .gap_1()
+                    .child(when(
+                        move || lan_peers.get().is_empty(),
+                        move || {
+                            text("No peers discovered on this network yet")
+                                .text_size(px(13.0))
+                                .text_color(move || theme().muted_foreground)
+                        },
+                    ))
+                    .child(each(move || lan_peers.get(), |id| id.clone(), {
+                        let sync_handle = sync_handle;
+                        let directory = directory;
+                        let connected_peers = connected_peers;
+                        let vault_session = vault_session;
+                        let keyhive = keyhive;
+                        let error_msg = error_msg;
+                        move |item: ReadSignal<String>, _index: ReadSignal<usize>| {
+                            let sync_handle = sync_handle;
+                            let directory = directory;
+                            let connected_peers = connected_peers;
+                            let vault_session = vault_session;
+                            let keyhive = keyhive;
+                            let error_msg = error_msg;
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    text(move || {
+                                        let id = item.get();
+                                        format!("…{}", &id[id.len().saturating_sub(12)..])
+                                    })
+                                    .text_size(px(13.0)),
+                                )
+                                .child(Button::secondary("Connect", move || {
+                                    let Some(sh) = sync_handle.with(|s| s.clone()) else {
+                                        error_msg.set(Some(
+                                            "connecting is ready once the app finishes opening"
+                                                .to_string(),
+                                        ));
+                                        return;
+                                    };
+                                    dial_lan_peer(
+                                        sh,
+                                        item.get(),
+                                        directory,
+                                        connected_peers,
+                                        vault_session,
+                                        keyhive,
+                                        error_msg,
+                                    );
+                                }))
+                        }
+                    }))
             },
         ))
 }

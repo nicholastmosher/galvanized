@@ -408,10 +408,17 @@ fn spawn_session_boot(
                 {
                     let engine = s.clone();
                     spawn_detached(async move {
+                        // Exclude our own id: the swarm reports it like any
+                        // peer, but the user must not dial themselves.
+                        let self_id = engine.endpoint_id();
                         loop {
                             if lan_discovery.get() {
-                                let ids: Vec<String> =
-                                    engine.lan_peers().iter().map(|id| id.to_string()).collect();
+                                let ids: Vec<String> = engine
+                                    .lan_peers()
+                                    .iter()
+                                    .map(|id| id.to_string())
+                                    .filter(|id| *id != self_id)
+                                    .collect();
                                 lan_peers.set(ids);
                             }
                             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
