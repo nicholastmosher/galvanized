@@ -6,7 +6,8 @@
 use std::time::Duration;
 
 use nsh_base::theme;
-use nsh_core::{element::input, prelude::*};
+use nsh_core::element::{IntoListener, PressEvent, StyleRefinement, input};
+use nsh_core::prelude::*;
 
 /// Delegates [`Styled`] to the builder's root view, and gives it
 /// [`FluentBuilder`].
@@ -48,7 +49,6 @@ macro_rules! content {
 
 /// A titled section with content: the title reads as a screen-reader
 /// header, so assistive users can jump between sections.
-#[derive(Clone)]
 pub(crate) struct Section {
     title: &'static str,
     content: Vec<AnyElement>,
@@ -64,6 +64,12 @@ impl Section {
             root: view(),
         }
     }
+
+    /// Adds content.
+    pub(crate) fn child(mut self, child: impl IntoElement) -> Self {
+        self.content.push(child.into_element());
+        self
+    }
 }
 
 impl IntoElement for Section {
@@ -73,7 +79,6 @@ impl IntoElement for Section {
             content,
             root,
         } = self;
-        let content = content.into_element();
         root.gap_2()
             .child(
                 text(title)
@@ -81,7 +86,12 @@ impl IntoElement for Section {
                     .text_size(px(18.0))
                     .text_color(move || theme().foreground),
             )
-            .child(content)
+            .children(
+                content
+                    .into_iter()
+                    .map(|child| child.into_element())
+                    .collect::<Vec<_>>(),
+            )
             .into_element()
     }
 }
@@ -178,7 +188,7 @@ pub(crate) fn power_label(power: Option<keyline::power::Power>) -> String {
 /// inventory line.
 pub(crate) struct Notice {
     pub(crate) message: Reactive<SharedString>,
-    pub(crate) on_dismiss: Listener<()>,
+    pub(crate) on_dismiss: Listener<PressEvent>,
     root: View,
 }
 
@@ -186,21 +196,23 @@ styled_root!(Notice);
 
 impl Notice {
     /// A notice `message`, dismissed through `on_dismiss`.
-    pub(crate) fn new(
+    pub(crate) fn new<M>(
         message: impl IntoReactive<SharedString>,
-        on_dismiss: impl Into<Listener<()>>,
+        on_dismiss: impl IntoListener<PressEvent, M>,
     ) -> Self {
         Self {
             message: message.into_reactive(),
-            on_dismiss: on_dismiss.into(),
+            on_dismiss: on_dismiss.into_listener(),
             root: view(),
         }
     }
 
     /// A destructive notice of `error`, dismissed by its press target.
     pub(crate) fn error(error: Signal<Option<String>>) -> Self {
-        let on_dismiss: Listener<()> = move || error.set(None);
-        Self::new(move || error.get().unwrap_or_default(), on_dismiss)
+        Self::new(
+            move || error.get().unwrap_or_default(),
+            move || error.set(None),
+        )
     }
 }
 

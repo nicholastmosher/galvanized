@@ -2,7 +2,8 @@
 //! the theme's per-variant state tokens.
 
 use nsh_base::theme;
-use nsh_core::{element::Reactive, prelude::*};
+use nsh_core::element::{PressEvent, StyleRefinement};
+use nsh_core::prelude::*;
 
 /// A [`Button`]'s look: its filled variant's tokens.
 ///
@@ -104,39 +105,39 @@ pub(crate) struct Button {
     variant: ButtonVariant,
     selected: Option<Reactive<bool>>,
     disabled: Prop<bool>,
-    on_press: Option<Listener<()>>,
+    on_press: Option<Listener<PressEvent>>,
     root: View,
 }
 
 impl Button {
     /// The main action's button: `label` pressing `on_press`.
-    pub(crate) fn primary(
+    pub(crate) fn primary<M>(
         label: impl IntoReactive<SharedString>,
-        on_press: impl Into<Listener<()>>,
+        on_press: impl IntoListener<PressEvent, M>,
     ) -> Self {
         Self::of(label, on_press, ButtonVariant::Primary)
     }
 
     /// A quiet control fill.
-    pub(crate) fn secondary(
+    pub(crate) fn secondary<M>(
         label: impl IntoReactive<SharedString>,
-        on_press: impl Into<Listener<()>>,
+        on_press: impl IntoListener<PressEvent, M>,
     ) -> Self {
         Self::of(label, on_press, ButtonVariant::Secondary)
     }
 
     /// A destructive action's fill.
-    pub(crate) fn danger(
+    pub(crate) fn danger<M>(
         label: impl IntoReactive<SharedString>,
-        on_press: impl Into<Listener<()>>,
+        on_press: impl IntoListener<PressEvent, M>,
     ) -> Self {
         Self::of(label, on_press, ButtonVariant::Danger)
     }
 
     /// A button of `variant`.
-    fn of(
+    fn of<M>(
         label: impl IntoReactive<SharedString>,
-        on_press: impl Into<Listener<()>>,
+        on_press: impl IntoListener<PressEvent, M>,
         variant: ButtonVariant,
     ) -> Self {
         Self {
@@ -144,31 +145,15 @@ impl Button {
             variant,
             selected: None,
             disabled: false.into(),
-            on_press: Some(on_press.into()),
+            on_press: Some(on_press.into_listener()),
             root: view(),
         }
     }
 
     /// Takes no presses.
-    #[allow(
-        dead_code,
-        reason = "the builders' shared shape; the screens use labels"
-    )]
     pub(crate) fn disabled(mut self, disabled: impl Into<Prop<bool>>) -> Self {
         self.disabled = disabled.into();
         self
-    }
-
-    /// A quiet control fill.
-    #[allow(dead_code, reason = "builders keep their family")]
-    pub(crate) fn secondary(self) -> Self {
-        self.variant(ButtonVariant::Secondary)
-    }
-
-    /// A destructive action's fill.
-    #[allow(dead_code, reason = "builders keep their family")]
-    pub(crate) fn danger(self) -> Self {
-        self.variant(ButtonVariant::Danger)
     }
 
     /// While `selected` holds, the button shows as the chosen picker row:
@@ -209,18 +194,19 @@ impl IntoElement for Button {
         match selected {
             // The picker row: one look bound to the selection.
             Some(selected) => {
+                let bg_look = selected.clone();
                 let fg = selected.clone().map(|sel| selected_look(sel).foreground);
                 root.disabled(disabled)
                     .px_4()
                     .py_2()
                     .rounded_md()
-                    .bg(move || selected_look(selected.get()).rest)
+                    .bg(move || selected_look(bg_look.get()).rest)
                     .hover(|s| s.bg(move || theme().accent))
                     .active(|s| s.scale(0.97))
                     .disabled_style(|s| s.opacity(0.4))
                     .role(AccessibilityRole::Button)
                     .accessibility_state(move || AccessibilityState {
-                        selected: selected.get(),
+                        selected: selected.clone().get(),
                         ..AccessibilityState::default()
                     })
                     .when_some(on_press, |v, press| v.on_press(press))

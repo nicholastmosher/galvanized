@@ -39,7 +39,7 @@ use sync::SyncHandle;
 
 use crate::conn_telemetry::TelemetrySnapshot;
 
-use crate::ui::{Tab, dashboard_view, vault_screen_view};
+use crate::ui::{Notice, Tab, dashboard_view, vault_screen_view};
 
 /// The vault boot phase, driven by what the store dir contains.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1046,11 +1046,11 @@ pub fn App() -> impl IntoElement {
                         ),
                     ),
                 )
-            // // The error norms: the session's failures surface as a floating
-            // // dismissible notice over the scroll (absolute, so it stays put).
-            // .child(when(
-            //     move || error_msg.get().is_some(),
-            //     move || Notice::error(error_msg.clone()).into_element(),
-            // ))
+                // The error norms: the session's failures surface as a floating
+                // dismissible notice over the scroll (absolute, so it stays put).
+                .child(when(
+                    move || error_msg.get().is_some(),
+                    move || Notice::error(error_msg.clone()).into_element(),
+                ))
         })
 }

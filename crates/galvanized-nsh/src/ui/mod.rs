@@ -1,3 +1,18 @@
+//! The app's screens (vault, dashboard, contacts, documents, shares,
+//! connections, the document editor), composed on the vocabulary in
+//! [`controls`] and [`parts`]. The design-system layer is the one every
+//! screen shares; a screen's job is state and flows, not styling vocabulary.
+
+mod controls;
+mod parts;
+mod shell;
+
+pub(crate) use self::{
+    controls::Button,
+    parts::{Notice, Section, field_input as input_field, hex_text, power_label, truncate_hex},
+    shell::{Tab, tab_strip},
+};
+
 use std::time::Duration;
 
 use std::collections::VecDeque;
@@ -17,47 +32,6 @@ use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use iroh::SecretKey;
 use nsh_base::{alert_dialog, theme};
 use nsh_core::{element::input, prelude::*};
-
-/// Adds a red border to any [`Styled`] view
-pub trait DebugExt {
-    fn debug(self) -> Self;
-}
-impl<T: Styled> DebugExt for T {
-    fn debug(self) -> Self {
-        self.border_1().border_color(rgb(0xff0000))
-    }
-}
-
-/// A press target styled as a button: background color + label.
-pub fn action_button(
-    label: impl IntoReactive<SharedString> + 'static,
-    bg: impl Fn() -> AdaptiveColor + 'static,
-    fg: impl Fn() -> AdaptiveColor + 'static,
-    on_press: impl Fn() + 'static,
-) -> View {
-    let bg = bg();
-    view()
-        .px_4()
-        .py_2()
-        .rounded(px(8.0))
-        .bg(bg)
-        .hover(move |s| s.bg(bg.opacity(0.8)))
-        .active(move |s| s.bg(bg.opacity(0.6)))
-        .child(text(label).text_color(fg))
-        .on_press(on_press)
-        .role(AccessibilityRole::Button)
-}
-
-fn input_field(value: Signal<String>) -> Input {
-    input()
-        .p_2()
-        .rounded_md()
-        .border_1()
-        .border_color(move || theme().border)
-        .focus(move |s| s.border_color(theme().border.map(|color| color.lighten(0.6))))
-        .value(move || value.get())
-        .on_change(move |v: &str| value.set(v.to_owned()))
-}
 
 /// Recompute whether the local identity may edit the document at `idx` in
 /// its hive (holds at least [`keyline::power::Power::Edit`]). Sets
@@ -92,77 +66,6 @@ fn recompute_can_edit(
             can_edit.set(editable);
         }
     });
-}
-
-/// A titled section with content.
-fn section(title: &'static str, content: View) -> View {
-    view()
-        .gap_2()
-        .child(
-            text(title)
-                .text_size(px(18.0))
-                .text_color(move || theme().foreground),
-        )
-        .child(content)
-}
-
-/// A clickable hex string that copies to clipboard on press.
-///
-/// Shows the hex (truncated to `max` chars) with hover and press feedback.
-/// On press: copies the full hex to the clipboard and shows "Copied!" for
-/// 1.5 seconds.
-fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
-    let full_hex = full_hex.into();
-    let display = truncate_hex(&full_hex, max);
-    let copied = signal(false);
-
-    view()
-        .px_2()
-        .py_1()
-        .rounded(px(4.0))
-        .bg(move || {
-            if copied.get() {
-                theme().primary.opacity(0.25)
-            } else {
-                AdaptiveColor::TRANSPARENT
-            }
-        })
-        .hover(|s| s.bg(move || theme().muted))
-        .active(|s| s.bg(move || theme().accent))
-        .child(
-            text(move || {
-                if copied.get() {
-                    "Copied!".to_string()
-                } else {
-                    display.clone()
-                }
-            })
-            .text_color(move || {
-                if copied.get() {
-                    theme().foreground
-                } else {
-                    theme().muted_foreground
-                }
-            }),
-        )
-        .on_press(move || {
-            set_clipboard(full_hex.clone());
-            copied.set(true);
-            set_timeout(Duration::from_millis(1500), move || {
-                copied.set(false);
-            });
-        })
-        .role(AccessibilityRole::Button)
-        .label("Click to copy")
-}
-
-/// Truncate a hex string to `max` chars with an ellipsis.
-fn truncate_hex(hex: &str, max: usize) -> String {
-    if hex.len() <= max {
-        hex.to_string()
-    } else {
-        format!("{}\u{2026}", &hex[..max])
-    }
 }
 
 /// The vault screen (ticket 008): create a vault (mints the identity) on
@@ -271,7 +174,7 @@ pub fn vault_screen_view(
                                 .auto_fill(nsh_core::AutoFill::NewPassword)
                                 .placeholder("Confirm password\u{2026}"),
                         )
-                        .child(action_button(
+                        .child(Button::primary(
                             move || {
                                 if creating.get() {
                                     "Creating\u{2026}"
@@ -279,8 +182,6 @@ pub fn vault_screen_view(
                                     "Create Vault"
                                 }
                             },
-                            move || theme().primary,
-                            move || theme().primary_foreground,
                             move || {
                                 let entered = password.get_untracked();
                                 let confirmed = password2.get_untracked();
@@ -412,7 +313,7 @@ pub fn vault_screen_view(
                             .auto_fill(nsh_core::AutoFill::Password)
                             .placeholder("Password\u{2026}"),
                     )
-                    .child(action_button(
+                    .child(Button::primary(
                         move || {
                             if creating.get() {
                                 "Unlocking\u{2026}"
@@ -420,8 +321,6 @@ pub fn vault_screen_view(
                                 "Unlock"
                             }
                         },
-                        move || theme().primary,
-                        move || theme().primary_foreground,
                         move || {
                             let entered = password.get_untracked();
                             if entered.is_empty() {
@@ -507,82 +406,10 @@ pub fn vault_screen_view(
         ))
 }
 
-/// The dashboard: identity, the address book (the synced directory doc),
-/// ticket exchange, named documents.
+/// The dashboard: the tab strip over the active tab's content. The tabs'
+/// state is the shell's ([`Tab`]) — errors surface in the app's notice
+/// layer (the error norms), not in a tab's column.
 #[allow(clippy::too_many_arguments)]
-/// The dashboard's top-level tabs (ticket 001 decision 2 / 003 D3):
-/// Contacts, Documents, Settings — ruled at `yto` and re-ruled
-/// 2026-12-05 (the dashboard's sections re-home under them).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Contacts,
-    Documents,
-    Settings,
-}
-
-impl Tab {
-    const ALL: [Tab; 3] = [Tab::Contacts, Tab::Documents, Tab::Settings];
-
-    fn label(self) -> &'static str {
-        match self {
-            Tab::Contacts => "Contacts",
-            Tab::Documents => "Documents",
-            Tab::Settings => "Settings",
-        }
-    }
-}
-
-/// The dashboard's tab strip: a muted track whose segments press open
-/// one tab's content. The press targets carry the tab roles and selected
-/// states; the selected tab is raised on the background, the others sit
-/// on the track.
-fn tab_strip(active: Signal<Tab>) -> View {
-    view()
-        .flex_row()
-        .p_1()
-        .gap_1()
-        .rounded(px(8.0))
-        .bg(move || theme().muted)
-        .role(AccessibilityRole::Tablist)
-        .children(Tab::ALL.iter().map(move |tab| {
-            let tab = *tab;
-            let is_selected = move || active.get() == tab;
-            view()
-                .px_3()
-                .py_1()
-                .rounded(px(6.0))
-                .role(AccessibilityRole::Tab)
-                .accessibility_state(move || AccessibilityState {
-                    selected: is_selected(),
-                    ..AccessibilityState::default()
-                })
-                .bg(move || {
-                    if is_selected() {
-                        theme().background
-                    } else {
-                        theme().muted
-                    }
-                })
-                .hover(move |s| {
-                    s.bg(move || {
-                        if is_selected() {
-                            theme().background
-                        } else {
-                            theme().accent.opacity(0.35)
-                        }
-                    })
-                })
-                .on_press(move || active.set(tab))
-                .child(text(tab.label()).text_size(px(14.0)).text_color(move || {
-                    if is_selected() {
-                        theme().foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }))
-        }))
-}
-
 pub fn dashboard_view(
     identity: Signal<String>,
     directory: Stored<DirectoryBinding>,
@@ -620,75 +447,77 @@ pub fn dashboard_view(
     view()
         .gap_4()
         // ── Tab strip (ticket 001 decision 2 / 003 D3) ──
+        // ── Errors surface in the app's notice layer (the error norms),
+        // not in a tab's column ──
         .child(tab_strip(active_tab))
-        // ── Error display (global: every tab's failures surface here) ──
-        .child(when(
-            move || error_msg.get().is_some(),
-            move || {
-                view()
-                    .px_4()
-                    .py_2()
-                    .rounded(px(8.0))
-                    .bg(move || theme().destructive)
-                    .child(
-                        text(move || error_msg.get().unwrap_or_default())
-                            .text_color(move || theme().popover_foreground)
-                            .text_size(px(14.0)),
-                    )
-            },
-        ))
         // ── The active tab's content ──
-        .child(dynamic(move || match active_tab.get() {
-            Tab::Contacts => contacts_tab(
-                identity.clone(),
-                directory.clone(),
-                doc_anchors.clone(),
-                sync_handle.clone(),
-                keyhive.clone(),
-                vault_session.clone(),
-                error_msg.clone(),
-                redial_unreachable.clone(),
-                connection_card.clone(),
-                connect_input.clone(),
-                connected_peers.clone(),
-                open_contact.clone(),
-                contact_records.clone(),
-                shared_docs.clone(),
-                telemetry.clone(),
+        // `when` branches: each tab mounts only while it shows; tab state
+        // lives in the shells' signals, so switching back carries values.
+        .child(
+            when(
+                move || active_tab.get() == Tab::Contacts,
+                move || {
+                    contacts_tab(
+                        identity.clone(),
+                        directory.clone(),
+                        doc_anchors.clone(),
+                        sync_handle.clone(),
+                        keyhive.clone(),
+                        vault_session.clone(),
+                        error_msg.clone(),
+                        redial_unreachable.clone(),
+                        connection_card.clone(),
+                        connect_input.clone(),
+                        connected_peers.clone(),
+                        open_contact.clone(),
+                        contact_records.clone(),
+                        shared_docs.clone(),
+                        telemetry.clone(),
+                    )
+                    .into_element()
+                },
             )
-            .into_element(),
-            Tab::Documents => documents_tab(
-                keyhive.clone(),
-                doc_anchors.clone(),
-                doc_handles.clone(),
-                sync_handle.clone(),
-                open_doc.clone(),
-                fetch_input.clone(),
-                vault_session.clone(),
-                error_msg.clone(),
-                namestore.clone(),
-                petname_input.clone(),
-                anchor_input.clone(),
-                member_input.clone(),
-                power_level.clone(),
-                can_edit.clone(),
-                is_admin.clone(),
-                directory.clone(),
-                contact_records.clone(),
-                share_open.clone(),
-                share_rows.clone(),
-                saving.clone(),
-            )
-            .into_element(),
-            Tab::Settings => settings_tab(
-                sync_handle.clone(),
-                vault_session.clone(),
-                keyhive.clone(),
-                error_msg.clone(),
-                rotate_status.clone(),
-            )
-            .into_element(),
-        }))
+            .otherwise(move || {
+                when(
+                    move || active_tab.get() == Tab::Documents,
+                    move || {
+                        documents_tab(
+                            keyhive.clone(),
+                            doc_anchors.clone(),
+                            doc_handles.clone(),
+                            sync_handle.clone(),
+                            open_doc.clone(),
+                            fetch_input.clone(),
+                            vault_session.clone(),
+                            error_msg.clone(),
+                            namestore.clone(),
+                            petname_input.clone(),
+                            anchor_input.clone(),
+                            member_input.clone(),
+                            power_level.clone(),
+                            can_edit.clone(),
+                            is_admin.clone(),
+                            directory.clone(),
+                            contact_records.clone(),
+                            share_open.clone(),
+                            share_rows.clone(),
+                            saving.clone(),
+                        )
+                        .into_element()
+                    },
+                )
+                .otherwise(move || {
+                    settings_tab(
+                        sync_handle.clone(),
+                        vault_session.clone(),
+                        keyhive.clone(),
+                        error_msg.clone(),
+                        rotate_status.clone(),
+                    )
+                    .into_element()
+                })
+            }),
+        )
 }
 
 /// The Contacts tab (ticket 001 decision 2): your identity, the synced
@@ -714,7 +543,7 @@ fn contacts_tab(
     view()
         .gap_4()
         // ── Identity ──
-        .child(section("Identity", {
+        .child(Section::new("Identity").child({
             view()
                 .gap_1()
                 .child(
@@ -725,7 +554,7 @@ fn contacts_tab(
                 .child(hex_text(identity.get(), 16).text_size(px(16.0)))
         }))
         // ── Address Book (the synced directory doc, Q5-a) ──
-        .child(section("Address Book", {
+        .child(Section::new("Address Book").child({
             let connected_peers = connected_peers;
             let error_msg = error_msg;
             // Shared documents (002 mechanics 9): probe the opened contact's
@@ -784,7 +613,7 @@ fn contacts_tab(
             )
         }))
         // ── Connections (p2p): one ticket, one paste flow ──
-        .child(section("Connections", {
+        .child(Section::new("Connections").child({
             let keyhive = keyhive;
             let sync_handle = sync_handle;
             let directory = directory;
@@ -836,7 +665,7 @@ fn documents_tab(
         view()
             .gap_4()
             // ── Documents ──
-            .child(section("Documents", {
+            .child(Section::new("Documents").child({
                 let keyhive = keyhive;
                 let doc_anchors = doc_anchors;
                 let doc_handles = doc_handles;
@@ -856,7 +685,7 @@ fn documents_tab(
                     namestore,
                 )
             }))
-            .child(section("Petnames", {
+            .child(Section::new("Petnames").child({
                 let namestore = namestore;
                 let error_msg = error_msg;
                 petnames_view(petname_input, anchor_input, namestore, error_msg)
@@ -1006,15 +835,14 @@ fn settings_tab(
     error_msg: Signal<Option<String>>,
     rotate_status: Signal<Option<String>>,
 ) -> View {
-    section(
-        "Connection Address",
-        endpoint_settings_view(
+    view().child(
+        Section::new("Connection Address").child(endpoint_settings_view(
             sync_handle,
             vault_session,
             keyhive,
             error_msg,
             rotate_status,
-        ),
+        )),
     )
 }
 
@@ -1047,10 +875,8 @@ fn endpoint_settings_view(
                     })
                     .text_size(px(13.0)),
                 )
-                .child(action_button(
+                .child(Button::secondary(
                     "Get a New Address",
-                    move || theme().secondary,
-                    move || theme().secondary_foreground,
                     {
                         let vault_session = vault_session;
                         let keyhive = keyhive;
@@ -1167,12 +993,9 @@ fn address_book_view(
                     // peer's write): show it; ← Back returns to the list.
                     return view()
                         .gap_2()
-                        .child(action_button(
-                            "← Back",
-                            move || theme().secondary,
-                            move || theme().secondary_foreground,
-                            move || open_contact.set(None),
-                        ))
+                        .child(Button::secondary("← Back", move || {
+                            open_contact.set(None)
+                        }))
                         .child(
                             text("This contact is no longer in the directory.")
                                 .text_size(px(13.0))
@@ -1459,10 +1282,8 @@ fn contact_page(
 
     view()
         .gap_2()
-        .child(action_button(
+        .child(Button::secondary(
             "← Back",
-            move || theme().secondary,
-            move || theme().secondary_foreground,
             move || open_contact.set(None),
         ))
         .child(
@@ -1491,10 +1312,8 @@ fn contact_page(
                 .flex_row()
                 .gap_2()
                 .items_center()
-                .child(action_button(
+                .child(Button::secondary(
                     "Copy Their Ticket",
-                    move || theme().secondary,
-                    move || theme().secondary_foreground,
                     {
                         let raw = record.ticket.clone();
                         move || {
@@ -1504,10 +1323,8 @@ fn contact_page(
                         }
                     },
                 ))
-                .child(action_button(
+                .child(Button::primary(
                     "Redial",
-                    move || theme().primary,
-                    move || theme().primary_foreground,
                     {
                         let directory = directory;
                         let connected_peers = connected_peers;
@@ -1566,10 +1383,8 @@ fn contact_page(
             view()
                 .flex_row()
                 .gap_2()
-                .child(action_button(
+                .child(Button::primary(
                     "Set Petname",
-                    move || theme().primary,
-                    move || theme().primary_foreground,
                     {
                         let directory = directory;
                         let identity_hex = hex_for_set.clone();
@@ -1597,10 +1412,8 @@ fn contact_page(
                         let directory = directory;
                         let identity_hex = hex_for_remove_p.clone();
                         let error_msg = error_msg;
-                        action_button(
+                        Button::secondary(
                             "Remove Petname",
-                            move || theme().secondary,
-                            move || theme().secondary_foreground,
                             move || {
                                 set_field(
                                     &directory,
@@ -1696,10 +1509,8 @@ fn contact_page(
                 .collect::<Vec<_>>(),
         )
         // ── Remove Contact (destructive; confirm → revoke-all → remove) ──
-        .child(action_button(
+        .child(Button::danger(
             "Remove Contact",
-            move || theme().destructive,
-            move || theme().popover_foreground,
             {
                 let directory = directory;
                 let keyhive = keyhive;
@@ -1888,17 +1699,6 @@ fn connected_peers_state(connected_peers: &Signal<Vec<String>>, identity_hex: &s
 }
 
 /// A power level as a label (the shared-documents rows, ticket 002).
-fn power_label(power: Option<keyline::power::Power>) -> String {
-    use keyline::power::Power;
-    match power {
-        Some(Power::Admin) => "Admin".to_string(),
-        Some(Power::Edit) => "Edit".to_string(),
-        Some(Power::Read) => "Read".to_string(),
-        Some(Power::Relay) => "Relay".to_string(),
-        None => "None".to_string(),
-    }
-}
-
 /// A share view's picker row: a directory contact, the committed access
 /// before this Save (`live`), and the picker's current position (`chosen`,
 /// inert until Save — pickers edit freely and one Save applies the diff).
@@ -2029,48 +1829,41 @@ fn share_view(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(action_button(
-                    "Back",
-                    move || theme().secondary,
-                    move || theme().secondary_foreground,
-                    {
-                        let share_rows = share_rows.clone();
-                        let share_open = share_open.clone();
-                        let saving = saving.clone();
-                        move || {
-                            if saving.get_untracked() {
-                                return;
-                            }
-                            let dirty = share_rows
-                                .get_untracked()
-                                .iter()
-                                .any(|row| row.live != row.chosen);
-                            if !dirty {
-                                share_open.set(false);
-                                return;
-                            }
-                            let prompt = alert_dialog()
-                                .title("Discard unsaved changes?")
-                                .description(
-                                    "You have picked access levels that are not applied yet.",
-                                )
-                                .cancel("stay", "Keep editing")
-                                .action("discard", "Discard")
-                                .show();
-                            let share_rows = share_rows.clone();
-                            spawn_detached(async move {
-                                let discard = matches!(
-                                    prompt.await,
-                                    Ok(answer) if answer.action.as_deref() == Some("discard")
-                                );
-                                if discard {
-                                    share_rows.update(|current| current.clear());
-                                    share_open.set(false);
-                                }
-                            });
+                .child(Button::secondary("Back", {
+                    let share_rows = share_rows.clone();
+                    let share_open = share_open.clone();
+                    let saving = saving.clone();
+                    move || {
+                        if saving.get_untracked() {
+                            return;
                         }
-                    },
-                ))
+                        let dirty = share_rows
+                            .get_untracked()
+                            .iter()
+                            .any(|row| row.live != row.chosen);
+                        if !dirty {
+                            share_open.set(false);
+                            return;
+                        }
+                        let prompt = alert_dialog()
+                            .title("Discard unsaved changes?")
+                            .description("You have picked access levels that are not applied yet.")
+                            .cancel("stay", "Keep editing")
+                            .action("discard", "Discard")
+                            .show();
+                        let share_rows = share_rows.clone();
+                        spawn_detached(async move {
+                            let discard = matches!(
+                                prompt.await,
+                                Ok(answer) if answer.action.as_deref() == Some("discard")
+                            );
+                            if discard {
+                                share_rows.update(|current| current.clear());
+                                share_open.set(false);
+                            }
+                        });
+                    }
+                }))
                 .child(
                     text("Share this document")
                         .text_size(px(15.0))
@@ -2085,12 +1878,10 @@ fn share_view(
                             .text_color(move || theme().destructive)
                     },
                 ))
-                .child(action_button(
+                .child(Button::primary(
                     move || {
                         if saving.get() { "Saving…" } else { "Save" }
                     },
-                    move || theme().primary,
-                    move || theme().primary_foreground,
                     {
                         let keyhive = keyhive.clone();
                         let doc_anchors = doc_anchors.clone();
@@ -2373,31 +2164,16 @@ fn access_picker_buttons(
         .map(|(label, level)| {
             let is_selected = chosen == level;
             let share_rows = share_rows.clone();
-            action_button(
-                label,
-                move || {
-                    if is_selected {
-                        theme().primary
-                    } else {
-                        theme().muted
+            Button::primary(label, move || {
+                share_rows.update(|current| {
+                    if let Some(row) = current.get_mut(row_index) {
+                        row.chosen = level;
                     }
-                },
-                move || {
-                    if is_selected {
-                        theme().primary_foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                },
-                move || {
-                    share_rows.update(|current| {
-                        if let Some(row) = current.get_mut(row_index) {
-                            row.chosen = level;
-                        }
-                    });
-                },
-            )
+                });
+            })
+            .selected_when(is_selected)
         })
+        .map(|button| view().child(button))
         .collect()
 }
 
@@ -2496,80 +2272,68 @@ fn documents_view(
                 .text_size(px(14.0))
                 .text_color(move || theme().muted_foreground),
         )
-        .child(action_button(
-            "Generate Document",
-            move || theme().primary,
-            move || theme().primary_foreground,
-            {
-                let keyhive = keyhive;
-                let doc_anchors = doc_anchors;
-                let doc_handles = doc_handles;
-                let sync_handle = sync_handle;
-                let error_msg = error_msg;
-                let vault_session = vault_session;
-                move || {
-                    let handle = keyhive.with(|kh| kh.clone());
-                    if let Some(h) = handle {
-                        spawn_detached(async move {
-                            // Q3 two-phase seeding: the anchor commit (blake3 of
-                            // the fresh empty doc's blob) seeds the document's
-                            // initial content heads, then the anchor is published.
-                            let doc_handle = DocHandle::new();
-                            let anchor_bytes = doc_handle.read(|am| am.save());
-                            let digest = blake3::hash(&anchor_bytes);
-                            let seed = subduction_keyhive::change_id::ChangeId::new(
-                                sedimentree_core::loose_commit::id::CommitId::new(
-                                    *digest.as_bytes(),
-                                ),
-                            );
-                            match h.create_document(&[seed]).await {
-                                Ok(doc_id_hex) => {
-                                    // Creating the doc minted its content keys
-                                    // and CGKA ops: seal a fresh archive snapshot
-                                    // now (ticket 008) — without it the keys are
-                                    // lost if the app exits before the 20s
-                                    // fallback tick, and the doc never
-                                    // materializes next session.
-                                    crate::spawn_vault_snapshot(vault_session.clone(), keyhive);
-                                    match onomancy::hex_to_doc_anchor(&doc_id_hex) {
-                                        Ok(a) => {
-                                            doc_anchors
-                                                .update(|v| v.push(format!("automerge:{a}")));
-                                            // Publish the empty-snapshot anchor
-                                            // so peers can fetch before the
-                                            // first edit, then track heads.
-                                            // (doc_handle was built first above:
-                                            // its save() seeded the keyhive doc.)
-                                            let sh = sync_handle.with(|s| s.clone());
-                                            if let Some(sh) = sh {
-                                                let sed_id =
-                                                    crate::sync::hex_to_sed_id(&doc_id_hex);
-                                                let doc = doc_handle.read(|am| am.clone());
-                                                if let Err(e) =
-                                                    sh.publish_document(&doc, sed_id, &[]).await
-                                                {
-                                                    tracing::warn!(
-                                                        ?e,
-                                                        "failed to publish document"
-                                                    );
-                                                } else {
-                                                    doc_handle.set_published_heads(
-                                                        doc_handle.read(|am| am.get_heads()),
-                                                    );
-                                                }
+        .child(Button::primary("Generate Document", {
+            let keyhive = keyhive;
+            let doc_anchors = doc_anchors;
+            let doc_handles = doc_handles;
+            let sync_handle = sync_handle;
+            let error_msg = error_msg;
+            let vault_session = vault_session;
+            move || {
+                let handle = keyhive.with(|kh| kh.clone());
+                if let Some(h) = handle {
+                    spawn_detached(async move {
+                        // Q3 two-phase seeding: the anchor commit (blake3 of
+                        // the fresh empty doc's blob) seeds the document's
+                        // initial content heads, then the anchor is published.
+                        let doc_handle = DocHandle::new();
+                        let anchor_bytes = doc_handle.read(|am| am.save());
+                        let digest = blake3::hash(&anchor_bytes);
+                        let seed = subduction_keyhive::change_id::ChangeId::new(
+                            sedimentree_core::loose_commit::id::CommitId::new(*digest.as_bytes()),
+                        );
+                        match h.create_document(&[seed]).await {
+                            Ok(doc_id_hex) => {
+                                // Creating the doc minted its content keys
+                                // and CGKA ops: seal a fresh archive snapshot
+                                // now (ticket 008) — without it the keys are
+                                // lost if the app exits before the 20s
+                                // fallback tick, and the doc never
+                                // materializes next session.
+                                crate::spawn_vault_snapshot(vault_session.clone(), keyhive);
+                                match onomancy::hex_to_doc_anchor(&doc_id_hex) {
+                                    Ok(a) => {
+                                        doc_anchors.update(|v| v.push(format!("automerge:{a}")));
+                                        // Publish the empty-snapshot anchor
+                                        // so peers can fetch before the
+                                        // first edit, then track heads.
+                                        // (doc_handle was built first above:
+                                        // its save() seeded the keyhive doc.)
+                                        let sh = sync_handle.with(|s| s.clone());
+                                        if let Some(sh) = sh {
+                                            let sed_id = crate::sync::hex_to_sed_id(&doc_id_hex);
+                                            let doc = doc_handle.read(|am| am.clone());
+                                            if let Err(e) =
+                                                sh.publish_document(&doc, sed_id, &[]).await
+                                            {
+                                                tracing::warn!(?e, "failed to publish document");
+                                            } else {
+                                                doc_handle.set_published_heads(
+                                                    doc_handle.read(|am| am.get_heads()),
+                                                );
                                             }
-                                            doc_handles.with(|v| v.push(doc_handle));
                                         }
-                                        Err(e) => error_msg.set(Some(e.to_string())),
+                                        doc_handles.with(|v| v.push(doc_handle));
                                     }
+                                    Err(e) => error_msg.set(Some(e.to_string())),
                                 }
-                                Err(e) => error_msg.set(Some(e.to_string())),
                             }
-                        });
-                    }
+                            Err(e) => error_msg.set(Some(e.to_string())),
+                        }
+                    });
                 }
-            },
-        ))
+            }
+        }))
         .child(when(
             move || !doc_anchors.get().is_empty(),
             move || {
@@ -2634,14 +2398,9 @@ fn documents_view(
                                                 .text_color(move || theme().accent),
                                             ),
                                     )
-                                    .child(action_button(
-                                        "Copy",
-                                        move || theme().secondary,
-                                        move || theme().secondary_foreground,
-                                        move || {
-                                            set_clipboard(a_for_copy.clone());
-                                        },
-                                    ))
+                                    .child(Button::secondary("Copy", move || {
+                                        set_clipboard(a_for_copy.clone());
+                                    }))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -2651,66 +2410,59 @@ fn documents_view(
         .child(
             input_field(fetch_input).placeholder("Paste a doc anchor to fetch (automerge:...)..."),
         )
-        .child(action_button(
-            "Fetch Document",
-            move || theme().secondary,
-            move || theme().secondary_foreground,
-            {
-                let sync_handle = sync_handle;
-                let doc_anchors = doc_anchors;
-                let doc_handles = doc_handles;
-                let fetch_input = fetch_input;
-                let error_msg = error_msg;
-                move || {
-                    let raw = fetch_input.get_untracked();
-                    if raw.is_empty() {
-                        return;
-                    }
-                    let sh = sync_handle.with(|s| s.clone());
-                    if let Some(sh) = sh {
-                        spawn_detached(async move {
-                            // Parse the anchor to get the doc ID.
-                            match onomancy::parse_anchor(&raw) {
-                                Ok(anchor) => {
-                                    // The doc anchor's verifying key bytes are the sedimentree ID.
-                                    let key_bytes = anchor.verifying_key().to_bytes();
-                                    let sed_id =
-                                        sedimentree_core::id::SedimentreeId::new(key_bytes);
-                                    tracing::info!(?sed_id, "fetch: fetching document");
-                                    // Retry a few times: the grant's certificates and the
-                                    // CGKA invitation may still be converging over the SUK
-                                    // keyhive arm (007); each attempt re-pokes the event
-                                    // sync before collecting.
-                                    match sh
-                                        .fetch_document_with_retry(
-                                            sed_id,
-                                            5,
-                                            std::time::Duration::from_secs(1),
-                                        )
-                                        .await
-                                    {
-                                        Ok(Some(doc)) => {
-                                            let handle = DocHandle::from_doc(doc);
-                                            doc_handles.with(|v| v.push(handle));
-                                            doc_anchors.update(|v| v.push(raw.clone()));
-                                            fetch_input.set(String::new());
-                                        }
-                                        Ok(None) => {
-                                            error_msg.set(Some(
-                                                "document not found on any connected peer"
-                                                    .to_string(),
-                                            ));
-                                        }
-                                        Err(e) => error_msg.set(Some(e.to_string())),
-                                    }
-                                }
-                                Err(e) => error_msg.set(Some(e.to_string())),
-                            }
-                        });
-                    }
+        .child(Button::secondary("Fetch Document", {
+            let sync_handle = sync_handle;
+            let doc_anchors = doc_anchors;
+            let doc_handles = doc_handles;
+            let fetch_input = fetch_input;
+            let error_msg = error_msg;
+            move || {
+                let raw = fetch_input.get_untracked();
+                if raw.is_empty() {
+                    return;
                 }
-            },
-        ))
+                let sh = sync_handle.with(|s| s.clone());
+                if let Some(sh) = sh {
+                    spawn_detached(async move {
+                        // Parse the anchor to get the doc ID.
+                        match onomancy::parse_anchor(&raw) {
+                            Ok(anchor) => {
+                                // The doc anchor's verifying key bytes are the sedimentree ID.
+                                let key_bytes = anchor.verifying_key().to_bytes();
+                                let sed_id = sedimentree_core::id::SedimentreeId::new(key_bytes);
+                                tracing::info!(?sed_id, "fetch: fetching document");
+                                // Retry a few times: the grant's certificates and the
+                                // CGKA invitation may still be converging over the SUK
+                                // keyhive arm (007); each attempt re-pokes the event
+                                // sync before collecting.
+                                match sh
+                                    .fetch_document_with_retry(
+                                        sed_id,
+                                        5,
+                                        std::time::Duration::from_secs(1),
+                                    )
+                                    .await
+                                {
+                                    Ok(Some(doc)) => {
+                                        let handle = DocHandle::from_doc(doc);
+                                        doc_handles.with(|v| v.push(handle));
+                                        doc_anchors.update(|v| v.push(raw.clone()));
+                                        fetch_input.set(String::new());
+                                    }
+                                    Ok(None) => {
+                                        error_msg.set(Some(
+                                            "document not found on any connected peer".to_string(),
+                                        ));
+                                    }
+                                    Err(e) => error_msg.set(Some(e.to_string())),
+                                }
+                            }
+                            Err(e) => error_msg.set(Some(e.to_string())),
+                        }
+                    });
+                }
+            }
+        }))
 }
 
 fn petnames_view(
@@ -2728,36 +2480,31 @@ fn petnames_view(
         )
         .child(input_field(petname_input).placeholder("Petname (e.g. alice, team/blog)..."))
         .child(input_field(anchor_input).placeholder("Doc anchor (automerge:...)..."))
-        .child(action_button(
-            "Assign Petname",
-            move || theme().primary,
-            move || theme().primary_foreground,
-            {
-                let namestore = namestore;
-                let petname_input = petname_input;
-                let anchor_input = anchor_input;
-                let error_msg = error_msg;
-                move || {
-                    let petname = petname_input.get_untracked();
-                    let anchor_str = anchor_input.get_untracked();
-                    if petname.is_empty() || anchor_str.is_empty() {
-                        return;
-                    }
-                    let ns = namestore.with(|ns| ns.clone());
-                    match onomancy::parse_anchor(&anchor_str) {
-                        Ok(anchor) => {
-                            if let Err(e) = ns.pin(&petname, &anchor) {
-                                error_msg.set(Some(e.to_string()));
-                            } else {
-                                petname_input.set(String::new());
-                                anchor_input.set(String::new());
-                            }
-                        }
-                        Err(e) => error_msg.set(Some(e.to_string())),
-                    }
+        .child(Button::primary("Assign Petname", {
+            let namestore = namestore;
+            let petname_input = petname_input;
+            let anchor_input = anchor_input;
+            let error_msg = error_msg;
+            move || {
+                let petname = petname_input.get_untracked();
+                let anchor_str = anchor_input.get_untracked();
+                if petname.is_empty() || anchor_str.is_empty() {
+                    return;
                 }
-            },
-        ))
+                let ns = namestore.with(|ns| ns.clone());
+                match onomancy::parse_anchor(&anchor_str) {
+                    Ok(anchor) => {
+                        if let Err(e) = ns.pin(&petname, &anchor) {
+                            error_msg.set(Some(e.to_string()));
+                        } else {
+                            petname_input.set(String::new());
+                            anchor_input.set(String::new());
+                        }
+                    }
+                    Err(e) => error_msg.set(Some(e.to_string())),
+                }
+            }
+        }))
         .child(when(
             move || {
                 let entries_signal = namestore.with(|ns| ns.entries());
@@ -2820,25 +2567,20 @@ fn connections_view(
         // Your ticket is the ONLY card (ticket 003): regenerate to pick up
         // a rotated endpoint — a fresh ticket moves any peer's re-dial
         // onto the newest address.
-        .child(action_button(
-            "Generate My Ticket",
-            move || theme().secondary,
-            move || theme().secondary_foreground,
-            {
-                let sync_handle = sync_handle;
-                let connection_card = connection_card;
-                let error_msg = error_msg;
-                move || {
-                    let Some(sh) = sync_handle.with(|s| s.clone()) else {
-                        error_msg.set(Some(
-                            "the ticket is ready once the app finishes opening".to_string(),
-                        ));
-                        return;
-                    };
-                    connection_card.set(sh.connection_card().to_string());
-                }
-            },
-        ))
+        .child(Button::secondary("Generate My Ticket", {
+            let sync_handle = sync_handle;
+            let connection_card = connection_card;
+            let error_msg = error_msg;
+            move || {
+                let Some(sh) = sync_handle.with(|s| s.clone()) else {
+                    error_msg.set(Some(
+                        "the ticket is ready once the app finishes opening".to_string(),
+                    ));
+                    return;
+                };
+                connection_card.set(sh.connection_card().to_string());
+            }
+        }))
         .child(when(
             move || !connection_card.get().is_empty(),
             move || {
@@ -2857,122 +2599,117 @@ fn connections_view(
         // automatically (the fresh ticket re-aims the redial); a first
         // sighting asks before adding and connecting, per the ruling.
         .child(input_field(connect_input).placeholder("Paste a ticket..."))
-        .child(action_button(
-            "Connect",
-            move || theme().primary,
-            move || theme().primary_foreground,
-            {
-                let sync_handle = sync_handle;
-                let directory = directory;
-                let connect_input = connect_input;
-                let connected_peers = connected_peers;
-                let keyhive = keyhive;
-                let error_msg = error_msg;
-                move || {
-                    let raw = connect_input.get_untracked();
-                    if raw.is_empty() {
-                        return;
-                    }
-                    let Ok(card) = ConnectionCard::from_str(&raw) else {
-                        error_msg.set(Some("could not parse the ticket".to_string()));
-                        return;
+        .child(Button::primary("Connect", {
+            let sync_handle = sync_handle;
+            let directory = directory;
+            let connect_input = connect_input;
+            let connected_peers = connected_peers;
+            let keyhive = keyhive;
+            let error_msg = error_msg;
+            move || {
+                let raw = connect_input.get_untracked();
+                if raw.is_empty() {
+                    return;
+                }
+                let Ok(card) = ConnectionCard::from_str(&raw) else {
+                    error_msg.set(Some("could not parse the ticket".to_string()));
+                    return;
+                };
+                tracing::info!(endpoints = ?card.endpoints, "connect: parsed ticket");
+                let sh = sync_handle.with(|s| s.clone());
+                if sh.is_none() {
+                    error_msg.set(Some(
+                        "connecting is ready once the app finishes opening".to_string(),
+                    ));
+                    return;
+                }
+                let known = directory.with(|d| {
+                    d.contacts()
+                        .get()
+                        .iter()
+                        .any(|r| r.identity_hex == card.keyhive_id)
+                });
+                if known {
+                    // Already a Contact: connect right away; the fresh
+                    // ticket keeps the redial on the newest endpoint.
+                    let record = ContactRecord {
+                        identity_hex: card.keyhive_id.clone(),
+                        ticket: Some(raw.clone()),
+                        display_name: None,
+                        petname: None,
+                        phone: None,
+                        email: None,
+                        notes: None,
+                        pending_shares: None,
                     };
-                    tracing::info!(endpoints = ?card.endpoints, "connect: parsed ticket");
-                    let sh = sync_handle.with(|s| s.clone());
-                    if sh.is_none() {
-                        error_msg.set(Some(
-                            "connecting is ready once the app finishes opening".to_string(),
-                        ));
-                        return;
+                    if let Err(e) = directory.with(|d| d.add_contact(record)) {
+                        error_msg.set(Some(e.to_string()));
                     }
-                    let known = directory.with(|d| {
-                        d.contacts()
-                            .get()
-                            .iter()
-                            .any(|r| r.identity_hex == card.keyhive_id)
-                    });
-                    if known {
-                        // Already a Contact: connect right away; the fresh
-                        // ticket keeps the redial on the newest endpoint.
-                        let record = ContactRecord {
-                            identity_hex: card.keyhive_id.clone(),
-                            ticket: Some(raw.clone()),
-                            display_name: None,
-                            petname: None,
-                            phone: None,
-                            email: None,
-                            notes: None,
-                            pending_shares: None,
-                        };
-                        if let Err(e) = directory.with(|d| d.add_contact(record)) {
-                            error_msg.set(Some(e.to_string()));
-                        }
-                        connect_and_record(
-                            sh.expect("checked above"),
-                            card,
-                            directory.clone(),
-                            connected_peers.clone(),
-                            connect_input,
-                            vault_session.clone(),
-                            keyhive.clone(),
-                            error_msg,
-                            redial_unreachable,
-                        );
-                        return;
-                    }
-                    // First sighting of this Keyhive identity: ask before
-                    // adding, per the ticket ruling.
-                    let prompt = alert_dialog()
-                        .title("Add this Contact?")
-                        .description(format!(
-                            "This ticket claims Keyhive identity {}…",
-                            &card.keyhive_id[..12.min(card.keyhive_id.len())]
-                        ))
-                        .cancel("cancel", "No")
-                        .action("add", "Yes, add and connect")
-                        .show();
-                    spawn_detached(async move {
-                        let answer = match prompt.await {
-                            Ok(answer) => answer,
-                            Err(e) => {
-                                error_msg.set(Some(format!("add-contact prompt failed: {e}")));
-                                return;
-                            }
-                        };
-                        if answer.action.as_deref() != Some("add") {
+                    connect_and_record(
+                        sh.expect("checked above"),
+                        card,
+                        directory.clone(),
+                        connected_peers.clone(),
+                        connect_input,
+                        vault_session.clone(),
+                        keyhive.clone(),
+                        error_msg,
+                        redial_unreachable,
+                    );
+                    return;
+                }
+                // First sighting of this Keyhive identity: ask before
+                // adding, per the ticket ruling.
+                let prompt = alert_dialog()
+                    .title("Add this Contact?")
+                    .description(format!(
+                        "This ticket claims Keyhive identity {}…",
+                        &card.keyhive_id[..12.min(card.keyhive_id.len())]
+                    ))
+                    .cancel("cancel", "No")
+                    .action("add", "Yes, add and connect")
+                    .show();
+                spawn_detached(async move {
+                    let answer = match prompt.await {
+                        Ok(answer) => answer,
+                        Err(e) => {
+                            error_msg.set(Some(format!("add-contact prompt failed: {e}")));
                             return;
                         }
-                        let record = ContactRecord {
-                            identity_hex: card.keyhive_id.clone(),
-                            ticket: Some(raw.clone()),
-                            display_name: None,
-                            petname: None,
-                            phone: None,
-                            email: None,
-                            notes: None,
-                            pending_shares: None,
-                        };
-                        if let Err(e) = directory.with(|d| d.add_contact(record)) {
-                            error_msg.set(Some(e.to_string()));
-                        }
-                        connect_and_record(
-                            sync_handle
-                                .with(|s| s.clone())
-                                .expect("sync handle missing after the prompt"),
-                            card,
-                            directory.clone(),
-                            connected_peers,
-                            connect_input,
-                            vault_session.clone(),
-                            keyhive.clone(),
-                            error_msg,
-                            redial_unreachable,
-                        )
-                        .await;
-                    });
-                }
-            },
-        ))
+                    };
+                    if answer.action.as_deref() != Some("add") {
+                        return;
+                    }
+                    let record = ContactRecord {
+                        identity_hex: card.keyhive_id.clone(),
+                        ticket: Some(raw.clone()),
+                        display_name: None,
+                        petname: None,
+                        phone: None,
+                        email: None,
+                        notes: None,
+                        pending_shares: None,
+                    };
+                    if let Err(e) = directory.with(|d| d.add_contact(record)) {
+                        error_msg.set(Some(e.to_string()));
+                    }
+                    connect_and_record(
+                        sync_handle
+                            .with(|s| s.clone())
+                            .expect("sync handle missing after the prompt"),
+                        card,
+                        directory.clone(),
+                        connected_peers,
+                        connect_input,
+                        vault_session.clone(),
+                        keyhive.clone(),
+                        error_msg,
+                        redial_unreachable,
+                    )
+                    .await;
+                });
+            }
+        }))
         .child(when(
             move || !connected_peers.get().is_empty(),
             move || {
@@ -3155,22 +2892,12 @@ fn typed_editor_view(
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(action_button(
-                    "Back",
-                    move || theme().secondary,
-                    move || theme().secondary_foreground,
-                    move || open_doc.set(None),
-                ))
+                .child(Button::secondary("Back", move || open_doc.set(None)))
                 .child(when(
                     move || is_admin.get(),
                     move || {
                         let on_share = on_share.clone();
-                        action_button(
-                            "Share",
-                            move || theme().secondary,
-                            move || theme().secondary_foreground,
-                            on_share,
-                        )
+                        Button::secondary("Share", on_share)
                     },
                 ))
                 .child(
@@ -3269,78 +2996,22 @@ fn typed_editor_view(
                     view()
                         .flex_row()
                         .gap_2()
-                        .child(action_button(
-                            "Relay",
-                            move || {
-                                if power_level.get() == "relay" {
-                                    theme().primary
-                                } else {
-                                    theme().muted
-                                }
-                            },
-                            move || {
-                                if power_level.get() == "relay" {
-                                    theme().primary_foreground
-                                } else {
-                                    theme().muted_foreground
-                                }
-                            },
-                            move || power_level.set("relay".to_string()),
-                        ))
-                        .child(action_button(
-                            "Read",
-                            move || {
-                                if power_level.get() == "read" {
-                                    theme().primary
-                                } else {
-                                    theme().muted
-                                }
-                            },
-                            move || {
-                                if power_level.get() == "read" {
-                                    theme().primary_foreground
-                                } else {
-                                    theme().muted_foreground
-                                }
-                            },
-                            move || power_level.set("read".to_string()),
-                        ))
-                        .child(action_button(
-                            "Edit",
-                            move || {
-                                if power_level.get() == "edit" {
-                                    theme().primary
-                                } else {
-                                    theme().muted
-                                }
-                            },
-                            move || {
-                                if power_level.get() == "edit" {
-                                    theme().primary_foreground
-                                } else {
-                                    theme().muted_foreground
-                                }
-                            },
-                            move || power_level.set("edit".to_string()),
-                        ))
-                        .child(action_button(
-                            "Admin",
-                            move || {
-                                if power_level.get() == "admin" {
-                                    theme().primary
-                                } else {
-                                    theme().muted
-                                }
-                            },
-                            move || {
-                                if power_level.get() == "admin" {
-                                    theme().primary_foreground
-                                } else {
-                                    theme().muted_foreground
-                                }
-                            },
-                            move || power_level.set("admin".to_string()),
-                        )),
+                        .child(
+                            Button::primary("Relay", move || power_level.set("relay".to_string()))
+                                .selected_when(move || power_level.get() == "relay"),
+                        )
+                        .child(
+                            Button::primary("Read", move || power_level.set("read".to_string()))
+                                .selected_when(move || power_level.get() == "read"),
+                        )
+                        .child(
+                            Button::primary("Edit", move || power_level.set("edit".to_string()))
+                                .selected_when(move || power_level.get() == "edit"),
+                        )
+                        .child(
+                            Button::primary("Admin", move || power_level.set("admin".to_string()))
+                                .selected_when(move || power_level.get() == "admin"),
+                        ),
                 )
                 .child({
                     let keyhive = keyhive;
@@ -3350,51 +3021,45 @@ fn typed_editor_view(
                     let can_edit = can_edit;
                     let vault_session = vault_session;
                     let error_msg = error_msg;
-                    action_button(
-                        "Grant Access",
-                        move || theme().primary,
-                        move || theme().primary_foreground,
-                        move || {
-                            let member = member_input.get_untracked();
-                            if member.is_empty() {
-                                return;
-                            }
-                            let power = match power_level.get_untracked().as_str() {
-                                "admin" => keyline::power::Power::Admin,
-                                "edit" => keyline::power::Power::Edit,
-                                "relay" => keyline::power::Power::Relay,
-                                _ => keyline::power::Power::Read,
-                            };
-                            let anchor_str =
-                                doc_anchors.get().get(idx).cloned().unwrap_or_default();
-                            let doc_hex = onomancy::parse_anchor(&anchor_str)
-                                .ok()
-                                .map(|a| hex::encode(a.verifying_key().to_bytes()))
-                                .unwrap_or_default();
-                            let kh = keyhive.with(|k| k.clone());
-                            if let Some(kh) = kh {
-                                spawn_detached(async move {
-                                    match kh.add_member(&member, &doc_hex, power).await {
-                                        Ok(()) => {
-                                            member_input.set(String::new());
-                                            // A self-grant changes the editor guard.
-                                            recompute_can_edit(
-                                                keyhive.clone(),
-                                                doc_anchors,
-                                                idx,
-                                                can_edit,
-                                            );
-                                            // Membership change: snapshot the
-                                            // certificate set + CGKA ops into the
-                                            // vault (ticket 008 Q3).
-                                            crate::spawn_vault_snapshot(vault_session, keyhive);
-                                        }
-                                        Err(e) => error_msg.set(Some(e.to_string())),
+                    Button::primary("Grant Access", move || {
+                        let member = member_input.get_untracked();
+                        if member.is_empty() {
+                            return;
+                        }
+                        let power = match power_level.get_untracked().as_str() {
+                            "admin" => keyline::power::Power::Admin,
+                            "edit" => keyline::power::Power::Edit,
+                            "relay" => keyline::power::Power::Relay,
+                            _ => keyline::power::Power::Read,
+                        };
+                        let anchor_str = doc_anchors.get().get(idx).cloned().unwrap_or_default();
+                        let doc_hex = onomancy::parse_anchor(&anchor_str)
+                            .ok()
+                            .map(|a| hex::encode(a.verifying_key().to_bytes()))
+                            .unwrap_or_default();
+                        let kh = keyhive.with(|k| k.clone());
+                        if let Some(kh) = kh {
+                            spawn_detached(async move {
+                                match kh.add_member(&member, &doc_hex, power).await {
+                                    Ok(()) => {
+                                        member_input.set(String::new());
+                                        // A self-grant changes the editor guard.
+                                        recompute_can_edit(
+                                            keyhive.clone(),
+                                            doc_anchors,
+                                            idx,
+                                            can_edit,
+                                        );
+                                        // Membership change: snapshot the
+                                        // certificate set + CGKA ops into the
+                                        // vault (ticket 008 Q3).
+                                        crate::spawn_vault_snapshot(vault_session, keyhive);
                                     }
-                                });
-                            }
-                        },
-                    )
+                                    Err(e) => error_msg.set(Some(e.to_string())),
+                                }
+                            });
+                        }
+                    })
                 }),
         )
 }
