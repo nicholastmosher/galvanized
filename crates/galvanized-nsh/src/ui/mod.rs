@@ -5,6 +5,7 @@
 
 mod block_editor;
 mod controls;
+mod notices;
 mod parts;
 mod shell;
 mod state;
@@ -12,9 +13,10 @@ mod state;
 pub(crate) use self::{
     block_editor::{blocks_to_doc, build_session, doc_to_blocks},
     controls::Button,
+    notices::notices_layer,
     parts::{
-        Notice, Section, badge, badge_accent, badge_doc, field_input as input_field, hex_text,
-        power_label, truncate_hex,
+        Section, badge, badge_accent, badge_doc, field_input as input_field, hex_text, power_label,
+        truncate_hex,
     },
     shell::Tab,
     state::{AppUi, app_ui},
