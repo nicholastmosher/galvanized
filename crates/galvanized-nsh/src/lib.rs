@@ -1015,19 +1015,22 @@ pub fn App() -> impl IntoElement {
                 .flex_1()
                 .bg(move || theme().background)
                 .text_color(move || theme().foreground)
+                // No whole-screen scroll: the vault keeps its own scroll
+                // here; the dashboard's shell (shell.rs) scrolls only its
+                // pane, so the tab strip / sidebar stay put (step 7).
                 .child(
-                    scroll().flex_1().child(
-                        view().gap_4().px_6().py_4().child(
-                            when(
-                                move || identity.get().is_empty(),
-                                // Vault screens (ticket 008): create or unlock,
-                                // then the session boots and the dashboard shows.
-                                // Both self-serve the app state from context.
-                                move || vault_screen_view(),
-                            )
-                            .otherwise(move || dashboard_view()),
-                        ),
-                    ),
+                    when(
+                        move || identity.get().is_empty(),
+                        // Vault screens (ticket 008): create or unlock,
+                        // then the session boots and the dashboard shows.
+                        // Both self-serve the app state from context.
+                        move || {
+                            scroll()
+                                .flex_1()
+                                .child(view().gap_4().px_6().py_4().child(vault_screen_view()))
+                        },
+                    )
+                    .otherwise(move || dashboard_view()),
                 )
                 // The error norms: the session's failures surface as a floating
                 // dismissible notice over the scroll (absolute, so it stays put).

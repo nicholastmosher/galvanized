@@ -11,7 +11,7 @@ mod state;
 pub(crate) use self::{
     controls::Button,
     parts::{Notice, Section, field_input as input_field, hex_text, power_label, truncate_hex},
-    shell::{Tab, tab_strip},
+    shell::Tab,
     state::{AppUi, app_ui},
 };
 
@@ -410,35 +410,31 @@ pub fn vault_screen_view() -> View {
         ))
 }
 
-/// The dashboard: the tab strip over the active tab's content. The tabs'
-/// state is the shell's ([`Tab`]) — errors surface in the app's notice
-/// layer (the error norms), not in a tab's column.
-#[allow(clippy::too_many_arguments)]
+/// The dashboard: the shell laid out for the window width (the tab strip
+/// on phones, the sidebar workspace at desktop widths, scroll only on the
+/// region that overflows) over the active tab's content, which enters with
+/// the motion pass's staggered-by-mount entrance. The tabs' state is the
+/// shell's ([`Tab`]) — errors surface in the app's notice layer (the error
+/// norms), not in a tab's column.
 pub fn dashboard_view() -> View {
-    let app_ui = app_ui();
-    let AppUi { active_tab, .. } = app_ui.clone();
-    view()
-        .gap_4()
-        // ── Tab strip (ticket 001 decision 2 / 003 D3) ──
-        // ── Errors surface in the app's notice layer (the error norms),
-        // not in a tab's column ──
-        .child(tab_strip(active_tab))
-        // ── The active tab's content ──
-        // `when` branches: each tab mounts only while it shows; tab state
-        // lives in the shells' signals, so switching back carries values.
-        .child(
-            when(
-                move || active_tab.get() == Tab::Contacts,
-                move || contacts_tab().into_element(),
-            )
-            .otherwise(move || {
-                when(
-                    move || active_tab.get() == Tab::Documents,
-                    move || documents_tab().into_element(),
-                )
-                .otherwise(move || settings_tab().into_element())
-            }),
+    let active_tab = app_ui().active_tab;
+    // Tab state lives in the shell's signal, so switching back carries
+    // values; each tab enters with the motion pass's entrance while it
+    // mounts.
+    let content = view().child(
+        when(
+            move || active_tab.get() == Tab::Contacts,
+            move || shell::entered(contacts_tab()).into_element(),
         )
+        .otherwise(move || {
+            when(
+                move || active_tab.get() == Tab::Documents,
+                move || shell::entered(documents_tab()).into_element(),
+            )
+            .otherwise(move || shell::entered(settings_tab()).into_element())
+        }),
+    );
+    shell::dashboard_shell(content)
 }
 
 /// The Contacts tab (ticket 001 decision 2): your identity, the synced

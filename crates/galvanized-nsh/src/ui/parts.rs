@@ -226,7 +226,21 @@ impl IntoElement for Notice {
             on_dismiss,
             root,
         } = self;
-        root.gap_2()
+        // The notice's entrance (motion pass): it rises from below its
+        // final place with a fade, one ease-out, under a quarter second;
+        // reduced motion puts it there at once.
+        let fade = animated_value(0.0);
+        let rise = animated_value(8.0);
+        if reduce_motion() {
+            fade.set(1.0);
+            rise.set(0.0);
+        } else {
+            fade.timing(1.0, super::shell::ENTER_MS, Easing::EaseOut);
+            rise.timing(0.0, super::shell::ENTER_MS, Easing::EaseOut);
+        }
+        root.bind_opacity(&fade)
+            .bind_translate_y(&rise)
+            .gap_2()
             .absolute()
             .bottom(px(20.0))
             .right(px(20.0))
