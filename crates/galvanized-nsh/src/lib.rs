@@ -605,6 +605,36 @@ fn spawn_session_boot(
                     directory.with(|b| b.set_doc(doc));
                 }
 
+                // Special-document republish (Q5-a): when the synced
+                // namestore or directory doc changes locally (a pin, an
+                // added contact), republish its delta so peers converge —
+                // and re-seal the vault, since sealing may rotate the doc's
+                // CGKA keys. Registered here, AFTER the docs are bound: the
+                // Stored read in `current_doc` is untracked, so an effect
+                // registered before boot would never see the doc arrive and
+                // never fire (petnames/contacts were lost across
+                // restarts).
+                spawn_special_republish_effect(
+                    sync_handle.clone(),
+                    vault_session.clone(),
+                    keyhive.clone(),
+                    "namestore",
+                    {
+                        let namestore = namestore.clone();
+                        move || namestore.with(|b| b.doc().cloned())
+                    },
+                );
+                spawn_special_republish_effect(
+                    sync_handle.clone(),
+                    vault_session.clone(),
+                    keyhive.clone(),
+                    "directory",
+                    {
+                        let directory = directory.clone();
+                        move || directory.with(|b| b.doc().cloned())
+                    },
+                );
+
                 // Warm re-dial (Q5-a): dial every directory contact that
                 // stored a connection card. Best-effort — the shared dial
                 // bookkeeping re-aims stored tickets, tracks reachability,
@@ -756,31 +786,11 @@ pub fn App() -> impl IntoElement {
 
     // Channel(s) for connection notifications (accept loop → UI).
     // the introduction gate (accept loop → UI decision per connection).
-    // Special-document republish (Q5-a): when the synced namestore or
-    // directory doc changes locally (a pin, an added contact), republish
-    // its delta so peers converge — and re-seal the vault, since sealing
-    // may rotate the doc's CGKA keys. No-op while the bindings are
-    // disowned (before boot binds them) or the session is not up yet.
-    spawn_special_republish_effect(
-        sync_handle.clone(),
-        vault_session.clone(),
-        keyhive.clone(),
-        "namestore",
-        {
-            let namestore = namestore.clone();
-            move || namestore.with(|b| b.doc().cloned())
-        },
-    );
-    spawn_special_republish_effect(
-        sync_handle.clone(),
-        vault_session.clone(),
-        keyhive.clone(),
-        "directory",
-        {
-            let directory = directory.clone();
-            move || directory.with(|b| b.doc().cloned())
-        },
-    );
+    // Special-document republish is registered in `spawn_session_boot`,
+    // after the documents bind — an effect registered here at first render
+    // reads the bindings' Storeds untracked, never notices the docs
+    // arriving, and never publishes (petnames/contacts were lost across
+    // restarts).
 
     // Channel(s) for connection notifications (accept loop → UI).
     let (peer_tx, mut peer_rx) = tokio::sync::mpsc::channel::<String>(16);
