@@ -124,7 +124,8 @@ pub(crate) fn badge(label: impl IntoReactive<SharedString>) -> View {
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().muted_foreground)
-                .tabular_nums(),
+                .tabular_nums()
+                .when_some(theme().font_mono.clone(), |t, mono| t.font_family(mono)),
         )
 }
 
@@ -140,10 +141,12 @@ pub(crate) fn badge_accent(label: impl IntoReactive<SharedString>) -> View {
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().primary)
-                .tabular_nums(),
+                .tabular_nums()
+                .when_some(theme().font_mono.clone(), |t, mono| t.font_family(mono)),
         )
 }
 
+/// The document id badge
 /// A text field on the app's `input` border, with the focus ring's color.
 pub(crate) fn field_input(value: Signal<String>) -> Input {
     input()
@@ -195,7 +198,8 @@ pub(crate) fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
                     theme().muted_foreground
                 }
             })
-            .tabular_nums(),
+            .tabular_nums()
+            .when_some(theme().font_mono.clone(), |t, mono| t.font_family(mono)),
         )
         .on_press(move || {
             set_clipboard(full_hex.clone());
@@ -208,13 +212,10 @@ pub(crate) fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
         .label("Click to copy")
 }
 
-/// Truncate a hex string to `max` chars with an ellipsis.
+/// Truncate a hex string to `max` chars — no ellipsis, so badge columns
+/// line up (the caller renders truncation semantics).
 pub(crate) fn truncate_hex(hex: &str, max: usize) -> String {
-    if hex.len() <= max {
-        hex.to_string()
-    } else {
-        format!("{}\u{2026}", &hex[..max])
-    }
+    hex[..max.min(hex.len())].to_string()
 }
 
 /// The app's access-level word for a key hive [`keyline::power::Power`]
@@ -251,7 +252,8 @@ pub(crate) fn badge_doc<M>(
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().muted_foreground)
-                .tabular_nums(),
+                .tabular_nums()
+                .when_some(theme().font_mono.clone(), |t, mono| t.font_family(mono)),
         )
 }
 
