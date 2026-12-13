@@ -11,8 +11,8 @@ mod state;
 pub(crate) use self::{
     controls::Button,
     parts::{
-        Notice, Section, badge, badge_accent, field_input as input_field, hex_text, power_label,
-        truncate_hex,
+        Notice, Section, badge, badge_accent, badge_doc, field_input as input_field, hex_text,
+        power_label, truncate_hex,
     },
     shell::Tab,
     state::{AppUi, app_ui},
@@ -2353,7 +2353,7 @@ fn documents_view() -> View {
                             // updates the label live.
                             let entries_signal = namestore.with(|ns| ns.entries());
                             let unnamed = a_for_badge;
-                            let open_doc = open_doc.clone();
+                            let open_doc = open_doc;
                             view()
                                 .flex_1()
                                 .flex_row()
@@ -2388,14 +2388,18 @@ fn documents_view() -> View {
                                     }),
                                 )
                                 .child(view().flex_1())
-                                .child(badge(truncate_hex(&unnamed, 12)))
-                                .child(
-                                    Button::secondary("Copy", move || {
+                                // The doc id badge: automerge-yellow, no
+                                // scheme prefix, press copies the full
+                                // anchor (with the scheme — paste-ready).
+                                .child(badge_doc(
+                                    truncate_hex(
+                                        unnamed.strip_prefix("automerge:").unwrap_or(&unnamed),
+                                        12,
+                                    ),
+                                    move || {
                                         set_clipboard(a_for_copy.clone());
-                                    })
-                                    .px_2()
-                                    .py_1(),
-                                )
+                                    },
+                                ))
                         })
                         .collect::<Vec<_>>()
                 })

@@ -230,6 +230,31 @@ pub(crate) fn power_label(power: Option<keyline::power::Power>) -> String {
     }
 }
 
+/// The document id badge: an automerge-yellow hairline, the id's prefix on
+/// the muted tier; press copies the full anchor. Used where a press target
+/// can carry (the documents list).
+pub(crate) fn badge_doc<M>(
+    label: impl IntoReactive<SharedString>,
+    on_copy: impl IntoListener<PressEvent, M>,
+) -> View {
+    view()
+        .px_2()
+        .py(px(2.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(AdaptiveColor::rgb(0xffcc33, 0xffcc33))
+        .role(AccessibilityRole::Button)
+        .label("Copy document ID")
+        .on_press(on_copy)
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().muted_foreground)
+                .tabular_nums(),
+        )
+}
+
 /// A dismissible notice: the error-norm surface that replaces the
 /// dashboard's persistent banner. One message row (destructive text on a
 /// destructive tint, with the destructive rim), press ✕ to dismiss.
