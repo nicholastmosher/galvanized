@@ -843,6 +843,13 @@ pub fn App() -> impl IntoElement {
     // mechanics 9).
     let shared_docs = signal(Vec::<(String, String)>::new());
 
+    // The address book's own affordances: the roster's search filter and
+    // the quick-add panel (open flag + its ticket and petname fields).
+    let roster_search = signal(String::new());
+    let add_open = signal(false);
+    let add_card_input = signal(String::new());
+    let add_petname = signal(String::new());
+
     // The dashboard's active top-level tab (ticket 003 D3): Contacts /
     // Documents / Settings.
     let active_tab = signal(Tab::Contacts);
@@ -1058,6 +1065,10 @@ pub fn App() -> impl IntoElement {
         contact_records: contact_records.clone(),
         open_contact: open_contact.clone(),
         shared_docs: shared_docs.clone(),
+        roster_search: roster_search.clone(),
+        add_open: add_open.clone(),
+        add_card_input: add_card_input.clone(),
+        add_petname: add_petname.clone(),
         doc_anchors: doc_anchors.clone(),
         doc_handles: doc_handles.clone(),
         open_doc: open_doc.clone(),

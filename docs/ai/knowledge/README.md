@@ -183,6 +183,17 @@ text conflicts; resolve at landing and state what was resolved.
   the no-window boot regression root-caused and verified fixed in the
   running app. Sources: nsh-core/nsh-platform-macos 0.8.1 sources,
   nsh docs tool, galvanized-nsh's `src/lib.rs` boot fix + tests.
+- **2026-12-13 (fleet auto-harvest, `address-book`)** — expanded `nsh/`
+  with `native-alert-dialog-inputs.md` (at most one native-alert text
+  field, absent on Windows/Linux/terminal/GPUI hosts — typed-input app
+  dialogs need an app-UI surface; galvanized-nsh's quick-add panel is
+  the worked example), and updated `reactivity-and-component-model.md`
+  in place (nsh-core 0.8.1 closure-capture facts: `Signal<T>` is `Copy`,
+  `when`'s builders are `Fn` so nested builders need per-call clones of
+  non-`Copy` values). Window: this session's address-book reimagining
+  (roster + contact page + quick-add). Sources: nsh-base/nsh-core 0.8.1
+  registry sources read directly; the compiler errors reproduced and
+  fixed in `crates/galvanized-nsh/src/ui/`.
 
 ## Design questions
 

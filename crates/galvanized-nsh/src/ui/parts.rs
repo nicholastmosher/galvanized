@@ -35,6 +35,13 @@ impl Section {
         self
     }
 
+    /// Adds each of a row/list of content.
+    pub(crate) fn children(mut self, children: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.content
+            .extend(children.into_iter().map(|child| child.into_element()));
+        self
+    }
+
     /// A control in the header's corner (the title's row, right end).
     pub(crate) fn with_action(mut self, action: impl IntoElement) -> Self {
         self.action = Some(action.into_element());
@@ -82,8 +89,7 @@ impl IntoElement for Section {
     }
 }
 
-/// A small informational chip: a tabular mono-ish label on a muted tint
-/// (`badge`), or the accent-tinted chip state surfaces use (`badge_accent`).
+/// A small informational chip: a tabular mono-ish label on a muted tint.
 /// Badges label facts — a row's id prefix, a live state — they never
 /// button or link.
 pub(crate) fn badge(label: impl IntoReactive<SharedString>) -> View {
@@ -97,23 +103,6 @@ pub(crate) fn badge(label: impl IntoReactive<SharedString>) -> View {
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(move || theme().muted_foreground)
-                .tabular_nums()
-                .when_some(theme().font_mono.clone(), |t, mono| t.font_family(mono)),
-        )
-}
-
-/// The accent (connected-style) chip: primary-tinted fill, primary text.
-pub(crate) fn badge_accent(label: impl IntoReactive<SharedString>) -> View {
-    view()
-        .px_2()
-        .py(px(2.0))
-        .rounded_sm()
-        .bg(move || theme().primary.opacity(0.18))
-        .child(
-            text(label)
-                .text_size(px(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().primary)
                 .tabular_nums()
                 .when_some(theme().font_mono.clone(), |t, mono| t.font_family(mono)),
         )
@@ -183,6 +172,61 @@ pub(crate) fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
         })
         .role(AccessibilityRole::Button)
         .label("Click to copy")
+}
+
+/// The chart roles carry data-derived hues; the avatar picks one.
+const AVATAR_ROLES: [&str; 5] = ["chart-1", "chart-2", "chart-3", "chart-4", "chart-5"];
+
+/// The avatar's data hue for `seed` (a hex identity): one of the theme's
+/// chart roles, picked by folding the seed — deterministic, local-only,
+/// and a theme fact (the role list, not a call-site color).
+pub(crate) fn avatar_hue(seed_hex: &str) -> impl Fn() -> AdaptiveColor + Clone + 'static {
+    let index = seed_hex.bytes().take(16).fold(0u64, |acc, byte| {
+        acc.wrapping_mul(31).wrapping_add(byte as u64)
+    }) % AVATAR_ROLES.len() as u64;
+    move || {
+        theme()
+            .color(AVATAR_ROLES[index as usize])
+            .unwrap_or_else(|| theme().muted)
+    }
+}
+
+/// The avatar's initial: the fallback label's first character, upper-cased.
+pub(crate) fn avatar_initial(label: &str) -> String {
+    let initial = label.chars().next().unwrap_or('#');
+    initial.to_uppercase().to_string()
+}
+
+/// The identity avatar: an initial disc tinted from its data hue in the
+/// established tinted-chip pattern (a fractional `hue` fill under a full
+/// `hue` label), so contrast holds in both appearances. `size` sets the
+/// disc; the initial scales with it.
+pub(crate) fn avatar(
+    initial: impl Into<String>,
+    hue: impl Fn() -> AdaptiveColor + Clone + 'static,
+    size: f32,
+) -> View {
+    let initial = initial.into();
+    let fill = hue.clone();
+    let label = text(initial)
+        .text_size(px(size * 0.44))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hue);
+    view()
+        .w(px(size))
+        .h(px(size))
+        .rounded_full()
+        .bg(move || fill().opacity(0.18))
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .child(label)
+}
+
+/// A live-state dot: a small circle carrying a semantic state color (the
+/// theme's `up`/`faint`/`down` roles — read the role, never a literal).
+pub(crate) fn status_dot(color: impl Fn() -> AdaptiveColor + 'static, size: f32) -> View {
+    view().w(px(size)).h(px(size)).rounded_full().bg(color)
 }
 
 /// Truncate a hex string to `max` chars — no ellipsis, so badge columns

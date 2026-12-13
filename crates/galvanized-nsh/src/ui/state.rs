@@ -50,6 +50,16 @@ pub(crate) struct AppUi {
     pub(crate) open_contact: Signal<Option<String>>,
     pub(crate) shared_docs: Signal<Vec<(String, String)>>,
 
+    // The address book (the reimagined list, 2026-12-13): the roster's
+    // search filter, and the quick-add panel (its open state and the two
+    // fields it holds: the pasted ticket and the petname to give its
+    // record — App-owned signals so the panel survives the roster's
+    // dynamic-region rebuilds while typing).
+    pub(crate) roster_search: Signal<String>,
+    pub(crate) add_open: Signal<bool>,
+    pub(crate) add_card_input: Signal<String>,
+    pub(crate) add_petname: Signal<String>,
+
     // Documents (the sync-doc list and the typed editor).
     pub(crate) doc_anchors: Signal<Vec<String>>,
     pub(crate) doc_handles: Stored<Vec<DocHandle>>,

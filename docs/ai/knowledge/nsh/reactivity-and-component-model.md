@@ -1,9 +1,9 @@
 # NSH 0.8.0 reactivity and component model: run-once components + native bindings; the app's three-layer architecture and unit choice
 
-**Learned:** 2026-12-12 · **Updated:** —
-**Applies to:** NSH docs 0.8.0 (topics `docs/reactivity`, `docs/jsx-and-components`; coding guides § Theme and styling, § Choose the right unit, § Layout patterns)
+**Learned:** 2026-12-12 · **Updated:** 2026-12-13 (closure capture facts from the galvanized-nsh address-book work, below)
+**Applies to:** NSH docs 0.8.0 (topics `docs/reactivity`, `docs/jsx-and-components`; coding guides § Theme and styling, § Choose the right unit, § Layout patterns); capture facts verified against nsh-core **0.8.1** sources
 **Confidence:** verified
-**Sources:** NSH docs tool, topics `docs/reactivity`, `docs/jsx-and-components`, `docs/coding-guides` § "Theme and styling" and § "Choose the right unit" (NSH 0.8.0)
+**Sources:** NSH docs tool, topics `docs/reactivity`, `docs/jsx-and-components`, `docs/coding-guides` § "Theme and styling" and § "Choose the right unit" (NSH 0.8.0); nsh-core 0.8.1 `src/element/reactive.rs`
 
 ## The run model (what to internalize before writing UI)
 
@@ -80,3 +80,20 @@
   appearance.
 - Precedence: element style → state styles (later wins) → disabled over
   all; state layers replace only the fields they set.
+
+## Closure-capture facts (nsh-core 0.8.1, verified in source)
+
+- [`Signal<T>` is `Copy`](nsh-core-0.8.1 `src/element/reactive.rs:499-509`):
+  `Clone` is `*self`, so every closure may capture the same handle without
+  a shadow-clone; the `let x = x;` idiom seen across app code is stylistic
+  (clippy flags it as a redundant redefinition on Copy types).
+- `when(cond, builder)`'s two closures are both **`Fn`** (re-runs allowed,
+  exactly once-callable builders are not): a `when` builder built *inside*
+  another `Fn` region may not move a non-`Copy` captured value (`String`,
+  data structs) out of the enclosing closure — E0507. The fix that keeps
+  re-runs sound: clone the value per outer call (`let val_call =
+  val.clone();` immediately before the inner `when`) so each invocation
+  moves its own copy.
+- Receipts: nsh-core 0.8.1 `src/element/reactive.rs` (`impl<T> Copy for
+  Signal<T>`); the E0507 pair reproduced and fixed in galvanized-nsh's
+  contact-page work (`crates/galvanized-nsh/src/ui/mod.rs`, 2026-12-13).

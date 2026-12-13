@@ -15,8 +15,8 @@ pub(crate) use self::{
     controls::Button,
     notices::notices_layer,
     parts::{
-        Section, badge, badge_accent, badge_doc, field_input as input_field, hex_text, power_label,
-        truncate_hex,
+        Section, avatar, avatar_hue, avatar_initial, badge, badge_doc, field_input as input_field,
+        hex_text, power_label, status_dot, truncate_hex,
     },
     shell::Tab,
     state::{AppUi, app_ui},
@@ -640,8 +640,14 @@ fn contacts_tab() -> View {
             ),
         )
         // ── Address Book (the synced directory doc, Q5-a; the probe effect
-        // lives in the view) — the page's main list ──
-        .child(Section::new("Address Book").child(address_book_view()))
+        // lives in the view) — the page's main list, with the quick-add
+        // affordance in its header ──
+        .child({
+            let add_open = app_ui().add_open;
+            Section::new("Address Book")
+                .with_action(Button::secondary("+ Add", move || add_open.set(true)))
+                .child(address_book_view())
+        })
 }
 
 /// The Documents tab (ticket 001 decision 2): the document list and the
@@ -1053,32 +1059,22 @@ fn endpoint_settings_view() -> View {
     ))
 }
 
-/// The address book roster: known contacts from the synced directory
-/// document (ticket 008 Q5-a). The per-contact pages (ticket 003 item B)
-/// land next; for now a row is the display name / identity.
 /// The address book (ticket 001 decision 2 / 002): the synced directory's
-/// roster — pressable rows with a live status dot, petname → display name
-/// → short key, and state. Press opens the per-contact page (the
-/// `open_doc` pattern), which replaces the roster until ← Back.
-/// The address book (ticket 001 decision 2 / 002): pressable rows with a
-/// live status dot, petname → display name → short key, and state.
+/// roster — pressable avatar rows (identity-hue initial disc, status dot,
+/// petname → display name → short key) with a search filter and the
+/// quick-add panel. Connected peers sort first, then alphabetically.
 /// Press opens the per-contact page (the `open_doc` pattern), which
 /// replaces the roster until ← Back. Reads go through the hoisted
 /// `records` signal — see the comment in [`address_book_view`].
 fn address_book_view() -> View {
     let AppUi {
-        directory,
         contact_records: records,
         connected_peers,
         open_contact,
         shared_docs,
         doc_anchors,
-        sync_handle,
         keyhive,
-        vault_session,
-        error_msg,
-        redial_unreachable,
-        telemetry,
+        add_open,
         ..
     } = app_ui();
     // Shared documents (002 mechanics 9): probe the opened contact's access
@@ -1128,8 +1124,18 @@ fn address_book_view() -> View {
     // directory binding's rehydrate notifies these tracked reads.
     // One dynamic region re-running whenever any read changes: the rows
     // re-make on a hydrate, a ticket re-aim, a connect, or a disconnect.
+    // The quick-add panel and the search field stay OUTSIDE the dynamic
+    // region: re-creating a text input per keystroke (their signals are
+    // read by the rows' filter) would jump the caret — only the roster
+    // rebuilds under typing.
+    let open_contact_for_search = open_contact.clone();
     view()
         .gap_2()
+        .child(when(add_open, quick_add_panel))
+        .child(when(
+            move || open_contact_for_search.get().is_none(),
+            roster_search_field,
+        ))
         .child(dynamic(move || match open_contact.get() {
             None => roster_view(records, connected_peers, open_contact).into_element(),
             Some(identity_hex) => {
@@ -1176,30 +1182,8 @@ fn address_book_view() -> View {
 /// per-ALPN breakdown + the 60-sample sparkline. Reads the hoisted
 /// `telemetry` signal (per KNOWN_TRAPS: a read through the `Stored` sync
 /// handle is untracked, so the row cannot live on the handle).
-fn contact_telemetry_row(telemetry: Signal<TelemetrySnapshot>, identity_hex_for_row: &str) -> View {
-    let identity_hex = identity_hex_for_row.to_string();
-    let identity_hex_when = identity_hex.clone();
-    view().child(
-        when(
-            move || {
-                telemetry
-                    .get()
-                    .contacts
-                    .get(&identity_hex_when)
-                    .is_some_and(|t| !t.by_alpn.is_empty())
-            },
-            move || contact_telemetry_rows(telemetry, &identity_hex),
-        )
-        .otherwise(move || {
-            text("No live connection — the wire readout fills in while they're connected.")
-                .text_size(px(13.0))
-                .text_color(move || theme().muted_foreground)
-        }),
-    )
-}
-
 /// The live readout rows themselves (only rendered while a connection is
-/// tracked for this contact).
+/// tracked for this contact): the summary lines and the sparkline.
 fn contact_telemetry_rows(telemetry: Signal<TelemetrySnapshot>, identity_hex: &str) -> View {
     view().gap_1().children(
         telemetry
@@ -1207,17 +1191,18 @@ fn contact_telemetry_rows(telemetry: Signal<TelemetrySnapshot>, identity_hex: &s
             .contacts
             .get(identity_hex)
             .into_iter()
-            .flat_map(|t| telemetry_row_views(t)),
+            .flat_map(telemetry_summary_rows),
     )
 }
 
-/// A contact's per-ALPN readout as rows: one summary line (rate + totals +
-/// latency, direct vs relay split) per ALPN, then the sparkline fed from
-/// the 60-sample ring.
-fn telemetry_row_views(tele: &ContactTelemetry) -> Vec<Text> {
+/// A contact's per-ALPN readout as rows: one summary line (rate + totals)
+/// and the latency line (direct vs relay split) per ALPN, then the
+/// sparkline fed from the 60-sample ring. The protocol-internal fragments
+/// (bandwidth estimate, cwnd, MTU, lost) live in [`telemetry_debug_rows`].
+fn telemetry_summary_rows(tele: &ContactTelemetry) -> Vec<Text> {
     let mut rows = Vec::new();
     for (alpn, row) in &tele.by_alpn {
-        let mut line = format!(
+        let line = format!(
             "{}: ↑ {} {}· ↓ {} {} · totals ↑ {} / ↓ {}",
             alpn_label(alpn),
             fmt_bytes(row.up_rate),
@@ -1235,25 +1220,6 @@ fn telemetry_row_views(tele: &ContactTelemetry) -> Vec<Text> {
             fmt_bytes(row.sent_bytes),
             fmt_bytes(row.recv_bytes),
         );
-        if row.bandwidth_estimate.is_some()
-            || row.cwnd.is_some()
-            || row.current_mtu.is_some()
-            || row.lost_bytes > 0
-        {
-            line.push_str(" · debug:");
-            if let Some(bw) = row.bandwidth_estimate {
-                line.push_str(&format!(" est {}b/s", bw));
-            }
-            if let Some(cwnd) = row.cwnd {
-                line.push_str(&format!(" cwnd {}", fmt_bytes(cwnd)));
-            }
-            if let Some(mtu) = row.current_mtu {
-                line.push_str(&format!(" mtu {mtu}"));
-            }
-            if row.lost_bytes > 0 {
-                line.push_str(&format!(" lost {}", fmt_bytes(row.lost_bytes)));
-            }
-        }
         rows.push(
             text(line)
                 .text_size(px(13.0))
@@ -1261,8 +1227,7 @@ fn telemetry_row_views(tele: &ContactTelemetry) -> Vec<Text> {
         );
         // Latency line: direct vs relay shown separately (the same wire
         // estimate, split by path kind).
-        let latencies = latency_line(row);
-        if let Some(latencies) = latencies {
+        if let Some(latencies) = latency_line(row) {
             rows.push(
                 text(latencies)
                     .text_size(px(12.0))
@@ -1280,6 +1245,47 @@ fn telemetry_row_views(tele: &ContactTelemetry) -> Vec<Text> {
         );
     }
     rows
+}
+
+/// The protocol-internal fragments (bandwidth estimate, congestion window,
+/// MTU, lost bytes) as their own line per ALPN: collapsed under Details on
+/// the contact page instead of parked next to every summary line.
+fn telemetry_debug_rows(tele: &ContactTelemetry) -> Vec<Text> {
+    tele.by_alpn
+        .iter()
+        .filter_map(|(alpn, row)| {
+            let mut parts = Vec::new();
+            if let Some(bw) = row.bandwidth_estimate {
+                parts.push(format!("est {bw}b/s"));
+            }
+            if let Some(cwnd) = row.cwnd {
+                parts.push(format!("cwnd {}", fmt_bytes(cwnd)));
+            }
+            if let Some(mtu) = row.current_mtu {
+                parts.push(format!("mtu {mtu}"));
+            }
+            if row.lost_bytes > 0 {
+                parts.push(format!("lost {}", row.lost_bytes));
+            }
+            (!parts.is_empty()).then(|| {
+                text(format!("{}: {}", alpn_label(alpn), parts.join(" · ")))
+                    .text_size(px(12.0))
+                    .text_color(move || theme().muted_foreground)
+            })
+        })
+        .collect()
+}
+
+/// A contact's debug fragments as rows for the Details disclosure (empty
+/// when no connection is tracked or no ALPN reports internals).
+fn contact_telemetry_debug(telemetry: Signal<TelemetrySnapshot>, identity_hex: &str) -> Vec<Text> {
+    telemetry
+        .get()
+        .contacts
+        .get(identity_hex)
+        .into_iter()
+        .flat_map(telemetry_debug_rows)
+        .collect()
 }
 
 /// The per-contact readout row's latency fragment: the selected path's
@@ -1360,6 +1366,25 @@ fn sparkline(ring: &VecDeque<(u64, u64)>) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// The per-contact page (ticket 002's ruled shape, reimagined
+/// 2026-12-13): a header block — avatar, display name, live state dot,
+/// press-to-copy identity chip — over task sections: Connection (their
+/// ticket [Copy], [Redial], the wire readout with its protocol internals
+/// under Details), Details (the petname and the private, never-synced
+/// phone/email/notes fields, each writing through to the directory doc as
+/// you type), the read-only Shared documents probe, and a Danger zone for
+/// Remove Contact (confirm → revoke-all → unregister → unpin).
+///
+/// The page reads the record snapshot untracked: it re-runs only when the
+/// contact opens/closes, so the metadata inputs survive external record
+/// writes (each keystroke writes the directory, so a tracked record read
+/// would rebuild the input out from under every keystroke). The live
+/// pieces — connection state, shared documents — are reactive closures
+/// inside.
+///
+/// The wire readout reads the hoisted `telemetry` signal (per
+/// KNOWN_TRAPS: a read through the `Stored` sync handle is untracked, so
+/// the rows cannot live on the handle).
 fn contact_page(record: ContactRecord) -> View {
     let AppUi {
         directory,
@@ -1377,8 +1402,6 @@ fn contact_page(record: ContactRecord) -> View {
     } = app_ui();
     let identity_hex = record.identity_hex.clone();
     let hex_for_state = identity_hex.clone();
-    let hex_for_set = identity_hex.clone();
-    let hex_for_remove_p = identity_hex.clone();
     let hex_for_fields = identity_hex.clone();
     let hex_for_remove_c = identity_hex.clone();
     let display_name = record
@@ -1386,7 +1409,8 @@ fn contact_page(record: ContactRecord) -> View {
         .clone()
         .or(record.display_name.clone())
         .unwrap_or_else(|| truncate_hex(&record.identity_hex, 12));
-    let state = move || connected_peers_state(&connected_peers, &hex_for_state);
+    let hex_for_state_label = hex_for_state.clone();
+    let state = move || connected_peers_state(&connected_peers, &hex_for_state_label);
 
     let ticket = record
         .ticket
@@ -1398,10 +1422,11 @@ fn contact_page(record: ContactRecord) -> View {
     // Each on_change writes ONE field into the directory doc (upsert
     // semantics keep every other field); the local signal keeps the input
     // stable while typing.
+    let petname_input = signal(record.petname.clone().unwrap_or_default());
     let phone_input = signal(record.phone.clone().unwrap_or_default());
     let email_input = signal(record.email.clone().unwrap_or_default());
     let notes_input = signal(record.notes.clone().unwrap_or_default());
-    let petname_input = signal(record.petname.clone().unwrap_or_default());
+    let details_open = signal(false);
 
     let set_phone = |r: &mut ContactRecord, v: String| {
         r.phone = Some(v);
@@ -1416,87 +1441,152 @@ fn contact_page(record: ContactRecord) -> View {
         r.petname = Some(v);
     };
 
-    view()
-        .gap_2()
-        .child(Button::secondary(
-            "← Back",
-            move || open_contact.set(None),
+    // ── Header: avatar + name + state dot + press-to-copy identity chip.
+    // The dot's colors are theme facts (`up` while connected, `faint`
+    // otherwise), read once into the closure.
+    let connected_color = theme().color("up").unwrap_or_else(|| theme().primary);
+    let idle_color = theme().color("faint").unwrap_or_else(|| theme().muted);
+    let state_for_dot = state.clone();
+    let header = view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(avatar(
+            avatar_initial(&display_name),
+            avatar_hue(&record.identity_hex),
+            40.0,
         ))
         .child(
-            text(display_name.clone())
-                .text_size(px(18.0))
-                .text_color(move || theme().foreground),
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex_col()
+                .gap_1()
+                .child(
+                    text(display_name.clone())
+                        .text_size(px(18.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(status_dot(
+                            move || {
+                                if state_for_dot() == "Connected" {
+                                    connected_color
+                                } else {
+                                    idle_color
+                                }
+                            },
+                            9.0,
+                        ))
+                        .child(
+                            text(state)
+                                .text_size(px(13.0))
+                                .text_color(move || theme().muted_foreground),
+                        ),
+                ),
         )
-        .child(
-            text("Identity (full key, click to copy):")
-                .text_size(px(14.0))
-                .text_color(move || theme().muted_foreground),
+        .child(hex_text(record.identity_hex.clone(), 16));
+
+    // ── Connection: their ticket, the wire readout, and Redial.
+    let redial = {
+        let directory = directory;
+        let connected_peers = connected_peers;
+        let vault_session = vault_session;
+        let keyhive = keyhive;
+        let error_msg = error_msg;
+        let redial_unreachable = redial_unreachable;
+        let sh = sync_handle.with(|s| s.clone());
+        let card = ticket.clone();
+        move || {
+            let (Some(sh), Some(card)) = (sh.as_ref().cloned(), card.clone()) else {
+                return;
+            };
+            spawn_dial_and_bookkeep(
+                sh,
+                card,
+                directory,
+                connected_peers,
+                vault_session,
+                keyhive,
+                error_msg,
+                redial_unreachable,
+                None,
+            );
+        }
+    };
+    let telemetry_summary = {
+        let telemetry = telemetry;
+        let cond_hex = hex_for_state.clone();
+        let rows_hex = hex_for_state.clone();
+        let debug_hex = hex_for_state.clone();
+        let details_open = details_open;
+        when(
+            move || {
+                telemetry
+                    .get()
+                    .contacts
+                    .get(&cond_hex)
+                    .is_some_and(|t| !t.by_alpn.is_empty())
+            },
+            move || {
+                let telemetry = telemetry;
+                let telemetry_for_debug = telemetry.clone();
+                let details_open = details_open;
+                let toggle_open = details_open.clone();
+                view()
+                    .gap_2()
+                    .child(contact_telemetry_rows(telemetry, &rows_hex))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .hover(|s| s.bg(move || theme().muted))
+                            .on_press(move || toggle_open.set(!toggle_open.get_untracked()))
+                            .child(
+                                text("Details")
+                                    .text_size(px(12.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(
+                                text(move || if details_open.get() { "▾" } else { "▸" })
+                                    .text_size(px(12.0))
+                                    .text_color(move || theme().muted_foreground),
+                            ),
+                    )
+                    .child({
+                        let debug_hex_call = debug_hex.clone();
+                        when(
+                            move || details_open.get(),
+                            move || {
+                                view().gap_1().px_1().children(contact_telemetry_debug(
+                                    telemetry_for_debug,
+                                    &debug_hex_call,
+                                ))
+                            },
+                        )
+                    })
+            },
         )
-        .child(hex_text(record.identity_hex.clone(), 64))
-        .child(
-            text(move || format!("Connection: {}", state()))
-                .text_size(px(13.0)),
-        )
-        // ── Wire telemetry (the per-contact readout row) ──
-        .child({
-            let telemetry = telemetry;
-            contact_telemetry_row(telemetry, &record.identity_hex)
+        .otherwise(move || {
+            text("No live connection — the wire readout fills in while they're connected.")
+                .text_size(px(13.0))
+                .text_color(move || theme().muted_foreground)
         })
-        // ── Their ticket (the card they gave / traded) ──
-        .child(match &ticket {
-            Some(_) => view()
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .child(Button::secondary(
-                    "Copy Their Ticket",
-                    {
-                        let raw = record.ticket.clone();
-                        move || {
-                            if let Some(raw) = raw.clone() {
-                                set_clipboard(raw);
-                            }
-                        }
-                    },
-                ))
-                .child(Button::primary(
-                    "Redial",
-                    {
-                        let directory = directory;
-                        let connected_peers = connected_peers;
-                        let vault_session = vault_session;
-                        let keyhive = keyhive;
-                        let error_msg = error_msg;
-                        let redial_unreachable = redial_unreachable;
-                        let sh = sync_handle.with(|s| s.clone());
-                        let card = ticket.clone();
-                        move || {
-                            let (Some(sh), Some(card)) = (
-                                sh.as_ref().cloned(),
-                                card.clone(),
-                            ) else {
-                                return;
-                            };
-                            spawn_dial_and_bookkeep(
-                                sh,
-                                card,
-                                directory,
-                                connected_peers,
-                                vault_session,
-                                keyhive,
-                                error_msg,
-                                redial_unreachable,
-                                None,
-                            );
-                        }
-                    },
-                )),
-            None => view().child(
-                text("No ticket stored yet — one travels on the first ticket\nexchange (either side of a paste or invite).")
-                    .text_size(px(13.0))
-                    .text_color(move || theme().muted_foreground),
-            ),
-        })
+    };
+    let mut connection_section = Section::new("Connection");
+    if ticket.is_some() {
+        connection_section = connection_section.with_action(Button::primary("Redial", redial));
+    }
+    let connection_section = connection_section
         .child(
             text(match &ticket {
                 Some(card) => match card.endpoints.first() {
@@ -1508,115 +1598,181 @@ fn contact_page(record: ContactRecord) -> View {
             .text_size(px(13.0))
             .text_color(move || theme().muted_foreground),
         )
-        // ── Petname: one per contact — a record field (2026-12-05) ──
-        .child(
-            text("Petname (the name you call them by):")
-                .text_size(px(14.0))
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(input_field(petname_input).placeholder("e.g. alice…"))
-        .child(
-            view()
+        .child(match &ticket {
+            Some(_) => view()
                 .flex_row()
                 .gap_2()
-                .child(Button::primary(
-                    "Set Petname",
+                .child(Button::secondary(
+                    "Copy Their Ticket",
                     {
-                        let directory = directory;
-                        let identity_hex = hex_for_set.clone();
-                        let error_msg = error_msg;
+                        let raw = record.ticket.clone();
                         move || {
-                            let name = petname_input.get_untracked();
-                            let name = name.trim().to_string();
-                            if name.is_empty() {
-                                return;
+                            if let Some(raw) = raw.clone() {
+                                set_clipboard(raw);
                             }
-                            set_field(
-                                &directory,
-                                &identity_hex,
-                                &error_msg,
-                                set_petname,
-                                name,
-                            );
-                            petname_input.set(String::new());
                         }
                     },
                 ))
-                .child(when(
-                    move || petname_stored.is_some(),
-                    move || {
-                        let directory = directory;
-                        let identity_hex = hex_for_remove_p.clone();
-                        let error_msg = error_msg;
-                        Button::secondary(
-                            "Remove Petname",
-                            move || {
-                                set_field(
-                                    &directory,
-                                    &identity_hex,
-                                    &error_msg,
-                                    set_petname,
-                                    String::new(),
-                                );
-                            },
-                        )
-                    },
-                )),
+                .into_element(),
+            None => text("No ticket stored yet — one travels on the first ticket\nexchange (either side of a paste or invite).")
+                .text_size(px(13.0))
+                .text_color(move || theme().muted_foreground)
+                .into_element(),
+        })
+        .child(telemetry_summary);
+
+    // ── Details: the petname field and the private metadata editor. Every
+    // field writes through on change; Remove Petname also clears the local
+    // input so the field tells the record's truth.
+    let phone_row = view()
+        .flex_row()
+        .gap_3()
+        .child(
+            write_through_input(phone_input, {
+                let directory = directory;
+                let identity_hex = hex_for_fields.clone();
+                let error_msg = error_msg;
+                move |value| {
+                    set_field(
+                        &directory,
+                        &identity_hex,
+                        &error_msg,
+                        set_phone,
+                        value.to_owned(),
+                    );
+                }
+            })
+            .placeholder("Phone…")
+            .flex_1(),
         )
-        // ── My notes (private; phone / email / notes, never shared to peers) ──
+        .child(
+            write_through_input(email_input, {
+                let directory = directory;
+                let identity_hex = hex_for_fields.clone();
+                let error_msg = error_msg;
+                move |value| {
+                    set_field(
+                        &directory,
+                        &identity_hex,
+                        &error_msg,
+                        set_email,
+                        value.to_owned(),
+                    );
+                }
+            })
+            .placeholder("Email…")
+            .flex_1(),
+        );
+    let phone_email = {
+        let hex_col = hex_for_fields.clone();
+        when(shell::desktop, move || phone_row.clone()).otherwise(move || {
+            view().gap_2().children(vec![
+                write_through_input(phone_input, {
+                    let directory = directory;
+                    let identity_hex = hex_col.clone();
+                    let error_msg = error_msg;
+                    move |value| {
+                        set_field(
+                            &directory,
+                            &identity_hex,
+                            &error_msg,
+                            set_phone,
+                            value.to_owned(),
+                        );
+                    }
+                })
+                .placeholder("Phone…")
+                .into_element(),
+                write_through_input(email_input, {
+                    let directory = directory;
+                    let identity_hex = hex_col.clone();
+                    let error_msg = error_msg;
+                    move |value| {
+                        set_field(
+                            &directory,
+                            &identity_hex,
+                            &error_msg,
+                            set_email,
+                            value.to_owned(),
+                        );
+                    }
+                })
+                .placeholder("Email…")
+                .into_element(),
+            ])
+        })
+    };
+    let details_section = Section::new("Details")
+        .child(
+            text("Petname — the name you call them by (as you type, the doc is the store):")
+                .text_size(px(13.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            write_through_input(petname_input, {
+                let directory = directory;
+                let identity_hex = hex_for_fields.clone();
+                let error_msg = error_msg;
+                move |value| {
+                    set_field(
+                        &directory,
+                        &identity_hex,
+                        &error_msg,
+                        set_petname,
+                        value.to_owned(),
+                    );
+                }
+            })
+            .placeholder("e.g. alice…"),
+        )
+        .child({
+            let hex_remove = hex_for_fields.clone();
+            when(
+                move || petname_stored.is_some(),
+                move || {
+                    let directory = directory;
+                    let identity_hex = hex_remove.clone();
+                    let error_msg = error_msg;
+                    let petname_input = petname_input;
+                    Button::secondary("Remove Petname", move || {
+                        set_field(
+                            &directory,
+                            &identity_hex,
+                            &error_msg,
+                            set_petname,
+                            String::new(),
+                        );
+                        petname_input.set(String::new());
+                    })
+                },
+            )
+        })
         .child(
             text("My notes (private — the directory doc's group is you alone):")
-                .text_size(px(14.0))
+                .text_size(px(13.0))
                 .text_color(move || theme().muted_foreground),
         )
-        .child(write_through_input(phone_input, {
-            let directory = directory;
-            let identity_hex = hex_for_fields.clone();
-            let error_msg = error_msg;
-            move |value| {
-                set_field(
-                    &directory,
-                    &identity_hex,
-                    &error_msg,
-                    set_phone,
-                    value.to_owned(),
-                );
-            }
-        }))
-        .child(write_through_input(email_input, {
-            let directory = directory;
-            let identity_hex = hex_for_fields.clone();
-            let error_msg = error_msg;
-            move |value| {
-                set_field(
-                    &directory,
-                    &identity_hex,
-                    &error_msg,
-                    set_email,
-                    value.to_owned(),
-                );
-            }
-        }))
-        .child(write_through_input(notes_input, {
-            let directory = directory;
-            let identity_hex = hex_for_fields.clone();
-            let error_msg = error_msg;
-            move |value| {
-                set_field(
-                    &directory,
-                    &identity_hex,
-                    &error_msg,
-                    set_notes,
-                    value.to_owned(),
-                );
-            }
-        }))
-        // ── Shared documents (read-only; access probed per doc) ──
+        .child(phone_email)
         .child(
-            text("Shared documents (their access to your docs):")
-                .text_size(px(14.0))
-                .text_color(move || theme().muted_foreground),
-        )
+            write_through_input(notes_input, {
+                let directory = directory;
+                let identity_hex = hex_for_fields.clone();
+                let error_msg = error_msg;
+                move |value| {
+                    set_field(
+                        &directory,
+                        &identity_hex,
+                        &error_msg,
+                        set_notes,
+                        value.to_owned(),
+                    );
+                }
+            })
+            .placeholder("Notes…"),
+        );
+
+    // ── Shared documents (read-only; access probed per doc) ──
+    let shared_section = Section::new("Shared documents")
         .child(when(
             move || shared_docs.get().is_empty(),
             move || {
@@ -1639,90 +1795,106 @@ fn contact_page(record: ContactRecord) -> View {
                                 .text_size(px(13.0))
                                 .text_color(move || theme().foreground),
                         )
-                        .child(text(label).text_size(px(13.0)).text_color(move ||
-                            theme().muted_foreground))
+                        .child(
+                            text(label)
+                                .text_size(px(13.0))
+                                .text_color(move || theme().muted_foreground),
+                        )
                 })
                 .collect::<Vec<_>>(),
-        )
-        // ── Remove Contact (destructive; confirm → revoke-all → remove) ──
-        .child(Button::danger(
-            "Remove Contact",
-            {
-                let directory = directory;
-                let keyhive = keyhive;
-                let doc_anchors = doc_anchors;
-                let vault_session = vault_session;
-                let open_contact = open_contact;
-                let error_msg = error_msg;
-                let redial_unreachable = redial_unreachable;
-                let identity_hex = hex_for_remove_c;
-                move || {
-                    let prompt = alert_dialog()
-                        .title("Remove this Contact?")
-                        .description("Revokes their access to your documents and\nremoves their record (with the petname and notes).")
-                        .cancel("keep", "Keep")
-                        .action("remove", "Remove")
-                        .show();
-                    let identity_hex = identity_hex.clone();
-                    spawn_detached(async move {
-                        let Ok(answer) = prompt.await else {
-                            error_msg
-                                .set(Some("the remove prompt failed".to_string()));
-                            return;
-                        };
-                        if answer.action.as_deref() != Some("remove") {
-                            return;
-                        }
-                        let Some(handle) = keyhive.with(|k| k.clone()) else {
-                            error_msg
-                                .set(Some("the keyhive handle is missing".to_string()));
-                            return;
-                        };
-                        // Revoke their grants on every doc (failures
-                        // surface; revoking continues to removal so the
-                        // row never hides a half-removed peer — 002).
-                        let doc_hexes = doc_anchors
-                            .get_untracked()
-                            .into_iter()
-                            .filter_map(|a| onomancy::parse_anchor(&a).ok())
-                            .map(|parsed| {
-                                hex::encode(parsed.verifying_key().to_bytes())
-                            })
-                            .collect::<Vec<_>>();
-                        let failures = handle
-                            .revoke_member_everywhere(&identity_hex, doc_hexes)
-                            .await;
-                        if !failures.is_empty() {
-                            error_msg.set(Some(format!(
-                                "Removal continues, but {} revocation(s) failed: {}",
-                                failures.len(),
-                                failures
-                                    .iter()
-                                    .map(|(_, e)| e.clone())
-                                    .collect::<Vec<_>>()
-                                    .join("; ")
-                            )));
-                        }
-                        if let Err(e) = directory
-                            .with(|d| d.remove_contact(&identity_hex))
-                        {
-                            error_msg.set(Some(format!(
-                                "removing the record failed: {e}"
-                            )));
-                            return;
-                        }
-                        let gone = identity_hex.clone();
-                        redial_unreachable.update(|l| {
-                            l.retain(|id| id != &gone);
-                        });
-                        // A revocation mints membership ops: re-seal the
-                        // vault archive (the ticket-008 snapshot hooks).
-                        crate::spawn_vault_snapshot(vault_session, keyhive);
-                        open_contact.set(None);
+        );
+
+    // ── Danger zone: Remove Contact (destructive; confirm → revoke-all →
+    // remove) ──
+    let danger_section = Section::new("Danger zone").child(Button::danger(
+        "Remove Contact",
+        {
+            let directory = directory;
+            let keyhive = keyhive;
+            let doc_anchors = doc_anchors;
+            let vault_session = vault_session;
+            let open_contact = open_contact;
+            let error_msg = error_msg;
+            let redial_unreachable = redial_unreachable;
+            let identity_hex = hex_for_remove_c;
+            move || {
+                let prompt = alert_dialog()
+                    .title("Remove this Contact?")
+                    .description("Revokes their access to your documents and\nremoves their record (with the petname and notes).")
+                    .cancel("keep", "Keep")
+                    .action("remove", "Remove")
+                    .show();
+                let identity_hex = identity_hex.clone();
+                spawn_detached(async move {
+                    let Ok(answer) = prompt.await else {
+                        error_msg
+                            .set(Some("the remove prompt failed".to_string()));
+                        return;
+                    };
+                    if answer.action.as_deref() != Some("remove") {
+                        return;
+                    }
+                    let Some(handle) = keyhive.with(|k| k.clone()) else {
+                        error_msg
+                            .set(Some("the keyhive handle is missing".to_string()));
+                        return;
+                    };
+                    // Revoke their grants on every doc (failures
+                    // surface; revoking continues to removal so the
+                    // row never hides a half-removed peer — 002).
+                    let doc_hexes = doc_anchors
+                        .get_untracked()
+                        .into_iter()
+                        .filter_map(|a| onomancy::parse_anchor(&a).ok())
+                        .map(|parsed| {
+                            hex::encode(parsed.verifying_key().to_bytes())
+                        })
+                        .collect::<Vec<_>>();
+                    let failures = handle
+                        .revoke_member_everywhere(&identity_hex, doc_hexes)
+                        .await;
+                    if !failures.is_empty() {
+                        error_msg.set(Some(format!(
+                            "Removal continues, but {} revocation(s) failed: {}",
+                            failures.len(),
+                            failures
+                                .iter()
+                                .map(|(_, e)| e.clone())
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        )));
+                    }
+                    if let Err(e) = directory
+                        .with(|d| d.remove_contact(&identity_hex))
+                    {
+                        error_msg.set(Some(format!(
+                            "removing the record failed: {e}"
+                        )));
+                        return;
+                    }
+                    let gone = identity_hex.clone();
+                    redial_unreachable.update(|l| {
+                        l.retain(|id| id != &gone);
                     });
-                }
-            },
-        ))
+                    // A revocation mints membership ops: re-seal the
+                    // vault archive (the ticket-008 snapshot hooks).
+                    crate::spawn_vault_snapshot(vault_session, keyhive);
+                    open_contact.set(None);
+                });
+            }
+        },
+    ));
+
+    view()
+        .gap_3()
+        .child(Button::secondary("← Back", move || {
+            open_contact.set(None)
+        }))
+        .child(header)
+        .child(connection_section)
+        .child(details_section)
+        .child(shared_section)
+        .child(danger_section)
 }
 
 /// Write one field of a contact record (upsert keeps the rest) and surface
@@ -1757,43 +1929,278 @@ fn write_through_input(value: Signal<String>, on_write: impl Fn(&str) + 'static)
         })
 }
 
-/// The contact roster: the empty state or the pressable status rows (ticket
-/// 001 decision 2 / 002). Reads tracked by the caller's `dynamic` region:
-/// rows re-make on every record or connection change.
+/// The display label for a record: petname → display name → short key
+/// (the ruled fallback order, shared by the roster and the page).
+fn contact_label(record: &ContactRecord) -> String {
+    record
+        .petname
+        .clone()
+        .or(record.display_name.clone())
+        .unwrap_or_else(|| truncate_hex(&record.identity_hex, 12))
+}
+
+/// The roster's search field (outside the dynamic region — see
+/// [`address_book_view`] — so typing never rebuilds it under the caret).
+fn roster_search_field() -> View {
+    view().child(input_field(app_ui().roster_search).placeholder("Search contacts…"))
+}
+
+/// The quick-add panel: two fields (the peer's ticket, and the petname to
+/// give their record) plus Add & Connect / Cancel. The Connect press runs
+/// [`add_contact_flow`]; the panel closes and its fields clear only on a
+/// successful dial, so a failed connection leaves the ticket in place for
+/// a retry (its failure surfaces on the notice layer).
+fn quick_add_panel() -> View {
+    let AppUi {
+        add_card_input,
+        add_petname,
+        add_open,
+        ..
+    } = app_ui();
+    view()
+        .gap_2()
+        .p_3()
+        .rounded_md()
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().muted)
+        .child(
+            text("Add a contact: paste their ticket, then connect. They confirm on their side before the pairing completes.")
+                .text_size(px(13.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(
+            input_field(add_card_input)
+                .placeholder("Their ticket (base32)…")
+                .auto_focus(true)
+                .on_submit(move |_text: &str| add_contact_flow()),
+        )
+        .child(input_field(add_petname).placeholder("What you call them (optional)…"))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(Button::primary("Add & Connect", || add_contact_flow()))
+                .child(
+                    Button::secondary("Cancel", move || {
+                        add_open.set(false);
+                        add_card_input.set(String::new());
+                        add_petname.set(String::new());
+                    })
+                    .flex_1(),
+                ),
+        )
+}
+
+/// The Address Book's quick-add flow: parse the panel's ticket, then add
+/// and connect exactly like the paste flow — a known Contact reconnects
+/// right away (the fresh ticket re-aims the redial); a first sighting
+/// keeps the invite gate, per the ruling. The petname field rides the
+/// record either way. Parse and readiness failures surface on the notice
+/// layer; the panel stays open for the retry.
+fn add_contact_flow() {
+    let AppUi {
+        sync_handle,
+        directory,
+        add_card_input,
+        add_petname,
+        add_open,
+        connected_peers,
+        vault_session,
+        keyhive,
+        error_msg,
+        redial_unreachable,
+        ..
+    } = app_ui();
+    let raw = add_card_input.get_untracked();
+    if raw.trim().is_empty() {
+        error_msg.set(Some("paste the contact's ticket to add them".to_string()));
+        return;
+    }
+    let Ok(card) = ConnectionCard::from_str(&raw) else {
+        error_msg.set(Some("could not parse the ticket".to_string()));
+        return;
+    };
+    let petname = {
+        let petname = add_petname.get_untracked();
+        let petname = petname.trim().to_string();
+        (!petname.is_empty()).then_some(petname)
+    };
+    let Some(sh) = sync_handle.with(|s| s.clone()) else {
+        error_msg.set(Some(
+            "connecting is ready once the app finishes opening".to_string(),
+        ));
+        return;
+    };
+    let known = directory.with(|d| {
+        d.contacts()
+            .get()
+            .iter()
+            .any(|r| r.identity_hex == card.keyhive_id)
+    });
+    let add_and_connect = {
+        let directory = directory;
+        let add_card_input = add_card_input;
+        let add_petname = add_petname;
+        let add_open = add_open;
+        let connected_peers = connected_peers;
+        let vault_session = vault_session;
+        let keyhive = keyhive;
+        let error_msg = error_msg;
+        let redial_unreachable = redial_unreachable;
+        move |card: ConnectionCard| {
+            spawn_detached(async move {
+                connect_and_record(
+                    sh,
+                    card,
+                    directory,
+                    connected_peers,
+                    add_card_input,
+                    vault_session,
+                    keyhive,
+                    error_msg,
+                    redial_unreachable,
+                )
+                .await;
+                add_open.set(false);
+                add_petname.set(String::new());
+            });
+        }
+    };
+    if known {
+        // Already a Contact: connect right away; the record upsert (the
+        // ticket + an optional new petname; the other fields keep).
+        let mut record = ContactRecord::empty(card.keyhive_id.clone());
+        record.ticket = Some(raw);
+        record.petname = petname;
+        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+            error_msg.set(Some(e.to_string()));
+        }
+        add_and_connect(card);
+        return;
+    }
+    // First sighting of this Keyhive identity: ask before adding, per the
+    // ticket ruling.
+    let prompt = alert_dialog()
+        .title("Add this Contact?")
+        .description(format!(
+            "This ticket claims Keyhive identity {}…",
+            &card.keyhive_id[..12.min(card.keyhive_id.len())]
+        ))
+        .cancel("cancel", "No")
+        .action("add", "Yes, add and connect")
+        .show();
+    spawn_detached(async move {
+        let answer = match prompt.await {
+            Ok(answer) => answer,
+            Err(e) => {
+                error_msg.set(Some(format!("add-contact prompt failed: {e}")));
+                return;
+            }
+        };
+        if answer.action.as_deref() != Some("add") {
+            return;
+        }
+        let mut record = ContactRecord::empty(card.keyhive_id.clone());
+        record.ticket = Some(raw);
+        record.petname = petname;
+        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+            error_msg.set(Some(e.to_string()));
+        }
+        add_and_connect(card);
+    });
+}
+
+/// The contact roster: the empty state (with the quick-add affordance),
+/// the no-match line under an active filter, or the pressable avatar rows.
+/// Reads tracked by the caller's `dynamic` region: rows re-make on every
+/// record, connection, or filter change. Connected peers sort first, then
+/// alphabetically by the fallback label (ruled 2026-12-13); the row's dot
+/// carries the state (`up` while connected, `down` while a stored number
+/// failed this boot, nothing when idle).
 fn roster_view(
     records: Signal<Vec<ContactRecord>>,
     connected_peers: Signal<Vec<String>>,
     open_contact: Signal<Option<String>>,
 ) -> View {
-    let contacts = records.get();
+    let AppUi {
+        roster_search,
+        add_open,
+        redial_unreachable,
+        ..
+    } = app_ui();
+    let connected: std::collections::HashSet<String> = connected_peers.get().into_iter().collect();
+    let unreachable: std::collections::HashSet<String> =
+        redial_unreachable.get().into_iter().collect();
+    let mut contacts = records.get();
+    let query = roster_search.get();
+    let query = query.trim().to_lowercase();
+    if !query.is_empty() {
+        contacts.retain(|record| {
+            contact_label(record).to_lowercase().contains(&query)
+                || record.identity_hex.contains(&query)
+        });
+    }
     if contacts.is_empty() {
+        if query.is_empty() {
+            return view()
+                .gap_2()
+                .child(
+                    text("Your address book is empty.")
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(
+                    text("Add someone by pasting their ticket — they connect right after you both confirm.")
+                        .text_size(px(13.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child({
+                    let add_open = add_open.clone();
+                    Button::secondary("Add your first contact", move || {
+                        add_open.set(true)
+                    })
+                });
+        }
         return view().child(
-            text("No contacts yet — exchange a ticket in Connections below.")
+            text(format!("No contacts match \"{query}\"."))
                 .text_size(px(13.0))
                 .text_color(move || theme().muted_foreground),
         );
     }
+    let count = contacts.len();
+    let connected_count = contacts
+        .iter()
+        .filter(|record| connected.contains(&record.identity_hex))
+        .count();
+    let mut contacts = contacts;
+    contacts.sort_by_key(|record| {
+        (
+            !connected.contains(&record.identity_hex),
+            contact_label(record).to_lowercase(),
+            record.identity_hex.clone(),
+        )
+    });
     view()
         .gap_1()
         .child(
-            text("Known contacts (from the synced directory):")
-                .text_size(px(14.0))
-                .text_color(move || theme().muted_foreground),
+            text(format!(
+                "{count} contact{} · {connected_count} connected",
+                if count == 1 { "" } else { "s" }
+            ))
+            .text_size(px(12.0))
+            .tabular_nums()
+            .text_color(move || theme().muted_foreground),
         )
         .children(contacts.into_iter().map(|record| {
             let identity_hex = record.identity_hex.clone();
             let open_contact = open_contact.clone();
-            let label = record
-                .petname
-                .clone()
-                .or(record.display_name.clone())
-                .unwrap_or_else(|| truncate_hex(&identity_hex, 12));
-            let id_for_press = identity_hex.clone();
-            let id_for_badge = identity_hex.clone();
-            let id_for_endpoint_a = identity_hex.clone();
-            let id_for_endpoint_b = identity_hex;
+            let connected = connected.contains(&identity_hex);
+            let unreachable = unreachable.contains(&identity_hex);
+            let initial = avatar_initial(&contact_label(&record));
+            let hue = avatar_hue(&identity_hex);
+            let id_for_press = identity_hex;
             view()
-                .flex_1()
                 .px_2()
                 .py_1()
                 .rounded(px(4.0))
@@ -1803,34 +2210,29 @@ fn roster_view(
                 .hover(|s| s.bg(move || theme().muted))
                 .active(|s| s.bg(move || theme().accent))
                 .on_press(move || open_contact.set(Some(id_for_press.clone())))
+                .child(avatar(initial, hue, 28.0))
                 .child(
-                    text(label)
+                    text(contact_label(&record))
                         .text_size(px(14.0))
                         .text_color(move || theme().foreground),
                 )
                 .child(view().flex_1())
-                // The row's badges: the identity's prefix, and — while a
-                // dial is live — the endpoint's prefix (which peer id the
-                // connection runs on).
-                .child(badge(truncate_hex(&id_for_badge, 8)))
                 .child(when(
+                    move || connected || unreachable,
                     move || {
-                        connected_peers
-                            .get()
-                            .iter()
-                            .any(|p| p == &id_for_endpoint_a)
-                    },
-                    move || {
-                        badge_accent(
-                            connected_peers
-                                .get()
-                                .iter()
-                                .find(|p| p.as_str() == id_for_endpoint_b.as_str())
-                                .map(|p| truncate_hex(p, 8))
-                                .unwrap_or_else(String::new),
+                        status_dot(
+                            move || {
+                                if connected {
+                                    theme().color("up").unwrap_or_else(|| theme().primary)
+                                } else {
+                                    theme().color("down").unwrap_or_else(|| theme().muted)
+                                }
+                            },
+                            9.0,
                         )
                     },
                 ))
+                .child(badge(truncate_hex(&record.identity_hex, 8)))
                 .child(text("▸").text_color(move || theme().muted_foreground))
         }))
 }
@@ -3071,85 +3473,84 @@ fn block_editor_view(
                     });
                 };
                 let item_num = blocks[..i].iter().filter(|b| b.kind == block.kind).count() + 1;
-                let field =
-                    match block.kind.as_str() {
-                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                            let sizes = [22.0, 19.0, 16.0, 15.0, 14.0, 13.0];
-                            let level: usize = block.kind[1..].parse().unwrap_or(1);
-                            let size = sizes[(level - 1).min(5)];
-                            view().flex_row().items_center().child(
-                                input()
-                                    .flex_1()
-                                    .value(move || {
-                                        data.get()
-                                            .blocks
-                                            .as_ref()
-                                            .map(|bs| bs[i].text.clone())
-                                            .unwrap_or_default()
-                                    })
-                                    .on_change(set_text)
-                                    .text_size(px(size))
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                        }
-                        "bullet" => view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                text("\u{2022}")
-                                    .text_size(px(14.0))
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                input()
-                                    .flex_1()
-                                    .value(move || {
-                                        data.get()
-                                            .blocks
-                                            .as_ref()
-                                            .map(|bs| bs[i].text.clone())
-                                            .unwrap_or_default()
-                                    })
-                                    .on_change(set_text),
-                            ),
-                        "ordered" => view()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                text(format!("{item_num}."))
-                                    .text_size(px(14.0))
-                                    .tabular_nums()
-                                    .text_color(move || theme().muted_foreground),
-                            )
-                            .child(
-                                input()
-                                    .flex_1()
-                                    .value(move || {
-                                        data.get()
-                                            .blocks
-                                            .as_ref()
-                                            .map(|bs| bs[i].text.clone())
-                                            .unwrap_or_default()
-                                    })
-                                    .on_change(set_text),
-                            ),
-                        "todo" => {
-                            let checked = {
-                                let data = data.clone();
-                                move || {
+                let field = match block.kind.as_str() {
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        let sizes = [22.0, 19.0, 16.0, 15.0, 14.0, 13.0];
+                        let level: usize = block.kind[1..].parse().unwrap_or(1);
+                        let size = sizes[(level - 1).min(5)];
+                        view().flex_row().items_center().child(
+                            input()
+                                .flex_1()
+                                .value(move || {
                                     data.get()
                                         .blocks
                                         .as_ref()
-                                        .map(|bs| bs[i].checked)
-                                        .unwrap_or(false)
-                                }
-                            };
-                            let checked_for_value = checked.clone();
-                            let checked_for_bg = checked.clone();
-                            let checked_for_mark = checked;
-                            view()
+                                        .map(|bs| bs[i].text.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(set_text)
+                                .text_size(px(size))
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                    }
+                    "bullet" => view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text("\u{2022}")
+                                .text_size(px(14.0))
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            input()
+                                .flex_1()
+                                .value(move || {
+                                    data.get()
+                                        .blocks
+                                        .as_ref()
+                                        .map(|bs| bs[i].text.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(set_text),
+                        ),
+                    "ordered" => view()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            text(format!("{item_num}."))
+                                .text_size(px(14.0))
+                                .tabular_nums()
+                                .text_color(move || theme().muted_foreground),
+                        )
+                        .child(
+                            input()
+                                .flex_1()
+                                .value(move || {
+                                    data.get()
+                                        .blocks
+                                        .as_ref()
+                                        .map(|bs| bs[i].text.clone())
+                                        .unwrap_or_default()
+                                })
+                                .on_change(set_text),
+                        ),
+                    "todo" => {
+                        let checked = {
+                            let data = data.clone();
+                            move || {
+                                data.get()
+                                    .blocks
+                                    .as_ref()
+                                    .map(|bs| bs[i].checked)
+                                    .unwrap_or(false)
+                            }
+                        };
+                        let checked_for_value = checked.clone();
+                        let checked_for_bg = checked.clone();
+                        let checked_for_mark = checked;
+                        view()
                             .flex_row()
                             .items_center()
                             .gap_2()
@@ -3180,12 +3581,14 @@ fn block_editor_view(
                                             }
                                         })
                                     })
-                                    .indicator(text("\u{2713}")
-                                        .text_size(px(12.0))
-                                        .text_color(move || theme().primary_foreground)
-                                        .opacity(move || {
-                                            if checked_for_mark() { 1.0_f32 } else { 0.0_f32 }
-                                        })),
+                                    .indicator(
+                                        text("\u{2713}")
+                                            .text_size(px(12.0))
+                                            .text_color(move || theme().primary_foreground)
+                                            .opacity(move || {
+                                                if checked_for_mark() { 1.0_f32 } else { 0.0_f32 }
+                                            }),
+                                    ),
                             )
                             .child(
                                 input()
@@ -3199,72 +3602,14 @@ fn block_editor_view(
                                     })
                                     .on_change(set_text),
                             )
-                        }
-                        "quote" => view()
-                            .flex_row()
-                            .items_center()
-                            .pl_2()
-                            .border_l_1()
-                            .border_color(move || theme().border)
-                            .child(
-                                input()
-                                    .flex_1()
-                                    .value(move || {
-                                        data.get()
-                                            .blocks
-                                            .as_ref()
-                                            .map(|bs| bs[i].text.clone())
-                                            .unwrap_or_default()
-                                    })
-                                    .on_change(set_text),
-                            ),
-                        "table" => view().flex_col().gap_1().children(
-                            block
-                                .rows
-                                .clone()
-                                .unwrap_or_default()
-                                .into_iter()
-                                .enumerate()
-                                .map(|(ri, row)| {
-                                    view()
-                                        .flex_row()
-                                        .gap_1()
-                                        .children(row.iter().enumerate().map(|(ci, _)| {
-                                            let doc_view = doc_view.clone();
-                                            let data = data.clone();
-                                            input()
-                                                .flex_1()
-                                                .value(move || {
-                                                    data.get()
-                                                        .blocks
-                                                        .as_ref()
-                                                        .and_then(|bs| bs[i].rows.clone())
-                                                        .and_then(|rows| rows.get(ri).cloned())
-                                                        .and_then(|row| row.get(ci).cloned())
-                                                        .unwrap_or_default()
-                                                })
-                                                .on_change(move |v: &str| {
-                                                    doc_view.with(|dv| {
-                                                        let dv = dv.clone();
-                                                        dv.update(|d| {
-                                                            if let Some(bs) = d.blocks.as_mut() {
-                                                                if let Some(rows) =
-                                                                    bs[i].rows.as_mut()
-                                                                {
-                                                                    if let Some(row) =
-                                                                        rows.get_mut(ri)
-                                                                    {
-                                                                        row[ci] = v.to_owned();
-                                                                    }
-                                                                }
-                                                            }
-                                                        });
-                                                    });
-                                                })
-                                        }))
-                                }),
-                        ),
-                        _ => view().flex_row().items_center().child(
+                    }
+                    "quote" => view()
+                        .flex_row()
+                        .items_center()
+                        .pl_2()
+                        .border_l_1()
+                        .border_color(move || theme().border)
+                        .child(
                             input()
                                 .flex_1()
                                 .value(move || {
@@ -3276,7 +3621,63 @@ fn block_editor_view(
                                 })
                                 .on_change(set_text),
                         ),
-                    };
+                    "table" => view().flex_col().gap_1().children(
+                        block
+                            .rows
+                            .clone()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ri, row)| {
+                                view()
+                                    .flex_row()
+                                    .gap_1()
+                                    .children(row.iter().enumerate().map(|(ci, _)| {
+                                        let doc_view = doc_view.clone();
+                                        let data = data.clone();
+                                        input()
+                                            .flex_1()
+                                            .value(move || {
+                                                data.get()
+                                                    .blocks
+                                                    .as_ref()
+                                                    .and_then(|bs| bs[i].rows.clone())
+                                                    .and_then(|rows| rows.get(ri).cloned())
+                                                    .and_then(|row| row.get(ci).cloned())
+                                                    .unwrap_or_default()
+                                            })
+                                            .on_change(move |v: &str| {
+                                                doc_view.with(|dv| {
+                                                    let dv = dv.clone();
+                                                    dv.update(|d| {
+                                                        if let Some(bs) = d.blocks.as_mut() {
+                                                            if let Some(rows) = bs[i].rows.as_mut()
+                                                            {
+                                                                if let Some(row) = rows.get_mut(ri)
+                                                                {
+                                                                    row[ci] = v.to_owned();
+                                                                }
+                                                            }
+                                                        }
+                                                    });
+                                                });
+                                            })
+                                    }))
+                            }),
+                    ),
+                    _ => view().flex_row().items_center().child(
+                        input()
+                            .flex_1()
+                            .value(move || {
+                                data.get()
+                                    .blocks
+                                    .as_ref()
+                                    .map(|bs| bs[i].text.clone())
+                                    .unwrap_or_default()
+                            })
+                            .on_change(set_text),
+                    ),
+                };
                 view()
                     .flex_row()
                     .items_center()

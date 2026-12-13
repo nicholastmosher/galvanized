@@ -36,3 +36,4 @@ is 0.6.0 — verify exact APIs against the tree before porting).
 (`examples/gallery`) design. Everything in these notes was read out of the
 primary sources this session.
 - [`consumer-motion-shell-0-8-1.md`](consumer-motion-shell-0-8-1.md) — the motion + shell recipes re-derived for an nsh 0.8.1 Rust consumer (prelude-only paths, sliding indicator, entrances, `If`/`View` caveats).
+- [`native-alert-dialog-inputs.md`](native-alert-dialog-inputs.md) — nsh-base 0.8.1 native alerts: at most one text field, and Windows/Linux/terminal/GPUI hosts show none — typed-input app dialogs need an app-UI surface.
