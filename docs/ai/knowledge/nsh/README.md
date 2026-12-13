@@ -35,3 +35,4 @@ is 0.6.0 — verify exact APIs against the tree before porting).
 `native/src/shell.rs`, `native/src/demos/`), written to match the TSX gallery
 (`examples/gallery`) design. Everything in these notes was read out of the
 primary sources this session.
+- [`consumer-motion-shell-0-8-1.md`](consumer-motion-shell-0-8-1.md) — the motion + shell recipes re-derived for an nsh 0.8.1 Rust consumer (prelude-only paths, sliding indicator, entrances, `If`/`View` caveats).

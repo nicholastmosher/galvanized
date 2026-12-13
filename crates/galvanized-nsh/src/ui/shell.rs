@@ -69,11 +69,12 @@ pub(crate) fn entered(content: impl IntoElement) -> View {
 pub(crate) fn dashboard_shell(content: View) -> View {
     let active_tab = super::state::app_ui().active_tab;
     let phone_content = content.clone();
-    view().child(
-        when(desktop(), move || {
-            desktop_shell(active_tab, content.clone())
-        })
-        .otherwise(move || phone_shell(active_tab, phone_content.clone())),
+    view().flex_1().child(
+        // `when` takes the function item itself: `desktop` is read
+        // reactively (a bare `desktop()` call would freeze the branch
+        // at the first build, before the window has a real size).
+        when(desktop, move || desktop_shell(active_tab, content.clone()))
+            .otherwise(move || phone_shell(active_tab, phone_content.clone())),
     )
 }
 

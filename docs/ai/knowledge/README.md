@@ -193,3 +193,4 @@ text conflicts; resolve at landing and state what was resolved.
   admission test ("Yes that works" — see `DECISIONS.md`); it now lives as
   normative text under "Scope (the admission test)". No design questions
   are open; this section stays as the strike-through record.
+- 2026-12-12 design2: phase 5 of 010 (sidebar shell + motion pass) landed in worktrees/design2, one harvest note on the 0.8.1 motion/shell APIs.
