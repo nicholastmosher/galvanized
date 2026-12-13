@@ -2358,48 +2358,63 @@ fn documents_view() -> View {
                                 .flex_1()
                                 .flex_row()
                                 .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .hover(|s| s.bg(move || theme().muted))
-                                .active(|s| s.bg(move || theme().accent))
-                                .on_press(move || open_doc.set(Some(i)))
+                                .min_h(px(30.0))
+                                // The split control: one row, two press
+                                // targets — the left opens the document, the
+                                // right (the id badge) copies it. No nested
+                                // presses: the halves are siblings.
                                 .child(
-                                    text(move || {
-                                        entries_signal
-                                            .get()
-                                            .into_iter()
-                                            .find(|entry| entry.target == a_for_label)
-                                            .map(|entry| entry.path)
-                                            .unwrap_or_else(|| "Untitled document".to_string())
-                                    })
-                                    .text_size(px(14.0))
-                                    .text_color(move || {
-                                        if entries_signal
-                                            .get()
-                                            .iter()
-                                            .any(|entry| entry.target == a_for_label_color)
-                                        {
-                                            theme().foreground
-                                        } else {
-                                            theme().muted_foreground
-                                        }
-                                    }),
+                                    view()
+                                        .flex_1()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .hover(|s| s.bg(move || theme().muted))
+                                        .active(|s| s.bg(move || theme().accent))
+                                        .on_press(move || open_doc.set(Some(i)))
+                                        .child(
+                                            text(move || {
+                                                entries_signal
+                                                    .get()
+                                                    .into_iter()
+                                                    .find(|entry| entry.target == a_for_label)
+                                                    .map(|entry| entry.path)
+                                                    .unwrap_or_else(|| {
+                                                        "Untitled document".to_string()
+                                                    })
+                                            })
+                                            .text_size(px(14.0))
+                                            .text_color(move || {
+                                                if entries_signal
+                                                    .get()
+                                                    .iter()
+                                                    .any(|entry| entry.target == a_for_label_color)
+                                                {
+                                                    theme().foreground
+                                                } else {
+                                                    theme().muted_foreground
+                                                }
+                                            }),
+                                        )
+                                        .child(view().flex_1()),
                                 )
-                                .child(view().flex_1())
-                                // The doc id badge: automerge-yellow, no
-                                // scheme prefix, press copies the full
-                                // anchor (with the scheme — paste-ready).
-                                .child(badge_doc(
-                                    truncate_hex(
-                                        unnamed.strip_prefix("automerge:").unwrap_or(&unnamed),
-                                        12,
+                                .child(
+                                    // The doc id badge: automerge-yellow, no
+                                    // scheme prefix, press copies the full
+                                    // anchor (with the scheme — paste-ready).
+                                    badge_doc(
+                                        truncate_hex(
+                                            unnamed.strip_prefix("automerge:").unwrap_or(&unnamed),
+                                            12,
+                                        ),
+                                        move || {
+                                            set_clipboard(a_for_copy.clone());
+                                        },
                                     ),
-                                    move || {
-                                        set_clipboard(a_for_copy.clone());
-                                    },
-                                ))
+                                )
                         })
                         .collect::<Vec<_>>()
                 })
