@@ -36,6 +36,7 @@ graph TD
     T8[008: doc name via onomancy petname]
     T9[009: periodic redial + dial button]
     T10[010: UI design-system overhaul on NSH 0.8.x]
+    T11[011: RichEditor-backed block editor]
 
     T1 --> T2
     T2 --> T3
@@ -43,6 +44,7 @@ graph TD
     T3 --> T4
     T3 --> T5
     T3 --> T6
+    T10 --> T11
     T5 --> T6
     T6 --> T7
     T3 --> T9
