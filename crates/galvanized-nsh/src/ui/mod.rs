@@ -2797,7 +2797,7 @@ fn typed_editor_view(
             .find(|entry| entry.target == anchor.get())
             .map(|entry| entry.path)
     };
-    let petname_now_shown = petname_now_named.clone();
+    let petname_now_shown = petname_now_named;
     let renaming = signal(false);
     let draft = signal(petname_now_named().unwrap_or_default());
     let title_press = move || {
@@ -2810,10 +2810,10 @@ fn typed_editor_view(
             return;
         }
         let ns = namestore.with(|ns| ns.clone());
-        if let Ok(parsed) = onomancy::parse_anchor(&anchor.get_untracked()) {
-            if let Err(e) = ns.pin(&petname, &parsed) {
-                error_msg.set(Some(e.to_string()));
-            }
+        if let Ok(parsed) = onomancy::parse_anchor(&anchor.get_untracked())
+            && let Err(e) = ns.pin(&petname, &parsed)
+        {
+            error_msg.set(Some(e.to_string()));
         }
         renaming.set(false);
     };
@@ -2855,7 +2855,7 @@ fn typed_editor_view(
                                     .on_change(move |v: &str| draft.set(v.to_owned()))
                                     .placeholder("Petname\u{2026}"),
                             )
-                            .child(Button::primary("Save", commit.clone()))
+                            .child(Button::primary("Save", commit))
                             .child(Button::secondary("Cancel", commit_cancel))
                             .into_element();
                     }
