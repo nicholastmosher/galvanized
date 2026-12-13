@@ -15,3 +15,7 @@ connections carry our app protocols.
   iroh 1.5.0 does *not* expose, the two `closed()` shapes, and the
   drop-blocked auto-close wrinkle a polling registry hits; live-verified
   against the pinned versions by the 2026-12-12 `ConnTracker` work.
+- [mdns-lan-address-lookup.md](mdns-lan-address-lookup.md) — iroh 1.x's
+  "discovery"→"address lookup" rename, what the `N0` preset actually
+  bundles (why NAT'd peers pair relay-only), and the official
+  `iroh-mdns-address-lookup` crate for LAN dialing; informs 003/013.

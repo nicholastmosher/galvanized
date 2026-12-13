@@ -49,6 +49,8 @@ graph TD
     T6 --> T7
     T3 --> T9
     T3 --> T10
+    T3 --> T13
+    T13[013: Iroh LAN dialing via mDNS address lookup]
 ```
 
 ## Tickets
@@ -68,6 +70,7 @@ the anchor only; awaits review (name required at creation) | 003 |
 | 009 | Periodic contact redial + explicit dial button | DRAFT | 003 |
 | 010 | UI design-system overhaul on NSH 0.8.x (theme tokens, shared `ui/` layer, motion, stable shell) | REFINED (Nick ruled all 5 questions 2026-12-12: 0.8.1 · own theme, dark + orange accent · base rev `nuu` post-fleet-merge · sidebar workspace at desktop widths · error norms/toasts; signed off same day — ready to pick up) | 003 |
 | 011 | RichEditor-backed block editor over the synced documents (own session, PM-JSON codec, margin handles) | DRAFT | 010 |
+| 013 | Iroh LAN dialing via mDNS address lookup (direct same-network pairing instead of relay-only; drafted as 012, renumbered 013 — concurrent 012 collision) | DRAFT | 003 |
 
 ## Relationship to other arcs
 
