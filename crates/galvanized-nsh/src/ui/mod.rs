@@ -37,7 +37,7 @@ use crate::{
 use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use iroh::SecretKey;
-use nsh_base::{ToggleGroupElement, alert_dialog, theme, toggle_group};
+use nsh_base::{ToggleGroupElement, alert_dialog, checkbox as todo_checkbox, theme, toggle_group};
 use nsh_core::{element::input, geometry::Axis, prelude::*};
 
 /// Recompute whether the local identity may edit the document at `idx` in
@@ -3055,131 +3055,121 @@ fn block_editor_view(
                     });
                 };
                 let item_num = blocks[..i].iter().filter(|b| b.kind == block.kind).count() + 1;
-                let field = match block.kind.as_str() {
-                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                        let sizes = [22.0, 19.0, 16.0, 15.0, 14.0, 13.0];
-                        let level: usize = block.kind[1..].parse().unwrap_or(1);
-                        let size = sizes[(level - 1).min(5)];
-                        view().flex_row().items_center().child(
-                            input()
-                                .flex_1()
-                                .value(move || {
+                let field =
+                    match block.kind.as_str() {
+                        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                            let sizes = [22.0, 19.0, 16.0, 15.0, 14.0, 13.0];
+                            let level: usize = block.kind[1..].parse().unwrap_or(1);
+                            let size = sizes[(level - 1).min(5)];
+                            view().flex_row().items_center().child(
+                                input()
+                                    .flex_1()
+                                    .value(move || {
+                                        data.get()
+                                            .blocks
+                                            .as_ref()
+                                            .map(|bs| bs[i].text.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .on_change(set_text)
+                                    .text_size(px(size))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                        }
+                        "bullet" => view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                text("\u{2022}")
+                                    .text_size(px(14.0))
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(
+                                input()
+                                    .flex_1()
+                                    .value(move || {
+                                        data.get()
+                                            .blocks
+                                            .as_ref()
+                                            .map(|bs| bs[i].text.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .on_change(set_text),
+                            ),
+                        "ordered" => view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                text(format!("{item_num}."))
+                                    .text_size(px(14.0))
+                                    .tabular_nums()
+                                    .text_color(move || theme().muted_foreground),
+                            )
+                            .child(
+                                input()
+                                    .flex_1()
+                                    .value(move || {
+                                        data.get()
+                                            .blocks
+                                            .as_ref()
+                                            .map(|bs| bs[i].text.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .on_change(set_text),
+                            ),
+                        "todo" => {
+                            let checked = {
+                                let data = data.clone();
+                                move || {
                                     data.get()
                                         .blocks
                                         .as_ref()
-                                        .map(|bs| bs[i].text.clone())
-                                        .unwrap_or_default()
-                                })
-                                .on_change(set_text)
-                                .text_size(px(size))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                    }
-                    "bullet" => view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            text("\u{2022}")
-                                .text_size(px(14.0))
-                                .text_color(move || theme().muted_foreground),
-                        )
-                        .child(
-                            input()
-                                .flex_1()
-                                .value(move || {
-                                    data.get()
-                                        .blocks
-                                        .as_ref()
-                                        .map(|bs| bs[i].text.clone())
-                                        .unwrap_or_default()
-                                })
-                                .on_change(set_text),
-                        ),
-                    "ordered" => view()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            text(format!("{item_num}."))
-                                .text_size(px(14.0))
-                                .tabular_nums()
-                                .text_color(move || theme().muted_foreground),
-                        )
-                        .child(
-                            input()
-                                .flex_1()
-                                .value(move || {
-                                    data.get()
-                                        .blocks
-                                        .as_ref()
-                                        .map(|bs| bs[i].text.clone())
-                                        .unwrap_or_default()
-                                })
-                                .on_change(set_text),
-                        ),
-                    "todo" => {
-                        let data_checked = data.clone();
-                        let doc_view_toggle = doc_view.clone();
-                        view()
+                                        .map(|bs| bs[i].checked)
+                                        .unwrap_or(false)
+                                }
+                            };
+                            let checked_for_value = checked.clone();
+                            let checked_for_bg = checked.clone();
+                            let checked_for_mark = checked;
+                            view()
                             .flex_row()
                             .items_center()
                             .gap_2()
                             .child(
-                                view()
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded_sm()
-                                    .border_1()
-                                    .border_color(move || theme().border)
-                                    .bg(move || {
-                                        if data_checked
-                                            .get()
-                                            .blocks
-                                            .as_ref()
-                                            .map(|bs| bs[i].checked)
-                                            .unwrap_or(false)
-                                        {
-                                            theme().primary
-                                        } else {
-                                            theme().background
-                                        }
-                                    })
-                                    .role(AccessibilityRole::Checkbox)
-                                    .accessibility_state(move || AccessibilityState {
-                                        checked: Some(
-                                            if data_checked
-                                                .get()
-                                                .blocks
-                                                .as_ref()
-                                                .map(|bs| bs[i].checked)
-                                                .unwrap_or(false)
-                                            {
-                                                nsh_core::Checked::True
-                                            } else {
-                                                nsh_core::Checked::False
-                                            },
-                                        ),
-                                        ..AccessibilityState::default()
-                                    })
-                                    .on_press({
-                                        let doc_view = doc_view_toggle.clone();
-                                        move || {
+                                todo_checkbox()
+                                    .checked(checked_for_value)
+                                    .on_change({
+                                        let doc_view = doc_view.clone();
+                                        move |checked: &bool| {
                                             doc_view.with(|dv| {
-                                                let dv = dv.clone();
                                                 dv.update(|d| {
                                                     if let Some(bs) = d.blocks.as_mut() {
-                                                        bs[i].checked = !bs[i].checked;
+                                                        bs[i].checked = *checked;
                                                     }
                                                 });
                                             });
                                         }
                                     })
-                                    .child(
-                                        text("\u{2713}")
-                                            .text_size(px(12.0))
-                                            .text_color(move || theme().primary_foreground),
-                                    ),
+                                    .indicator_class(
+                                        "w-4 h-4 rounded-sm border-1 items-center justify-center",
+                                    )
+                                    .indicator_style(|s| {
+                                        s.border_color(move || theme().border).bg(move || {
+                                            if checked_for_bg() {
+                                                theme().primary
+                                            } else {
+                                                theme().background
+                                            }
+                                        })
+                                    })
+                                    .indicator(text("\u{2713}")
+                                        .text_size(px(12.0))
+                                        .text_color(move || theme().primary_foreground)
+                                        .opacity(move || {
+                                            if checked_for_mark() { 1.0 } else { 0.0 }
+                                        })),
                             )
                             .child(
                                 input()
@@ -3193,14 +3183,72 @@ fn block_editor_view(
                                     })
                                     .on_change(set_text),
                             )
-                    }
-                    "quote" => view()
-                        .flex_row()
-                        .items_center()
-                        .pl_2()
-                        .border_l_1()
-                        .border_color(move || theme().border)
-                        .child(
+                        }
+                        "quote" => view()
+                            .flex_row()
+                            .items_center()
+                            .pl_2()
+                            .border_l_1()
+                            .border_color(move || theme().border)
+                            .child(
+                                input()
+                                    .flex_1()
+                                    .value(move || {
+                                        data.get()
+                                            .blocks
+                                            .as_ref()
+                                            .map(|bs| bs[i].text.clone())
+                                            .unwrap_or_default()
+                                    })
+                                    .on_change(set_text),
+                            ),
+                        "table" => view().flex_col().gap_1().children(
+                            block
+                                .rows
+                                .clone()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .enumerate()
+                                .map(|(ri, row)| {
+                                    view()
+                                        .flex_row()
+                                        .gap_1()
+                                        .children(row.iter().enumerate().map(|(ci, _)| {
+                                            let doc_view = doc_view.clone();
+                                            let data = data.clone();
+                                            input()
+                                                .flex_1()
+                                                .value(move || {
+                                                    data.get()
+                                                        .blocks
+                                                        .as_ref()
+                                                        .and_then(|bs| bs[i].rows.clone())
+                                                        .and_then(|rows| rows.get(ri).cloned())
+                                                        .and_then(|row| row.get(ci).cloned())
+                                                        .unwrap_or_default()
+                                                })
+                                                .on_change(move |v: &str| {
+                                                    doc_view.with(|dv| {
+                                                        let dv = dv.clone();
+                                                        dv.update(|d| {
+                                                            if let Some(bs) = d.blocks.as_mut() {
+                                                                if let Some(rows) =
+                                                                    bs[i].rows.as_mut()
+                                                                {
+                                                                    if let Some(row) =
+                                                                        rows.get_mut(ri)
+                                                                    {
+                                                                        row[ci] = v.to_owned();
+                                                                    }
+                                                                }
+                                                            }
+                                                        });
+                                                    });
+                                                })
+                                        }))
+                                }),
+                        ),
+                        _ => view().flex_row().items_center().child(
                             input()
                                 .flex_1()
                                 .value(move || {
@@ -3212,63 +3260,7 @@ fn block_editor_view(
                                 })
                                 .on_change(set_text),
                         ),
-                    "table" => view().flex_col().gap_1().children(
-                        block
-                            .rows
-                            .clone()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .enumerate()
-                            .map(|(ri, row)| {
-                                view()
-                                    .flex_row()
-                                    .gap_1()
-                                    .children(row.iter().enumerate().map(|(ci, _)| {
-                                        let doc_view = doc_view.clone();
-                                        let data = data.clone();
-                                        input()
-                                            .flex_1()
-                                            .value(move || {
-                                                data.get()
-                                                    .blocks
-                                                    .as_ref()
-                                                    .and_then(|bs| bs[i].rows.clone())
-                                                    .and_then(|rows| rows.get(ri).cloned())
-                                                    .and_then(|row| row.get(ci).cloned())
-                                                    .unwrap_or_default()
-                                            })
-                                            .on_change(move |v: &str| {
-                                                doc_view.with(|dv| {
-                                                    let dv = dv.clone();
-                                                    dv.update(|d| {
-                                                        if let Some(bs) = d.blocks.as_mut() {
-                                                            if let Some(rows) = bs[i].rows.as_mut()
-                                                            {
-                                                                if let Some(row) = rows.get_mut(ri)
-                                                                {
-                                                                    row[ci] = v.to_owned();
-                                                                }
-                                                            }
-                                                        }
-                                                    });
-                                                });
-                                            })
-                                    }))
-                            }),
-                    ),
-                    _ => view().flex_row().items_center().child(
-                        input()
-                            .flex_1()
-                            .value(move || {
-                                data.get()
-                                    .blocks
-                                    .as_ref()
-                                    .map(|bs| bs[i].text.clone())
-                                    .unwrap_or_default()
-                            })
-                            .on_change(set_text),
-                    ),
-                };
+                    };
                 view()
                     .flex_row()
                     .items_center()
