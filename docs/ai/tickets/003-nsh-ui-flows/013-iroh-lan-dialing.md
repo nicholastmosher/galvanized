@@ -1,6 +1,23 @@
 # 013 — Iroh LAN dialing via mDNS address lookup
 
 **Status:** DECIDED (Nick ruled all 4 design questions 2026-12-13 — recorded inline; ready to pick up. Awaiting landing on main)
+
+> **Implementation note (2026-12-13, same day).** Nick picked the ticket up;
+> implemented in the `iroh-lan-dial` workspace. Two contract notes vs. the
+> written plan: (a) the mDNS opt-in is persisted in the vault payload
+> (`lan_discovery: bool`, serde default false) with a Settings toggle;
+> (b) iroh's lookup registry can ADD services at runtime but not remove
+> them (and clearing it would drop the n0 pkarr/DNS trio whose publishers
+> need the endpoint secret at bind time), so turning discovery OFF takes
+> effect at the next launch — attached immediately on ON, mirroring the
+> address-rotation UX. Verified: workspace suites green; the new live
+> `lan_dial_by_discovered_endpoint_id` test (run with `--ignored` on a real
+> LAN) discovered the peer over mDNS and dialed a direct `network_path=Ip`
+> connection. Pending: Nick's hand verification of the Settings UI.
+>
+> One caveat discovered while validating: `cargo check --workspace` fails in
+> `crates/plugin-p2p` (E0283 in v1.rs), reproduced at the base commit
+> (yykypnwm) — pre-existing, untouched here.
 **Depends on:** 003 (one ticket: combined contact/connection flow + first-class contacts + endpoint identity)
 **Blocks:** —
 

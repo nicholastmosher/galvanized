@@ -74,6 +74,14 @@ pub(crate) struct AppUi {
     pub(crate) connected_peers: Signal<Vec<String>>,
     pub(crate) redial_unreachable: Signal<Vec<String>>,
     pub(crate) rotate_status: Signal<Option<String>>,
+    /// LAN discovery (ticket 003/013): the opt-in flag (mirrored from the
+    /// vault payload at boot) and the mDNS-discovered endpoint ids on this
+    /// network, polled by the sync runtime while discovery is on.
+    pub(crate) lan_discovery: Signal<bool>,
+    pub(crate) lan_peers: Signal<Vec<String>>,
+    /// LAN discovery's informational note (on/off confirmations), separate
+    /// from error_msg (the error norms: failures there, notes here).
+    pub(crate) lan_status: Signal<Option<String>>,
     pub(crate) telemetry: Signal<TelemetrySnapshot>,
 
     // Accept-loop channels (the boot wires these to the sync engine).

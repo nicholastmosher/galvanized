@@ -842,6 +842,7 @@ mod tests {
                 iroh::SecretKey::generate().to_bytes(),
                 a_keyhive.hive(),
                 bundle_a,
+                false,
             )
             .await
             .expect("A sync");
@@ -869,6 +870,7 @@ mod tests {
                 iroh::SecretKey::generate().to_bytes(),
                 b_keyhive.hive(),
                 bundle_b,
+                false,
             )
             .await
             .expect("B sync");

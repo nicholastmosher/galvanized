@@ -38,7 +38,7 @@ use futures::{
 };
 use galvanized_store::{FsKeyhiveStorage, StoreBundle};
 use iroh::{
-    Endpoint, EndpointAddr, SecretKey, Watcher,
+    Endpoint, EndpointAddr, EndpointId, SecretKey, Watcher,
     endpoint::{Incoming, presets::N0},
     protocol::{AcceptError, ProtocolHandler},
 };
@@ -744,6 +744,13 @@ pub struct SyncHandle {
     pending_ciphertexts: Arc<std::sync::Mutex<HashMap<SedimentreeId, Vec<decompose::RenderItem>>>>,
     /// The wire-telemetry registry this endpoint feeds (dial + accept).
     tracker: Arc<ConnTracker>,
+    /// The mDNS address lookup when LAN discovery is on (ticket 003/013).
+    /// Held so a runtime opt-in can attach it once; iroh's registry tracks
+    /// services that were added this session.
+    lan_discovery: Arc<std::sync::Mutex<Option<iroh_mdns_address_lookup::MdnsAddressLookup>>>,
+    /// Endpoints currently discovered on the LAN (mDNS `Discovered` minus
+    /// `Expired`), polled by the Settings screen's LAN-peers list.
+    lan_peers: Arc<std::sync::Mutex<BTreeSet<EndpointId>>>,
 }
 
 impl SyncHandle {
@@ -774,6 +781,7 @@ impl SyncHandle {
         endpoint_secret: [u8; 32],
         hive: crate::keyhive::Hive,
         stores: StoreBundle,
+        lan_discovery: bool,
     ) -> Result<(
         Self,
         tokio::sync::mpsc::Receiver<(SedimentreeId, RemoteHeads)>,
@@ -787,6 +795,21 @@ impl SyncHandle {
         let secret_key = SecretKey::from_bytes(&endpoint_secret);
         let endpoint = Endpoint::builder(N0).secret_key(secret_key).bind().await?;
         tracing::info!(endpoint_id = %endpoint.id(), "sync: endpoint bound");
+        // LAN discovery is OPT-IN (ticket 003/013, ruled 2026-12-13): the
+        // mDNS lookup attaches only when the vault payload records the
+        // opt-in, and the off state (nothing broadcast) is the boot default.
+        let lan_discovery_handle: Arc<
+            std::sync::Mutex<Option<iroh_mdns_address_lookup::MdnsAddressLookup>>,
+        > = Arc::new(std::sync::Mutex::new(None));
+        let lan_peers: Arc<std::sync::Mutex<BTreeSet<EndpointId>>> =
+            Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+        if lan_discovery
+            && let Err(e) =
+                attach_lan_discovery(&endpoint, &lan_discovery_handle, Arc::clone(&lan_peers))
+        {
+            // Discovery failing is not fatal: relay + cards still work.
+            tracing::warn!(error = %e, "sync: LAN discovery attach failed");
+        }
         // Relay connectivity is NOT a boot gate: the engine, the durable
         // stores and the startup sweep all work without it, so unlocking
         // renders documents immediately; dialing needs the endpoint only
@@ -927,6 +950,8 @@ impl SyncHandle {
                 hive: hive_shared,
                 pending_ciphertexts: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 tracker,
+                lan_discovery: lan_discovery_handle,
+                lan_peers: Arc::clone(&lan_peers),
             },
             heads_rx,
         ))
@@ -1454,6 +1479,112 @@ impl SyncHandle {
         Ok((verified, peer_line))
     }
 
+    /// The endpoint ids discovered on this LAN right now (ticket 003/013):
+    /// mDNS `Discovered` minus `Expired`, as maintained by the
+    /// [`MdnsAddressLookup`](iroh_mdns_address_lookup::MdnsAddressLookup)
+    /// subscription task. Empty when LAN discovery is off.
+    #[must_use]
+    pub fn lan_peers(&self) -> Vec<EndpointId> {
+        self.lan_peers
+            .lock()
+            .expect("lan_peers mutex poisoned")
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// Attach or detach the mDNS address lookup at runtime (ticket 003/013;
+    /// opt-in ruled 2026-12-13). Turning it on attaches immediately.
+    /// Turning it off CAN NOT detach this session: iroh's lookup registry
+    /// supports adding services but not removing them, and clearing it
+    /// would also drop the n0 pkarr/DNS lookups (whose publishers need the
+    /// endpoint's secret and are built at bind time). So off persists and
+    /// takes effect at the next launch — the same "applies next time you
+    /// open Galvanized" contract as address rotation.
+    /// The caller persists the opt-in (`record_lan_discovery` + a snapshot
+    /// reseal) so the next boot binds accordingly.
+    #[must_use]
+    pub fn set_lan_discovery(&self, on: bool) -> LanDiscoveryChange {
+        let mut slot = self
+            .lan_discovery
+            .lock()
+            .expect("lan_discovery mutex poisoned");
+        match (slot.is_some(), on) {
+            (false, true) => {
+                match attach_lan_discovery(
+                    &self.endpoint,
+                    &self.lan_discovery,
+                    Arc::clone(&self.lan_peers),
+                ) {
+                    Ok(mdns) => {
+                        *slot = Some(mdns);
+                        LanDiscoveryChange::AttachedNow
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "sync: LAN discovery attach failed");
+                        LanDiscoveryChange::AttachFailed
+                    }
+                }
+            }
+            (true, false) => {
+                // The mDNS service stays until the endpoint is rebuilt at
+                // the next launch; stop surfacing the LAN-peers list so the
+                // UI reflects the user's choice.
+                LanDiscoveryChange::StopsNextLaunch
+            }
+            _ => LanDiscoveryChange::Noop,
+        }
+    }
+
+    /// Connect to an endpoint discovered on this LAN (ticket 003/013):
+    /// run the Subduction handshake against `addr`, then the contacts
+    /// exchange so both sides land in each other's directories with fresh
+    /// tickets. The handshake cryptographically verifies the peer, so the
+    /// synthetic card built afterwards carries the *verified* Keyhive
+    /// identity — the same shape `connect_from_card` returns.
+    pub async fn connect_discovered(
+        &self,
+        addr: EndpointAddr,
+    ) -> Result<(PeerId, Option<ConnectionCard>)> {
+        tracing::info!(addr = ?addr, "sync: dialing a LAN-discovered endpoint");
+        let verified = self.dial(addr.clone()).await?;
+        // The handshake verified the peer, so the card's identity claim is
+        // true by construction; the exchange needs it to route both sides.
+        let verified_card = ConnectionCard {
+            keyhive_id: hex::encode(verified.as_bytes()),
+            endpoints: vec![addr],
+        };
+        let peer_line = match self.exchange_cards(&verified_card).await {
+            Ok(line) => line,
+            Err(e) => {
+                tracing::error!(
+                    ?e,
+                    "card exchange failed; document grants to this peer may fail until a later exchange succeeds"
+                );
+                None
+            }
+        };
+        Ok((verified, peer_line))
+    }
+
+    /// Connect to an endpoint discovered on this LAN by its id string (the
+    /// Settings screen's LAN-peers list): parse the id, then
+    /// [`Self::connect_discovered`]. The mDNS lookup resolves the id to
+    /// direct LAN addresses during the dial.
+    ///
+    /// # Errors
+    /// Errors when `endpoint_id` does not parse, or the dial/exchange
+    /// fails.
+    pub async fn connect_lan_peer(
+        &self,
+        endpoint_id: &str,
+    ) -> Result<(PeerId, Option<ConnectionCard>)> {
+        let id: EndpointId = endpoint_id
+            .parse()
+            .map_err(|e| anyhow!("invalid endpoint id: {e}"))?;
+        self.connect_discovered(EndpointAddr::new(id)).await
+    }
+
     /// Runs the contacts-protocol exchange with the peer named by
     /// `card`, so this keyhive knows their prekey material and they learn
     /// this endpoint's current address (ticket 003 item C). Returns the
@@ -1498,6 +1629,67 @@ pub(crate) fn endpoint_addr_of(endpoint: &Endpoint) -> EndpointAddr {
     let addr = watcher.get();
     tracing::info!(addr = ?addr, "sync: endpoint_addr");
     addr
+}
+
+/// What a runtime [`SyncHandle::set_lan_discovery`] call did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanDiscoveryChange {
+    /// The mDNS lookup attached this session; discovery is live now.
+    AttachedNow,
+    /// The service remains until the next launch rebuilds the endpoint
+    /// (iroh's lookup registry cannot remove services); persisted off,
+    /// so the advertisement stops at restart.
+    StopsNextLaunch,
+    /// Nothing to do — already in the requested state.
+    Noop,
+    /// Turning on failed (e.g. the network disallows multicast);
+    /// discovery stays off this session.
+    AttachFailed,
+}
+
+/// Build and attach the mDNS address lookup (ticket 003/013), and spawn
+/// the subscription task that keeps `lan_peers` current (`Discovered`/
+/// `Expired`). Returns the lookup handle so runtime opt-in can track it.
+fn attach_lan_discovery(
+    endpoint: &Endpoint,
+    slot: &std::sync::Mutex<Option<iroh_mdns_address_lookup::MdnsAddressLookup>>,
+    lan_peers: Arc<std::sync::Mutex<BTreeSet<EndpointId>>>,
+) -> Result<iroh_mdns_address_lookup::MdnsAddressLookup> {
+    if slot.lock().expect("lan_discovery mutex poisoned").is_some() {
+        anyhow::bail!("LAN discovery is already attached");
+    }
+    let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder()
+        .build(endpoint.id())
+        .map_err(|e| anyhow!("mDNS lookup build failed: {e}"))?;
+    endpoint.address_lookup()?.add(mdns.clone());
+
+    // Keep the discovered set current for the Settings screen's LAN-peers
+    // list; this task lives as long as the lookup handle does.
+    let mdns_task = mdns.clone();
+    tokio::spawn(async move {
+        let mut events = mdns_task.subscribe().await;
+        while let Some(event) = events.next().await {
+            match event {
+                iroh_mdns_address_lookup::DiscoveryEvent::Discovered { endpoint_info, .. } => {
+                    let id = endpoint_info.endpoint_id;
+                    tracing::info!(endpoint_id = %id, "mdns: peer discovered");
+                    lan_peers
+                        .lock()
+                        .expect("lan_peers mutex poisoned")
+                        .insert(id);
+                }
+                iroh_mdns_address_lookup::DiscoveryEvent::Expired { endpoint_id } => {
+                    tracing::info!(endpoint_id = %endpoint_id, "mdns: peer expired");
+                    lan_peers
+                        .lock()
+                        .expect("lan_peers mutex poisoned")
+                        .remove(&endpoint_id);
+                }
+                _ => {}
+            }
+        }
+    });
+    Ok(mdns)
 }
 
 /// Handle an incoming Iroh connection: read its negotiated ALPN and
@@ -1848,6 +2040,7 @@ mod restart_tests {
             directory_doc: None,
             endpoint_secret: None,
             endpoint_next: None,
+            lan_discovery: false,
         };
         vault_db
             .create(&handle.identity_hex(), password, &payload)
@@ -1914,6 +2107,7 @@ mod restart_tests {
             endpoint_secret,
             handle.hive(),
             bundle.clone(),
+            false,
         )
         .await
         .expect("sync create");
@@ -2328,6 +2522,7 @@ mod restart_tests {
             SecretKey::generate().to_bytes(),
             a_keyhive.hive(),
             bundle_a,
+            false,
         )
         .await
         .expect("sender sync handle");
@@ -2355,6 +2550,7 @@ mod restart_tests {
             SecretKey::generate().to_bytes(),
             b_keyhive.hive(),
             bundle_b,
+            false,
         )
         .await
         .expect("dialer sync handle");
@@ -2461,6 +2657,128 @@ mod restart_tests {
 
         // The session stays up on both ends: no transport-end events.
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(b_disc_rx.try_recv().is_err(), "dialer session stable");
+        assert!(a_disc_rx.try_recv().is_err(), "sender session stable");
+    }
+
+    /// The LAN dial flow (ticket 003/013): both sides boot with the mDNS
+    /// address lookup attached (the opt-in), B waits until A is discovered
+    /// on the network, then dials A by its *endpoint id* string — without
+    /// any ticket having been exchanged — and the handshake verifies A's
+    /// Keyhive identity while the contacts exchange trades both lines.
+    /// Run explicitly on a machine on a real network with multicast:
+    /// `cargo test -p galvanized-nsh lan_dial -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs real multicast on the LAN; run explicitly with --ignored"]
+    async fn lan_dial_by_discovered_endpoint_id() {
+        let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .try_init();
+        let (a_keyhive, a_signer) = KeyhiveHandle::create().await.expect("sender keyhive");
+        let (b_keyhive, b_signer) = KeyhiveHandle::create().await.expect("dialer keyhive");
+
+        let (a_conn_tx, mut a_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (a_disc_tx, mut a_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (invite_tx, mut invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
+        let (a_line_tx, mut a_line_rx) = tokio::sync::mpsc::channel::<ConnectionCard>(16);
+        let dir_a = tempfile::tempdir().expect("a stores");
+        let bundle_a = StoreBundle::open(dir_a.path().to_path_buf()).expect("a bundle");
+        let (a, _heads_rx) = SyncHandle::create(
+            a_conn_tx,
+            a_disc_tx,
+            invite_tx,
+            a_line_tx,
+            a_signer,
+            SecretKey::generate().to_bytes(),
+            a_keyhive.hive(),
+            bundle_a,
+            true,
+        )
+        .await
+        .expect("a sync handle");
+        {
+            // A's gate admits (as the UI bridge would).
+            tokio::spawn(async move {
+                while let Some(request) = invite_rx.recv().await {
+                    let _ = request.reply.send(true);
+                }
+            });
+        }
+
+        let (b_conn_tx, _b_conn_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (b_disc_tx, mut b_disc_rx) = tokio::sync::mpsc::channel::<String>(16);
+        let (b_invite_tx, mut b_invite_rx) = tokio::sync::mpsc::channel::<InviteRequest>(16);
+        let (b_line_tx, _b_line_rx) = tokio::sync::mpsc::channel::<ConnectionCard>(16);
+        let dir_b = tempfile::tempdir().expect("b stores");
+        let bundle_b = StoreBundle::open(dir_b.path().to_path_buf()).expect("b bundle");
+        let (b, _b_heads_rx) = SyncHandle::create(
+            b_conn_tx,
+            b_disc_tx,
+            b_invite_tx,
+            b_line_tx,
+            b_signer,
+            SecretKey::generate().to_bytes(),
+            b_keyhive.hive(),
+            bundle_b,
+            true,
+        )
+        .await
+        .expect("b sync handle");
+        tokio::spawn(async move {
+            while let Some(request) = b_invite_rx.recv().await {
+                let _ = request.reply.send(true);
+            }
+        });
+
+        // B discovers A on the LAN (mDNS), the opt-in doing the work no
+        // ticket exchange needed.
+        let a_endpoint_id = a.endpoint_id();
+        let mut a_seen_by_b = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        while tokio::time::Instant::now() < deadline {
+            if b.lan_peers()
+                .iter()
+                .any(|id| id.to_string() == a_endpoint_id)
+            {
+                a_seen_by_b = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        assert!(a_seen_by_b, "B discovers A over mDNS within the deadline");
+
+        // B dials A by the discovered endpoint id — no ticket involved.
+        let (verified, a_reply) = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            b.connect_lan_peer(&a_endpoint_id),
+        )
+        .await
+        .expect("lan dial completes")
+        .expect("lan dial succeeds");
+        assert_eq!(
+            hex::encode(verified.as_bytes()),
+            a_keyhive.identity_hex(),
+            "the handshake binds the right Keyhive identity"
+        );
+        let a_reply = a_reply.expect("the exchange returned A's line to B");
+        assert_eq!(
+            a_reply.keyhive_id,
+            a_keyhive.identity_hex(),
+            "B holds A's fresh line after the LAN dial"
+        );
+
+        // A's side sees the dial completion and B's line.
+        let admitted = tokio::time::timeout(std::time::Duration::from_secs(10), a_conn_rx.recv())
+            .await
+            .expect("accept completes")
+            .expect("peer reported");
+        assert_eq!(admitted, b_keyhive.identity_hex());
+        let a_got = tokio::time::timeout(std::time::Duration::from_secs(10), a_line_rx.recv())
+            .await
+            .expect("exchange delivered B's line")
+            .expect("line present");
+        assert_eq!(a_got.keyhive_id, b_keyhive.identity_hex());
+
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         assert!(b_disc_rx.try_recv().is_err(), "dialer session stable");
         assert!(a_disc_rx.try_recv().is_err(), "sender session stable");
     }
@@ -2670,6 +2988,7 @@ mod two_peer_tests {
             SecretKey::generate().to_bytes(),
             keyhive.hive(),
             bundle,
+            false,
         )
         .await
         .expect("sync handle creates")

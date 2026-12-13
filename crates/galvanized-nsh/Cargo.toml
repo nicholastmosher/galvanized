@@ -33,6 +33,7 @@ onomancy_automerge.workspace = true
 chacha20poly1305.workspace = true
 ed25519-dalek.workspace = true
 iroh.workspace = true
+iroh-mdns-address-lookup.workspace = true
 iroh-gossip.workspace = true
 noq.workspace = true
 x25519-dalek.workspace = true

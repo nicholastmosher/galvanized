@@ -59,6 +59,12 @@ pub struct VaultPayload {
     /// `endpoint_secret` and clears it.
     #[serde(default)]
     pub endpoint_next: Option<[u8; 32]>,
+    /// Whether the user opted in to LAN discovery (ticket 003/013, ruled
+    /// 2026-12-13): when true, the Iroh endpoint attaches the mDNS address
+    /// lookup and advertises itself to peers on the same network. Off by
+    /// default — nothing broadcasts until the user opts in.
+    #[serde(default)]
+    pub lan_discovery: bool,
 }
 
 /// A sqlite-backed identity vault at `path`.
@@ -356,6 +362,18 @@ impl UnlockedVault {
         self.payload.endpoint_next = Some(next);
     }
 
+    /// The user's LAN-discovery opt-in (ticket 003/013). Off by default.
+    #[must_use]
+    pub fn lan_discovery(&self) -> bool {
+        self.payload.lan_discovery
+    }
+
+    /// Record the LAN-discovery opt-in in the session payload (in memory);
+    /// `store_snapshot` with a fresh archive makes it durable.
+    pub fn record_lan_discovery(&mut self, on: bool) {
+        self.payload.lan_discovery = on;
+    }
+
     /// The Ed25519 signing key from the payload.
     #[must_use]
     pub fn signing_key(&self) -> SigningKey {
@@ -409,6 +427,7 @@ mod tests {
             directory_doc: None,
             endpoint_secret: None,
             endpoint_next: None,
+            lan_discovery: false,
         }
     }
 

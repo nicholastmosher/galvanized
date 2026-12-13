@@ -336,6 +336,8 @@ fn spawn_session_boot(
     redial_unreachable: Signal<Vec<String>>,
     connected_peers: Signal<Vec<String>>,
     telemetry: Signal<TelemetrySnapshot>,
+    lan_discovery: Signal<bool>,
+    lan_peers: Signal<Vec<String>>,
     stores: StoreBundle,
 ) {
     let Some(session) = vault_session.get() else {
@@ -351,6 +353,10 @@ fn spawn_session_boot(
     spawn_detached(async move {
         let signer_key = session.payload().signer_key;
         let mut session = session;
+        // LAN discovery opt-in (ticket 003/013): ride the payload's flag
+        // into the endpoint wiring, and mirror it into the UI's toggle.
+        let lan_flag = session.payload().lan_discovery;
+        lan_discovery.set(lan_flag);
         // Endpoint identity (ticket 003 item C): bind the persisted secret;
         // first boot mints and records one, a queued rotation promotes — so
         // the endpoint id is the same "phone number" every session until the
@@ -365,6 +371,7 @@ fn spawn_session_boot(
             endpoint_secret,
             handle.hive(),
             stores,
+            lan_flag,
         )
         .await
         {
@@ -390,6 +397,24 @@ fn spawn_session_boot(
                             if rx.changed().await.is_err() {
                                 break;
                             }
+                        }
+                    });
+                }
+
+                // LAN-peers list (ticket 003/013): poll the sync engine's
+                // mDNS-discovered set into the UI signal while the session
+                // lives; the settings screen reads the signal only when
+                // the opt-in is on.
+                {
+                    let engine = s.clone();
+                    spawn_detached(async move {
+                        loop {
+                            if lan_discovery.get() {
+                                let ids: Vec<String> =
+                                    engine.lan_peers().iter().map(|id| id.to_string()).collect();
+                                lan_peers.set(ids);
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                         }
                     });
                 }
@@ -796,6 +821,13 @@ pub fn App() -> impl IntoElement {
     let redial_unreachable = signal(Vec::<String>::new());
     let rotate_status = signal(None::<String>);
 
+    // LAN discovery (ticket 003/013): the vault-payload opt-in, mirrored
+    // into a signal so the Settings toggle reflects it; and the endpoint
+    // ids discovered on the LAN while discovery is on.
+    let lan_discovery = signal(false);
+    let lan_peers = signal(Vec::<String>::new());
+    let lan_status = signal(None::<String>);
+
     // The open Contact's full page (ticket 001 decision 5 / 002): the
     // address book's drill-in target, the `open_doc` pattern.
     let open_contact = signal(None::<String>);
@@ -1038,6 +1070,9 @@ pub fn App() -> impl IntoElement {
         connected_peers: connected_peers.clone(),
         redial_unreachable: redial_unreachable.clone(),
         rotate_status: rotate_status.clone(),
+        lan_discovery: lan_discovery.clone(),
+        lan_peers: lan_peers.clone(),
+        lan_status: lan_status.clone(),
         telemetry: telemetry.clone(),
         peer_tx: peer_tx.clone(),
         disconn_tx: disconn_tx.clone(),

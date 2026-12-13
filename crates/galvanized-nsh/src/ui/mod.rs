@@ -106,6 +106,8 @@ pub fn vault_screen_view() -> View {
         redial_unreachable,
         connected_peers,
         telemetry,
+        lan_discovery,
+        lan_peers,
         ..
     } = app_ui();
     view()
@@ -255,6 +257,7 @@ pub fn vault_screen_view() -> View {
                                                 directory_doc: None,
                                                 endpoint_secret: None,
                                                 endpoint_next: None,
+                                                lan_discovery: false,
                                             };
                                             let Some(db) = vault_db.with(|v| v.clone()) else {
                                                 creating.set(false);
@@ -292,6 +295,8 @@ pub fn vault_screen_view() -> View {
                                                         redial_unreachable.clone(),
                                                         connected_peers.clone(),
                                                         telemetry.clone(),
+                                                        lan_discovery,
+                                                        lan_peers,
                                                         stores,
                                                     );
                                                 }
@@ -494,6 +499,8 @@ pub fn vault_screen_view() -> View {
                                                 redial_unreachable.clone(),
                                                 connected_peers.clone(),
                                                 telemetry,
+                                                lan_discovery,
+                                                lan_peers,
                                                 stores.clone(),
                                             );
                                         }
@@ -773,15 +780,149 @@ fn documents_tab() -> impl IntoElement {
 /// endpoint id, treated like a phone number — and its explicit rotation
 /// control. Everything here is yours alone.
 fn settings_tab() -> View {
+    view()
+        .child(Section::new("Connection Address").child(endpoint_settings_view()))
+        .child(Section::new("LAN Discovery").child(lan_discovery_settings_view()))
+}
+
+/// The LAN discovery opt-in (ticket 003/013, ruled 2026-12-13): off by
+/// default — nothing about this device is broadcast until the user turns
+/// discovery on. When on, the mDNS-discovered peers on this network are
+/// listed with a Connect action that dials into the usual consent flow.
+fn lan_discovery_settings_view() -> View {
     let AppUi {
         sync_handle,
         vault_session,
         keyhive,
         error_msg,
-        rotate_status,
+        lan_discovery,
+        lan_peers,
+        lan_status,
         ..
     } = app_ui();
-    view().child(Section::new("Connection Address").child(endpoint_settings_view()))
+    let toggle_lan = {
+        move || {
+            let on = !lan_discovery.get();
+            let Some(session) = vault_session.with(|v| v.clone()) else {
+                error_msg.set(Some("the vault session is not open".to_string()));
+                return;
+            };
+            let Some(sh) = sync_handle.with(|s| s.clone()) else {
+                error_msg.set(Some(
+                    "connecting is ready once the app finishes opening".to_string(),
+                ));
+                return;
+            };
+            let note = match sh.set_lan_discovery(on) {
+                crate::sync::LanDiscoveryChange::AttachedNow => Some(
+                    "LAN discovery is on: this device is now visible to peers on this network.".to_string(),
+                ),
+                crate::sync::LanDiscoveryChange::StopsNextLaunch => Some(
+                    "LAN discovery queued off: the advertisement stops the next time you open Galvanized.".to_string(),
+                ),
+                crate::sync::LanDiscoveryChange::AttachFailed => {
+                    error_msg.set(Some(
+                        "could not start LAN discovery: this network may not allow it".to_string(),
+                    ));
+                    None
+                }
+                crate::sync::LanDiscoveryChange::Noop => None,
+            };
+            let mut session = session;
+            session.record_lan_discovery(on);
+            vault_session.with(|v| *v = Some(session));
+            lan_discovery.set(on);
+            if let Some(note) = note {
+                lan_status.set(Some(note));
+            }
+            crate::spawn_vault_snapshot(vault_session, keyhive);
+        }
+    };
+    let self_endpoint_id = sync_handle.with(|s| s.as_ref().map(|h| h.endpoint_id()));
+    view()
+        .gap_1()
+        .child(text(
+            "Find peers on the same network without exchanging tickets. Off by default.",
+        ))
+        .child(Button::secondary(
+            move || {
+                if lan_discovery.get() {
+                    "LAN Discovery: On"
+                } else {
+                    "LAN Discovery: Off"
+                }
+            },
+            toggle_lan,
+        ))
+        .child(when(
+            move || lan_status.get().is_some(),
+            move || {
+                text(move || lan_status.get().unwrap_or_default())
+                    .text_size(px(12.0))
+                    .text_color(move || theme().muted_foreground)
+                    .into_element()
+            },
+        ))
+        .child(when(
+            move || lan_discovery.get(),
+            move || {
+                let sync_handle_sh = sync_handle.clone();
+                let directory = app_ui().directory;
+                let connected_peers = app_ui().connected_peers;
+                let vault_session = vault_session.clone();
+                let keyhive = keyhive.clone();
+                let error_msg = error_msg.clone();
+                let self_id = self_endpoint_id.clone();
+                let ids: Vec<String> = lan_peers
+                    .get()
+                    .into_iter()
+                    .filter(|id| Some(id.as_str()) != self_id.as_deref())
+                    .collect();
+                if ids.is_empty() {
+                    return text("No peers discovered on this network yet")
+                        .text_size(px(13.0))
+                        .text_color(move || theme().muted_foreground)
+                        .into_element();
+                }
+                let mut list = view().gap_1();
+                for id in ids {
+                    let sync_handle = sync_handle_sh.clone();
+                    let directory = directory.clone();
+                    let connected_peers = connected_peers.clone();
+                    let vault_session = vault_session.clone();
+                    let keyhive = keyhive.clone();
+                    let error_msg = error_msg.clone();
+                    let label = format!("…{}", &id[id.len().saturating_sub(12)..]);
+                    let dial_id = id.clone();
+                    list = list.child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(text(label).text_size(px(13.0)))
+                            .child(Button::secondary("Connect", move || {
+                                let Some(sh) = sync_handle.with(|s| s.clone()) else {
+                                    error_msg.set(Some(
+                                        "connecting is ready once the app finishes opening"
+                                            .to_string(),
+                                    ));
+                                    return;
+                                };
+                                dial_lan_peer(
+                                    sh,
+                                    dial_id.clone(),
+                                    directory.clone(),
+                                    connected_peers.clone(),
+                                    vault_session,
+                                    keyhive.clone(),
+                                    error_msg.clone(),
+                                );
+                            })),
+                    );
+                }
+                list.into_element()
+            },
+        ))
 }
 
 /// Your connection address and its rotation (ticket 003 item C): the
@@ -2690,6 +2831,40 @@ pub(crate) fn spawn_dial_and_bookkeep(
                         l.push(failed);
                     }
                 });
+            }
+        }
+    })
+}
+
+/// The LAN-peers Connect action (ticket 003/013): dial a discovered
+/// endpoint id, then the same bookkeeping as the ticket dial — roster
+/// push, contact record (with the peer's fresh line as ticket), vault
+/// snapshot. Errors surface on `error_msg`.
+pub(crate) fn dial_lan_peer(
+    sh: SyncHandle,
+    endpoint_id: String,
+    directory: Stored<DirectoryBinding>,
+    connected_peers: Signal<Vec<String>>,
+    vault_session: Stored<Option<UnlockedVault>>,
+    keyhive: Stored<Option<KeyhiveHandle>>,
+    error_msg: Signal<Option<String>>,
+) -> Spawned<()> {
+    spawn_detached(async move {
+        match sh.connect_lan_peer(&endpoint_id).await {
+            Ok((peer, peer_line)) => {
+                connected_peers.update(|p| p.push(peer.to_string()));
+                if let Some(line) = peer_line {
+                    let mut refresh = ContactRecord::empty(line.keyhive_id.clone());
+                    refresh.ticket = Some(line.to_string());
+                    if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
+                        error_msg.set(Some(e.to_string()));
+                    }
+                }
+                crate::spawn_vault_snapshot(vault_session, keyhive);
+            }
+            Err(e) => {
+                tracing::error!(?e, "lan dial failed");
+                error_msg.set(Some(e.to_string()));
             }
         }
     })

@@ -58,6 +58,9 @@ image = "0.24.9"
 iroh = "=1.5.0"
 iroh-gossip = { version = "0.103.0", default-features = false, features = ["net"] }
 iroh-ping = "1.0.0"
+# mDNS address lookup (ticket 003/013): LAN dialing; desktop only, opt-in
+# at runtime via the session payload's `lan_discovery` flag.
+iroh-mdns-address-lookup = "0.6.1"
 # iroh-blobs = "0.98.0"
 # iroh-docs = "0.96.0"
 # iroh-gossip = "0.96.0"
