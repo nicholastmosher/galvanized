@@ -813,29 +813,34 @@ fn lan_discovery_settings_view() -> View {
                 ));
                 return;
             };
-            let note = match sh.set_lan_discovery(on) {
-                crate::sync::LanDiscoveryChange::AttachedNow => Some(
-                    "LAN discovery is on: this device is now visible to peers on this network.".to_string(),
-                ),
-                crate::sync::LanDiscoveryChange::StopsNextLaunch => Some(
-                    "LAN discovery queued off: the advertisement stops the next time you open Galvanized.".to_string(),
-                ),
-                crate::sync::LanDiscoveryChange::AttachFailed => {
-                    error_msg.set(Some(
-                        "could not start LAN discovery: this network may not allow it".to_string(),
-                    ));
-                    None
+            // OFF the render thread: attach/detach the mDNS swarm below
+            // binds sockets and assumes a tokio context — inline here it
+            // froze the app (the render thread never runs a runtime).
+            spawn_detached(async move {
+                let note = match sh.set_lan_discovery(on) {
+                    crate::sync::LanDiscoveryChange::AttachedNow => Some(
+                        "LAN discovery is on: this device is now visible to peers on this network.".to_string(),
+                    ),
+                    crate::sync::LanDiscoveryChange::StopsNextLaunch => Some(
+                        "LAN discovery queued off: the advertisement stops the next time you open Galvanized.".to_string(),
+                    ),
+                    crate::sync::LanDiscoveryChange::AttachFailed => {
+                        error_msg.set(Some(
+                            "could not start LAN discovery: this network may not allow it".to_string(),
+                        ));
+                        None
+                    }
+                    crate::sync::LanDiscoveryChange::Noop => None,
+                };
+                let mut session = session;
+                session.record_lan_discovery(on);
+                vault_session.with(|v| *v = Some(session));
+                lan_discovery.set(on);
+                if let Some(note) = note {
+                    lan_status.set(Some(note));
                 }
-                crate::sync::LanDiscoveryChange::Noop => None,
-            };
-            let mut session = session;
-            session.record_lan_discovery(on);
-            vault_session.with(|v| *v = Some(session));
-            lan_discovery.set(on);
-            if let Some(note) = note {
-                lan_status.set(Some(note));
-            }
-            crate::spawn_vault_snapshot(vault_session, keyhive);
+                crate::spawn_vault_snapshot(vault_session, keyhive);
+            });
         }
     };
     let self_endpoint_id = sync_handle.with(|s| s.as_ref().map(|h| h.endpoint_id()));

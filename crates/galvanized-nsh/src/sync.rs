@@ -803,10 +803,7 @@ impl SyncHandle {
         > = Arc::new(std::sync::Mutex::new(None));
         let lan_peers: Arc<std::sync::Mutex<BTreeSet<EndpointId>>> =
             Arc::new(std::sync::Mutex::new(BTreeSet::new()));
-        if lan_discovery
-            && let Err(e) =
-                attach_lan_discovery(&endpoint, &lan_discovery_handle, Arc::clone(&lan_peers))
-        {
+        if lan_discovery && let Err(e) = attach_lan_discovery(&endpoint, Arc::clone(&lan_peers)) {
             // Discovery failing is not fatal: relay + cards still work.
             tracing::warn!(error = %e, "sync: LAN discovery attach failed");
         }
@@ -1511,11 +1508,7 @@ impl SyncHandle {
             .expect("lan_discovery mutex poisoned");
         match (slot.is_some(), on) {
             (false, true) => {
-                match attach_lan_discovery(
-                    &self.endpoint,
-                    &self.lan_discovery,
-                    Arc::clone(&self.lan_peers),
-                ) {
+                match attach_lan_discovery(&self.endpoint, Arc::clone(&self.lan_peers)) {
                     Ok(mdns) => {
                         *slot = Some(mdns);
                         LanDiscoveryChange::AttachedNow
@@ -1652,12 +1645,11 @@ pub enum LanDiscoveryChange {
 /// `Expired`). Returns the lookup handle so runtime opt-in can track it.
 fn attach_lan_discovery(
     endpoint: &Endpoint,
-    slot: &std::sync::Mutex<Option<iroh_mdns_address_lookup::MdnsAddressLookup>>,
     lan_peers: Arc<std::sync::Mutex<BTreeSet<EndpointId>>>,
 ) -> Result<iroh_mdns_address_lookup::MdnsAddressLookup> {
-    if slot.lock().expect("lan_discovery mutex poisoned").is_some() {
-        anyhow::bail!("LAN discovery is already attached");
-    }
+    // The CALLER owns the option-slot lock (`set_lan_discovery` or the boot
+    // path) — this function must not re-lock it: std Mutex is not reentrant
+    // and the runtime-on path self-deadlocked on exactly this (003/013).
     let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder()
         .build(endpoint.id())
         .map_err(|e| anyhow!("mDNS lookup build failed: {e}"))?;
