@@ -37,7 +37,10 @@ use crate::{
 use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use iroh::SecretKey;
-use nsh_base::{ToggleGroupElement, alert_dialog, checkbox as todo_checkbox, theme, toggle_group};
+use nsh_base::{
+    ToggleGroupElement, alert_dialog, checkbox as todo_checkbox, switch as lan_switch, theme,
+    toggle_group,
+};
 use nsh_core::{element::input, geometry::Axis, prelude::*};
 
 /// Recompute whether the local identity may edit the document at `idx` in
@@ -850,16 +853,28 @@ fn lan_discovery_settings_view() -> View {
         .child(text(
             "Find peers on the same network without exchanging tickets. Off by default.",
         ))
-        .child(Button::secondary(
-            move || {
-                if lan_discovery.get() {
-                    "LAN Discovery: On"
-                } else {
-                    "LAN Discovery: Off"
-                }
-            },
-            toggle_lan,
-        ))
+        // The setting as a base switch (a control that takes effect at
+        // once); its look is the app's track/thumb tokens.
+        .child(
+            view().flex_row().items_center().gap_2().child(
+                lan_switch()
+                    .checked(move || lan_discovery.get())
+                    .on_change(move |_: &bool| toggle_lan())
+                    .track_class("flex w-[36px] h-[20px] rounded-full p-[2px] transition-colors")
+                    .thumb_class("h-4 w-4 rounded-full transition-transform checked:translate-x-4")
+                    .track_style(|s| {
+                        s.bg(move || {
+                            if lan_discovery.get() {
+                                theme().primary
+                            } else {
+                                theme().muted
+                            }
+                        })
+                    })
+                    .thumb_style(|s| s.bg(move || theme().primary_foreground))
+                    .child(text("LAN discovery").text_size(px(14.0))),
+            ),
+        )
         .child(when(
             move || lan_status.get().is_some(),
             move || {
