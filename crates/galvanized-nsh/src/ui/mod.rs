@@ -643,8 +643,6 @@ fn documents_tab() -> impl IntoElement {
         vault_session,
         error_msg,
         namestore,
-        petname_input,
-        anchor_input,
         member_input,
         power_level,
         can_edit,
@@ -663,7 +661,6 @@ fn documents_tab() -> impl IntoElement {
             .gap_4()
             // ── Documents ──
             .child(Section::new("Documents").child(documents_view()))
-            .child(Section::new("Petnames").child(petnames_view()))
     };
     // ── Share view (when open, replaces even the editor) ──
     when(
@@ -2479,90 +2476,6 @@ fn documents_view() -> View {
         }))
 }
 
-fn petnames_view() -> View {
-    let AppUi {
-        petname_input,
-        anchor_input,
-        namestore,
-        error_msg,
-        ..
-    } = app_ui();
-    view()
-        .gap_2()
-        .child(
-            text("Assign a petname to an existing document by its anchor:")
-                .text_size(px(14.0))
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(input_field(petname_input).placeholder("Petname (e.g. alice, team/blog)..."))
-        .child(input_field(anchor_input).placeholder("Doc anchor (automerge:...)..."))
-        .child(Button::primary("Assign Petname", {
-            let namestore = namestore;
-            let petname_input = petname_input;
-            let anchor_input = anchor_input;
-            let error_msg = error_msg;
-            move || {
-                let petname = petname_input.get_untracked();
-                let anchor_str = anchor_input.get_untracked();
-                if petname.is_empty() || anchor_str.is_empty() {
-                    return;
-                }
-                let ns = namestore.with(|ns| ns.clone());
-                match onomancy::parse_anchor(&anchor_str) {
-                    Ok(anchor) => {
-                        if let Err(e) = ns.pin(&petname, &anchor) {
-                            error_msg.set(Some(e.to_string()));
-                        } else {
-                            petname_input.set(String::new());
-                            anchor_input.set(String::new());
-                        }
-                    }
-                    Err(e) => error_msg.set(Some(e.to_string())),
-                }
-            }
-        }))
-        .child(when(
-            move || {
-                let entries_signal = namestore.with(|ns| ns.entries());
-                !entries_signal.get().is_empty()
-            },
-            move || {
-                // The entries signal is copied out of the Stored (untracked);
-                // the reads below are tracked through it — a pin re-makes
-                // this list.
-                let entries_signal = namestore.with(|ns| ns.entries());
-                view()
-                    .gap_1()
-                    .child(
-                        text("Named documents:")
-                            .text_size(px(14.0))
-                            .text_color(move || theme().muted_foreground),
-                    )
-                    .children(
-                        entries_signal
-                            .get()
-                            .into_iter()
-                            .map(|e| {
-                                let path = e.path.clone();
-                                let target = e.target.clone();
-                                view()
-                                    .flex_row()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        text(path)
-                                            .text_size(px(14.0))
-                                            .text_color(move || theme().foreground),
-                                    )
-                                    .child(text("→").text_color(move || theme().muted_foreground))
-                                    .child(hex_text(target, 24).text_size(px(13.0)))
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-            },
-        ))
-}
-
 /// The paste-a-ticket flow (ticket 003): a known contact connects right
 /// away (the fresh ticket re-aims the redial); a first sighting asks
 /// before adding and connecting, per the ruling. Shared by the Connect
@@ -2862,11 +2775,49 @@ fn typed_editor_view(
         is_admin,
         vault_session,
         error_msg,
+        namestore,
         ..
     } = app_ui();
     let data = doc_view.data();
     let title_view = doc_view.clone();
     let body_view = doc_view.clone();
+    // The title header's petname: the first entry pinned to this doc's
+    // anchor, else the id shows. `renaming` swaps the header for the
+    // rename field; Enter pins the draft (the petname lives in the synced
+    // namestore, ticket 008 Q5-a).
+    let anchor = doc_anchors.get().get(idx).cloned().unwrap_or_default();
+    // The anchor rides in a Signal so every header closure captures only
+    // Copy handles (tracked reads included) and stays cloneable.
+    let anchor = signal(anchor);
+    let entries_signal = namestore.with(|ns| ns.entries());
+    let petname_now_named = move || {
+        entries_signal
+            .get()
+            .into_iter()
+            .find(|entry| entry.target == anchor.get())
+            .map(|entry| entry.path)
+    };
+    let petname_now_shown = petname_now_named.clone();
+    let renaming = signal(false);
+    let draft = signal(petname_now_named().unwrap_or_default());
+    let title_press = move || {
+        draft.set(petname_now_named().unwrap_or_default());
+        renaming.set(true);
+    };
+    let commit = move || {
+        let petname = draft.get_untracked();
+        if petname.is_empty() {
+            return;
+        }
+        let ns = namestore.with(|ns| ns.clone());
+        if let Ok(parsed) = onomancy::parse_anchor(&anchor.get_untracked()) {
+            if let Err(e) = ns.pin(&petname, &parsed) {
+                error_msg.set(Some(e.to_string()));
+            }
+        }
+        renaming.set(false);
+    };
+    let commit_cancel = move || renaming.set(false);
     view()
         .gap_3()
         .px_4()
@@ -2887,11 +2838,69 @@ fn typed_editor_view(
                         Button::secondary("Share", on_share)
                     },
                 ))
-                .child(
-                    text(move || doc_anchors.get().get(idx).cloned().unwrap_or_default())
-                        .text_size(px(14.0))
-                        .text_color(move || theme().muted_foreground),
-                ),
+                // The title header: the registered petname (press to
+                // rename — it turns into the text field), else the
+                // automerge id badge in its place. (A `dynamic` region: the
+                // three states swap wholesale, no nested press targets.)
+                .child(dynamic(move || {
+                    if renaming.get() {
+                        return view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                input()
+                                    .w_full()
+                                    .value(move || draft.get())
+                                    .on_change(move |v: &str| draft.set(v.to_owned()))
+                                    .placeholder("Petname\u{2026}"),
+                            )
+                            .child(Button::primary("Save", commit.clone()))
+                            .child(Button::secondary("Cancel", commit_cancel))
+                            .into_element();
+                    }
+                    if petname_now_shown().is_some() {
+                        return view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                text(move || petname_now_named().unwrap_or_default())
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(move || theme().foreground)
+                                    .role(AccessibilityRole::Button)
+                                    .label("Rename document")
+                                    .on_press(title_press.clone()),
+                            )
+                            .child(badge_doc(
+                                truncate_hex(
+                                    anchor
+                                        .get()
+                                        .strip_prefix("automerge:")
+                                        .unwrap_or(anchor.get().as_str()),
+                                    12,
+                                ),
+                                move || {
+                                    set_clipboard(anchor.get());
+                                },
+                            ))
+                            .into_element();
+                    }
+                    // The id badge stands in as the title; its press opens
+                    // the rename field (the header contract).
+                    badge_doc(
+                        truncate_hex(
+                            anchor
+                                .get()
+                                .strip_prefix("automerge:")
+                                .unwrap_or(anchor.get().as_str()),
+                            12,
+                        ),
+                        title_press.clone(),
+                    )
+                    .into_element()
+                })),
         )
         // Title field — bound to DocData.title. Editable only with Edit
         // access; otherwise a read-only view (enforcement itself is the

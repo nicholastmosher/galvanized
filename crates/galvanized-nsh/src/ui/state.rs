@@ -57,8 +57,6 @@ pub(crate) struct AppUi {
     pub(crate) fetch_input: Signal<String>,
     pub(crate) json_key_input: Signal<String>,
     pub(crate) json_value_input: Signal<String>,
-    pub(crate) petname_input: Signal<String>,
-    pub(crate) anchor_input: Signal<String>,
 
     // Access control (the editor guard + the share views).
     pub(crate) member_input: Signal<String>,

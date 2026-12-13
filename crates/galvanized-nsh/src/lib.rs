@@ -694,8 +694,6 @@ pub fn App() -> impl IntoElement {
     let contact_records = signal(Vec::<directory::ContactRecord>::new());
     let directory = stored(DirectoryBinding::new(contact_records));
     let doc_name_input = signal(String::new());
-    let petname_input = signal(String::new());
-    let anchor_input = signal(String::new());
     let doc_anchors = signal(Vec::<String>::new());
     let doc_handles = stored(Vec::<DocHandle>::new());
     let open_doc = signal(None::<usize>);
@@ -986,8 +984,6 @@ pub fn App() -> impl IntoElement {
         fetch_input: fetch_input.clone(),
         json_key_input: json_key_input.clone(),
         json_value_input: json_value_input.clone(),
-        petname_input: petname_input.clone(),
-        anchor_input: anchor_input.clone(),
         member_input: member_input.clone(),
         power_level: power_level.clone(),
         can_edit: can_edit.clone(),
