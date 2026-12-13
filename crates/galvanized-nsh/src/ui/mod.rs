@@ -112,9 +112,24 @@ pub fn vault_screen_view() -> View {
         .justify_center()
         .gap_4()
         .child(
-            text("GalvaniZed")
-                .text_size(px(32.0))
-                .text_color(move || theme().foreground),
+            // The lock screen's brand block: accent dot, name, caption.
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    view()
+                        .w(px(10.0))
+                        .h(px(10.0))
+                        .rounded_full()
+                        .bg(move || theme().primary),
+                )
+                .child(
+                    text("GalvaniZed")
+                        .text_size(px(24.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(move || theme().foreground),
+                ),
         )
         .child(when(
             move || phase.get() == crate::VaultPhase::Opening,
@@ -161,25 +176,32 @@ pub fn vault_screen_view() -> View {
                     let disconn_tx = disconn_tx.clone();
                     let invite_tx = invite_tx.clone();
                     let peer_ticket_tx = peer_ticket_tx.clone();
+                    // The create card: one surface, stretch fields, the
+                    // caption on the muted tier.
                     view()
-                        .items_center()
-                        .gap_2()
+                        .min_w(px(360.0))
+                        .max_w(px(420.0))
+                        .w_full()
+                        .items_stretch()
+                        .gap_3()
+                        .p_4()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .bg(move || theme().card)
                         .child(
-                            text("Create your vault.\nThis password protects your identity and content keys.")
+                            text("Create your vault. This password protects your identity and content keys.")
+                                .text_size(px(14.0))
                                 .text_color(move || theme().muted_foreground),
                         )
                         .child(
-                            input()
-                                .value(move || password.get())
-                                .on_change(move |v: &str| password.set(v.to_owned()))
+                            input_field(password)
                                 .masked(true)
                                 .auto_fill(nsh_core::AutoFill::NewPassword)
                                 .placeholder("Password\u{2026}"),
                         )
                         .child(
-                            input()
-                                .value(move || password2.get())
-                                .on_change(move |v: &str| password2.set(v.to_owned()))
+                            input_field(password2)
                                 .masked(true)
                                 .auto_fill(nsh_core::AutoFill::NewPassword)
                                 .placeholder("Confirm password\u{2026}"),
@@ -322,9 +344,18 @@ pub fn vault_screen_view() -> View {
                 // through the Stored is untracked, so the picker keeps its
                 // own tracked copy to highlight it.
                 let chosen = signal(vault_id.with(|v| v.clone()).unwrap_or_default());
+                // The unlock card: the picker, then the password form.
                 view()
-                    .items_center()
-                    .gap_2()
+                    .min_w(px(360.0))
+                    .max_w(px(420.0))
+                    .w_full()
+                    .items_stretch()
+                    .gap_3()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(move || theme().border)
+                    .bg(move || theme().card)
                     // ── The vault picker: one selectable row per vault row
                     // on disk, badge with its id prefix (multi-vault). ──
                     .child(when(
@@ -387,12 +418,11 @@ pub fn vault_screen_view() -> View {
                         },
                     ))
                     .child(text("Unlock the selected vault.")
+                            .text_size(px(14.0))
                             .text_color(move || theme().muted_foreground),
                     )
                     .child(
-                        input()
-                            .value(move || password.get())
-                            .on_change(move |v: &str| password.set(v.to_owned()))
+                        input_field(password)
                             .masked(true)
                             .auto_fill(nsh_core::AutoFill::Password)
                             .placeholder("Password\u{2026}"),
