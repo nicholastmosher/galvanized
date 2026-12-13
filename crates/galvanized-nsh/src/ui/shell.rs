@@ -86,7 +86,13 @@ fn desktop_shell(active_tab: Signal<Tab>, content: View) -> View {
         .flex_row()
         .gap_4()
         .child(sidebar(active_tab))
-        .child(scroll().flex_1().min_w(px(0.0)).child(content))
+        .child(
+            // The pane's page padding rides inside the scroll region.
+            scroll()
+                .flex_1()
+                .min_w(px(0.0))
+                .child(view().gap_4().px_6().py_5().child(content)),
+        )
 }
 
 /// The phone shell: the single column — the tab strip pinned above the
@@ -97,7 +103,12 @@ fn phone_shell(active_tab: Signal<Tab>, content: View) -> View {
         .flex_col()
         .gap_4()
         .child(tab_strip(active_tab))
-        .child(scroll().flex_1().min_h(px(0.0)).child(content))
+        .child(
+            scroll()
+                .flex_1()
+                .min_h(px(0.0))
+                .child(view().gap_4().px_6().py_5().child(content)),
+        )
 }
 
 /// The desktop navigation: one 36-pt row per tab, hover fill, the accent
@@ -174,13 +185,18 @@ fn sidebar(active_tab: Signal<Tab>) -> View {
                             }
                         }),
                 )
-                .child(text(tab.label()).text_size(px(14.0)).text_color(move || {
-                    if selected() {
-                        theme().foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }))
+                .child(
+                    text(tab.label())
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if selected() {
+                                theme().foreground
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                )
                 .hover(move |s| {
                     s.bg(move || {
                         if selected() {
@@ -263,13 +279,19 @@ pub(crate) fn tab_strip(active_tab: Signal<Tab>) -> View {
                         }
                     })
                 })
+                .active(move |s| s.scale(0.98))
                 .on_press(move || active_tab.set(tab))
-                .child(text(tab.label()).text_size(px(14.0)).text_color(move || {
-                    if is_selected() {
-                        theme().foreground
-                    } else {
-                        theme().muted_foreground
-                    }
-                }))
+                .child(
+                    text(tab.label())
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(move || {
+                            if is_selected() {
+                                theme().foreground
+                            } else {
+                                theme().muted_foreground
+                            }
+                        }),
+                )
         }))
 }

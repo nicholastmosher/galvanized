@@ -134,6 +134,8 @@ pub(crate) fn hex_text(full_hex: impl Into<String>, max: usize) -> View {
         .px_2()
         .py_1()
         .rounded_sm()
+        .border_1()
+        .border_color(move || theme().border)
         .bg(move || {
             if copied.get() {
                 theme().primary.opacity(0.25)
