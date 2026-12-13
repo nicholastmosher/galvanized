@@ -111,6 +111,38 @@ fn sidebar(active_tab: Signal<Tab>) -> View {
         .border_r_1()
         .border_color(move || theme().border)
         .role(AccessibilityRole::Tablist)
+        // The brand block: name over its caption, then a hairline gap.
+        .child(
+            view()
+                .flex_col()
+                .gap_1()
+                .px_2()
+                .pb_3()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            view()
+                                .w(px(10.0))
+                                .h(px(10.0))
+                                .rounded_full()
+                                .bg(move || theme().primary),
+                        )
+                        .child(
+                            text("GalvaniZed")
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(move || theme().foreground),
+                        ),
+                )
+                .child(
+                    text("P2P vault + documents")
+                        .text_size(px(11.0))
+                        .text_color(move || theme().muted_foreground),
+                ),
+        )
         .children(Tab::ALL.iter().map(move |tab| {
             let tab = *tab;
             let selected = move || active_tab.get() == tab;

@@ -82,12 +82,22 @@ impl IntoElement for Section {
             content,
             root,
         } = self;
-        root.gap_2()
+        root.p_4()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().card)
             .child(
+                // The section's header: uppercase small-cap treatment with
+                // letterspacing, on the muted tier (role stays header).
                 text(title)
                     .role(AccessibilityRole::Header)
-                    .text_size(px(18.0))
-                    .text_color(move || theme().foreground),
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .letter_spacing(px(1.2))
+                    .uppercase()
+                    .text_color(move || theme().muted_foreground),
             )
             .children(
                 content
@@ -106,6 +116,7 @@ pub(crate) fn field_input(value: Signal<String>) -> Input {
         .rounded_md()
         .border_1()
         .border_color(move || theme().input)
+        .bg(move || theme().card)
         .focus(move |s| s.border_color(theme().ring))
         .value(move || value.get())
         .on_change(move |v: &str| value.set(v.to_owned()))
