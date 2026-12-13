@@ -55,6 +55,7 @@ macro_rules! content {
 pub(crate) struct Section {
     title: &'static str,
     content: Vec<AnyElement>,
+    action: Option<AnyElement>,
     root: View,
 }
 
@@ -64,6 +65,7 @@ impl Section {
         Self {
             title,
             content: Vec::new(),
+            action: None,
             root: view(),
         }
     }
@@ -73,6 +75,12 @@ impl Section {
         self.content.push(child.into_element());
         self
     }
+
+    /// A control in the header's corner (the title's row, right end).
+    pub(crate) fn with_action(mut self, action: impl IntoElement) -> Self {
+        self.action = Some(action.into_element());
+        self
+    }
 }
 
 impl IntoElement for Section {
@@ -80,17 +88,14 @@ impl IntoElement for Section {
         let Self {
             title,
             content,
+            action,
             root,
         } = self;
-        root.p_4()
-            .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(move || theme().border)
-            .bg(move || theme().card)
+        let header = view()
+            .flex_row()
+            .items_center()
+            .gap_2()
             .child(
-                // The section's header: uppercase small-cap treatment with
-                // letterspacing, on the muted tier (role stays header).
                 text(title)
                     .role(AccessibilityRole::Header)
                     .text_size(px(12.0))
@@ -99,6 +104,15 @@ impl IntoElement for Section {
                     .uppercase()
                     .text_color(move || theme().muted_foreground),
             )
+            .child(view().flex_1())
+            .children(action);
+        root.p_4()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(move || theme().border)
+            .bg(move || theme().card)
+            .child(header)
             .children(
                 content
                     .into_iter()

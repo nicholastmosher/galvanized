@@ -659,7 +659,6 @@ fn documents_tab() -> impl IntoElement {
     let make_list = move || {
         view()
             .gap_4()
-            // ── Documents ──
             .child(Section::new("Documents").child(documents_view()))
     };
     // ── Share view (when open, replaces even the editor) ──
@@ -2243,7 +2242,7 @@ fn drop_pending_shares_for_doc(
     }
 }
 
-fn documents_view() -> View {
+fn documents_view() -> impl IntoElement {
     let AppUi {
         keyhive,
         doc_anchors,
@@ -2256,14 +2255,8 @@ fn documents_view() -> View {
         namestore,
         ..
     } = app_ui();
-    view()
-        .gap_2()
-        .child(
-            text("Generate a new document by anchor:")
-                .text_size(px(14.0))
-                .text_color(move || theme().muted_foreground),
-        )
-        .child(Button::primary("Generate Document", {
+    Section::new("Documents")
+        .with_action(Button::secondary("New Document", {
             let keyhive = keyhive;
             let doc_anchors = doc_anchors;
             let doc_handles = doc_handles;
@@ -2325,98 +2318,105 @@ fn documents_view() -> View {
                 }
             }
         }))
-        .child(when(
-            move || !doc_anchors.get().is_empty(),
-            move || {
-                let doc_anchors = doc_anchors;
-                let open_doc = open_doc;
-                view().gap_1().children({
-                    doc_anchors
-                        .get()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, a)| {
-                            let a = a.to_string();
-                            let a_for_label = a.clone();
-                            let a_for_label_color = a.clone();
-                            let a_for_copy = a.clone();
-                            let a_for_badge = a.clone();
-                            // Petnames from the synced namestore (Q5-a):
-                            // a named document shows its first petname
-                            // path as its label; the anchor rides as the
-                            // row's id badge. The binding's signal is
-                            // copied out of the Stored (untracked read) so
-                            // the LABEL closure can track it — a pin now
-                            // updates the label live.
-                            let entries_signal = namestore.with(|ns| ns.entries());
-                            let unnamed = a_for_badge;
-                            let open_doc = open_doc;
-                            view()
-                                .flex_1()
-                                .flex_row()
-                                .items_center()
-                                .min_h(px(30.0))
-                                // The split control: one row, two press
-                                // targets — the left opens the document, the
-                                // right (the id badge) copies it. No nested
-                                // presses: the halves are siblings.
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .hover(|s| s.bg(move || theme().muted))
-                                        .active(|s| s.bg(move || theme().accent))
-                                        .on_press(move || open_doc.set(Some(i)))
-                                        .child(
-                                            text(move || {
-                                                entries_signal
-                                                    .get()
-                                                    .into_iter()
-                                                    .find(|entry| entry.target == a_for_label)
-                                                    .map(|entry| entry.path)
-                                                    .unwrap_or_else(|| {
-                                                        "Untitled document".to_string()
-                                                    })
-                                            })
-                                            .text_size(px(14.0))
-                                            .text_color(move || {
-                                                if entries_signal
-                                                    .get()
-                                                    .iter()
-                                                    .any(|entry| entry.target == a_for_label_color)
-                                                {
-                                                    theme().foreground
-                                                } else {
-                                                    theme().muted_foreground
-                                                }
-                                            }),
-                                        )
-                                        .child(view().flex_1()),
-                                )
-                                .child(
-                                    // The doc id badge: automerge-yellow, no
-                                    // scheme prefix, press copies the full
-                                    // anchor (with the scheme — paste-ready).
-                                    badge_doc(
-                                        truncate_hex(
-                                            unnamed.strip_prefix("automerge:").unwrap_or(&unnamed),
-                                            12,
+        .child(
+            when(
+                move || !doc_anchors.get().is_empty(),
+                move || {
+                    let doc_anchors = doc_anchors;
+                    let open_doc = open_doc;
+                    view().gap_1().children({
+                        doc_anchors
+                            .get()
+                            .iter()
+                            .enumerate()
+                            .map(|(i, a)| {
+                                let a = a.to_string();
+                                let a_for_label = a.clone();
+                                let a_for_label_color = a.clone();
+                                let a_for_copy = a.clone();
+                                let a_for_badge = a.clone();
+                                // Petnames from the synced namestore (Q5-a):
+                                // a named document shows its first petname
+                                // path as its label; the anchor rides as the
+                                // row's id badge. The binding's signal is
+                                // copied out of the Stored (untracked read) so
+                                // the LABEL closure can track it — a pin now
+                                // updates the label live.
+                                let entries_signal = namestore.with(|ns| ns.entries());
+                                let unnamed = a_for_badge;
+                                let open_doc = open_doc;
+                                view()
+                                    .flex_1()
+                                    .flex_row()
+                                    .items_center()
+                                    .min_h(px(30.0))
+                                    // The split control: one row, two press
+                                    // targets — the left opens the document, the
+                                    // right (the id badge) copies it. No nested
+                                    // presses: the halves are siblings.
+                                    .child(
+                                        view()
+                                            .flex_1()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_md()
+                                            .hover(|s| s.bg(move || theme().muted))
+                                            .active(|s| s.bg(move || theme().accent))
+                                            .on_press(move || open_doc.set(Some(i)))
+                                            .child(
+                                                text(move || {
+                                                    entries_signal
+                                                        .get()
+                                                        .into_iter()
+                                                        .find(|entry| entry.target == a_for_label)
+                                                        .map(|entry| entry.path)
+                                                        .unwrap_or_else(|| {
+                                                            "Untitled document".to_string()
+                                                        })
+                                                })
+                                                .text_size(px(14.0))
+                                                .text_color(move || {
+                                                    if entries_signal.get().iter().any(|entry| {
+                                                        entry.target == a_for_label_color
+                                                    }) {
+                                                        theme().foreground
+                                                    } else {
+                                                        theme().muted_foreground
+                                                    }
+                                                }),
+                                            )
+                                            .child(view().flex_1()),
+                                    )
+                                    .child(
+                                        // The doc id badge: automerge-yellow, no
+                                        // scheme prefix, press copies the full
+                                        // anchor (with the scheme — paste-ready).
+                                        badge_doc(
+                                            truncate_hex(
+                                                unnamed
+                                                    .strip_prefix("automerge:")
+                                                    .unwrap_or(&unnamed),
+                                                12,
+                                            ),
+                                            move || {
+                                                set_clipboard(a_for_copy.clone());
+                                            },
                                         ),
-                                        move || {
-                                            set_clipboard(a_for_copy.clone());
-                                        },
-                                    ),
-                                )
-                        })
-                        .collect::<Vec<_>>()
-                })
-            },
-        ))
+                                    )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                },
+            )
+            .otherwise(move || {
+                text("No documents yet — press New Document.")
+                    .text_size(px(13.0))
+                    .text_color(move || theme().muted_foreground)
+            }),
+        )
         // Fetch document from a remote peer
         .child(
             input_field(fetch_input).placeholder("Paste a doc anchor to fetch (automerge:...)..."),
