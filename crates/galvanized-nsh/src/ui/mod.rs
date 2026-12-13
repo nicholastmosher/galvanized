@@ -656,11 +656,6 @@ fn documents_tab() -> impl IntoElement {
         doc_anchors,
         ..
     } = app_ui();
-    let make_list = move || {
-        view()
-            .gap_4()
-            .child(Section::new("Documents").child(documents_view()))
-    };
     // ── Share view (when open, replaces even the editor) ──
     when(
         move || share_open.get() && open_doc.get().is_some(),
@@ -768,7 +763,7 @@ fn documents_tab() -> impl IntoElement {
                 }
             },
         )
-        .otherwise(move || make_list())
+        .otherwise(move || documents_view())
     })
 }
 
