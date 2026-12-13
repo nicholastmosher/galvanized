@@ -2844,13 +2844,16 @@ fn typed_editor_view(
                 // three states swap wholesale, no nested press targets.)
                 .child(dynamic(move || {
                     if renaming.get() {
+                        // The field grows; Save / Cancel stay beside it
+                        // (w_full on the input would push them out of view).
                         return view()
                             .flex_row()
+                            .flex_1()
                             .items_center()
                             .gap_2()
                             .child(
                                 input()
-                                    .w_full()
+                                    .flex_1()
                                     .value(move || draft.get())
                                     .on_change(move |v: &str| draft.set(v.to_owned()))
                                     .placeholder("Petname\u{2026}"),
