@@ -290,7 +290,7 @@ pub fn vault_screen_view() -> View {
                             move || {
                                 Button::secondary("← Back to vault list", {
                                     let phase = phase_back.clone();
-                                    move || phase.set(VaultPhase::Unlock)
+                                    move || phase.set(crate::VaultPhase::Unlock)
                                 })
                             },
                         ))
@@ -337,10 +337,11 @@ pub fn vault_screen_view() -> View {
                                 .children(vault_ids.get().into_iter().map(|id| {
                                     let id_for_press = id.clone();
                                     let id_for_read = id.clone();
-                                    let is_chosen = move || {
-                                        chosen.get().as_str() == id_for_read.as_str()
-                                    };
+                                    let id_for_state = id.clone();
                                     let label = truncate_hex(&id_for_read, 16);
+                                    let is_chosen = move || chosen.get().as_str() == id_for_state.as_str();
+                                    let is_chosen_bg = is_chosen.clone();
+                                    let is_chosen_state = is_chosen.clone();
                                     view()
                                         .flex_row()
                                         .items_center()
@@ -358,7 +359,7 @@ pub fn vault_screen_view() -> View {
                                             }
                                         })
                                         .bg(move || {
-                                            if is_chosen() {
+                                            if is_chosen_bg() {
                                                 theme().card
                                             } else {
                                                 theme().background
@@ -367,7 +368,7 @@ pub fn vault_screen_view() -> View {
                                         .role(AccessibilityRole::Button)
                                         .label(format!("Unlock vault {label}"))
                                         .accessibility_state(move || AccessibilityState {
-                                            selected: is_chosen(),
+                                            selected: is_chosen_state(),
                                             ..AccessibilityState::default()
                                         })
                                         .on_press(move || {
@@ -479,7 +480,7 @@ pub fn vault_screen_view() -> View {
                     ))
                     .child(Button::secondary("New Vault", {
                         let phase = phase.clone();
-                        move || phase.set(VaultPhase::Create)
+                        move || phase.set(crate::VaultPhase::Create)
                     }))
             },
         ))

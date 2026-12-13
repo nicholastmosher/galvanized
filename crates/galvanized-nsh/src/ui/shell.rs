@@ -9,8 +9,8 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
-    ui::state::{app_ui, AppUi},
     VaultPhase,
+    ui::state::{AppUi, app_ui},
 };
 
 /// The dashboard's tabs (the three-tab split).
@@ -107,6 +107,32 @@ fn desktop_shell(active_tab: Signal<Tab>, content: View) -> View {
         )
 }
 
+/// Lock the session: drop the unlocked vault and return to the unlock
+/// screen. (Caveat surfaced to Nick: the sync engine keeps running until
+/// an engine-shutdown hook exists — this is a UI-level lock.)
+fn lock() {
+    let AppUi {
+        vault_session,
+        identity,
+        vault_phase,
+        ..
+    } = app_ui();
+    vault_session.with(|v| *v = None);
+    identity.set(String::new());
+    vault_phase.set(VaultPhase::Unlock);
+}
+
+/// The sidebar's footer: the lock control, under a hairline divider.
+fn lock_footer() -> View {
+    view()
+        .pt_2()
+        .border_t_1()
+        .border_color(move || theme().border)
+        .child(super::controls::Button::secondary("Lock", lock).flex_1())
+}
+
+/// The phone shell: the single column — the tab strip pinned above the
+/// scrolling content.
 fn phone_shell(active_tab: Signal<Tab>, content: View) -> View {
     view()
         .flex_1()
@@ -118,48 +144,8 @@ fn phone_shell(active_tab: Signal<Tab>, content: View) -> View {
                 .gap_2()
                 .items_center()
                 .child(tab_strip(active_tab).flex_1())
-                .child(super::controls::Button::secondary("Lock", move || lock())),
+                .child(super::controls::Button::secondary("Lock", lock)),
         )
-        .child(
-            scroll()
-                .flex_1()
-                .min_h(px(0.0))
-                .child(view().gap_4().px_6().py_5().child(content)),
-        )
-}
-
-/// Lock the session: drop the unlocked vault and return to the unlock
-/// screen. (Caveat surfaced to Nick: the sync engine keeps running until
-/// an engine-shutdown hook exists — this is a UI-level lock.)
-fn lock() {
-    let AppUi {
-        vault_session,
-        identity,
-        vault_phase,
-        ..
-    } = app_ui();
-    vault_session.set(None);
-    identity.set(String::new());
-    vault_phase.set(VaultPhase::Unlock);
-}
-
-/// The sidebar's footer: the lock control, under a hairline divider.
-fn lock_footer() -> View {
-    view()
-        .pt_2()
-        .border_t_1()
-        .border_color(move || theme().border)
-        .child(super::controls::Button::secondary("Lock", move || lock()).flex_1())
-}
-
-/// The phone shell: the single column — the tab strip pinned above the
-/// scrolling content.
-fn phone_shell(active_tab: Signal<Tab>, content: View) -> View {
-    view()
-        .flex_1()
-        .flex_col()
-        .gap_4()
-        .child(tab_strip(active_tab))
         .child(
             scroll()
                 .flex_1()

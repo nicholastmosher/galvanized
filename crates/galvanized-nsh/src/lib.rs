@@ -938,7 +938,7 @@ pub fn App() -> impl IntoElement {
             match IdentityVault::open(&bundle.vault_path()).await {
                 Ok(db) => {
                     let ids = db.list_ids().await.unwrap_or_default();
-                    vault_ids.with(|v| *v = ids.clone());
+                    vault_ids.set(ids.clone());
                     match ids.first() {
                         Some(id) => {
                             vault_id.with(|v| *v = Some(id.clone()));

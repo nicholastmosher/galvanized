@@ -4,6 +4,7 @@
 //! nothing.
 
 use crate::{
+    VaultPhase,
     conn_telemetry::TelemetrySnapshot,
     directory::{ContactRecord, DirectoryBinding},
     doc_binding::DocHandle,
@@ -11,7 +12,6 @@ use crate::{
     onomancy::NameStoreBinding,
     sync::{ConnectionCard, InviteRequest, SyncHandle},
     ui::{ShareRow, Tab},
-    VaultPhase,
 };
 use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
