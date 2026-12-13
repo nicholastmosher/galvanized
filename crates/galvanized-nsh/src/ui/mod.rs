@@ -437,29 +437,48 @@ pub fn dashboard_view() -> View {
     shell::dashboard_shell(content)
 }
 
-/// The Contacts tab (ticket 001 decision 2): your identity, the synced
-/// directory's address book (with the shared-documents probe for the
-/// open contact page), and the ticket exchange that adds contacts.
+/// The Contacts tab (ticket 001 decision 2): one panel with your identity
+/// and the ticket exchange side by side (stacked on phones), and the
+/// synced directory's address book as the page's main list underneath
+/// (with the shared-documents probe for the open contact page).
 fn contacts_tab() -> View {
     let AppUi { identity, .. } = app_ui();
+    let identity_block = view()
+        .flex_col()
+        .gap_2()
+        .child(
+            text("Your identity (Ed25519 verifying key):")
+                .text_size(px(14.0))
+                .text_color(move || theme().muted_foreground),
+        )
+        .child(hex_text(identity.get(), 16).text_size(px(16.0)));
+    let phone_identity = identity_block.clone();
+    let connections_block = view().flex_col().gap_2().flex_1().child(connections_view());
+    let phone_connections = connections_block.clone();
     view()
         .gap_4()
-        // ── Identity ──
-        .child(Section::new("Identity").child({
-            view()
-                .gap_1()
-                .child(
-                    text("Your identity (Ed25519 verifying key):")
-                        .text_size(px(14.0))
-                        .text_color(move || theme().muted_foreground),
-                )
-                .child(hex_text(identity.get(), 16).text_size(px(16.0)))
-        }))
+        // ── One panel: Identity and Connections side by side ──
+        .child(
+            Section::new("Identity & Connections").child(
+                when(shell::desktop, move || {
+                    view()
+                        .flex_row()
+                        .gap_6()
+                        .child(identity_block.clone().flex_1())
+                        .child(connections_block.clone().flex_1())
+                })
+                .otherwise(move || {
+                    view()
+                        .flex_col()
+                        .gap_4()
+                        .child(phone_identity.clone())
+                        .child(phone_connections.clone().flex_1())
+                }),
+            ),
+        )
         // ── Address Book (the synced directory doc, Q5-a; the probe effect
-        // lives in the view) ──
+        // lives in the view) — the page's main list ──
         .child(Section::new("Address Book").child(address_book_view()))
-        // ── Connections (p2p): one ticket, one paste flow ──
-        .child(Section::new("Connections").child(connections_view()))
 }
 
 /// The Documents tab (ticket 001 decision 2): the document list and the
