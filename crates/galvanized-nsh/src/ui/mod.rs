@@ -563,15 +563,9 @@ fn contacts_tab() -> View {
         error_msg,
         ..
     } = app_ui();
-    // The identity half: two half-width copy buttons — the ID and the
-    // current ticket copy straight to the clipboard on press (no reveal
-    // step; the ticket reads the sync handle's live one).
-    let copy_id = Button::secondary("Copy ID", {
-        let error_msg = error_msg.clone();
-        move || {
-            set_clipboard(identity.get());
-        }
-    });
+    // The identity half: the id prefix as a click-to-copy badge beside the
+    // header; Copy Ticket spans the full width (no reveal step; the ticket
+    // reads the sync handle's live one).
     let copy_ticket = Button::secondary("Copy Ticket", {
         let sync_handle = sync_handle.clone();
         let connection_card = connection_card.clone();
@@ -588,13 +582,23 @@ fn contacts_tab() -> View {
             set_clipboard(ticket);
         }
     });
-    let copy_half = view()
-        .flex_row()
+    let identity_panel = view()
+        .flex_col()
         .gap_2()
-        .child(copy_id.clone().flex_1())
-        .child(copy_ticket.clone().flex_1());
-    let desktop_copy_half = copy_half.clone();
-    let phone_copy_half = copy_half;
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    text("Your identity (Ed25519 verifying key):")
+                        .text_size(px(14.0))
+                        .text_color(move || theme().muted_foreground),
+                )
+                .child(hex_text(identity.get(), 8)),
+        )
+        .child(copy_ticket);
+    let phone_identity = identity_panel.clone();
     view()
         .gap_4()
         // ── One panel: Identity and Connections side by side ──
@@ -609,12 +613,7 @@ fn contacts_tab() -> View {
                                 .flex_1()
                                 .flex_col()
                                 .gap_2()
-                                .child(
-                                    text("Your identity (Ed25519 verifying key):")
-                                        .text_size(px(14.0))
-                                        .text_color(move || theme().muted_foreground),
-                                )
-                                .child(desktop_copy_half.clone()),
+                                .child(identity_panel.clone()),
                         )
                         .child(view().flex_1().flex_col().gap_2().child(connections_view()))
                 })
@@ -622,7 +621,7 @@ fn contacts_tab() -> View {
                     view()
                         .flex_col()
                         .gap_4()
-                        .child(phone_copy_half.clone())
+                        .child(phone_identity.clone())
                         .child(connections_view())
                 }),
             ),
@@ -2544,6 +2543,125 @@ fn petnames_view() -> View {
         ))
 }
 
+/// The paste-a-ticket flow (ticket 003): a known contact connects right
+/// away (the fresh ticket re-aims the redial); a first sighting asks
+/// before adding and connecting, per the ruling. Shared by the Connect
+/// button and Enter in the paste field.
+fn connect_ticket_flow() {
+    let AppUi {
+        sync_handle,
+        directory,
+        connect_input,
+        connected_peers,
+        vault_session,
+        keyhive,
+        error_msg,
+        redial_unreachable,
+        ..
+    } = app_ui();
+    let raw = connect_input.get_untracked();
+    if raw.is_empty() {
+        return;
+    }
+    let Ok(card) = ConnectionCard::from_str(&raw) else {
+        error_msg.set(Some("could not parse the ticket".to_string()));
+        return;
+    };
+    tracing::info!(endpoints = ?card.endpoints, "connect: parsed ticket");
+    let sh = sync_handle.with(|s| s.clone());
+    if sh.is_none() {
+        error_msg.set(Some(
+            "connecting is ready once the app finishes opening".to_string(),
+        ));
+        return;
+    }
+    let known = directory.with(|d| {
+        d.contacts()
+            .get()
+            .iter()
+            .any(|r| r.identity_hex == card.keyhive_id)
+    });
+    if known {
+        // Already a Contact: connect right away; the fresh
+        // ticket keeps the redial on the newest endpoint.
+        let record = ContactRecord {
+            identity_hex: card.keyhive_id.clone(),
+            ticket: Some(raw.clone()),
+            display_name: None,
+            petname: None,
+            phone: None,
+            email: None,
+            notes: None,
+            pending_shares: None,
+        };
+        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+            error_msg.set(Some(e.to_string()));
+        }
+        connect_and_record(
+            sh.expect("checked above"),
+            card,
+            directory.clone(),
+            connected_peers.clone(),
+            connect_input,
+            vault_session.clone(),
+            keyhive.clone(),
+            error_msg,
+            redial_unreachable,
+        );
+        return;
+    }
+    // First sighting of this Keyhive identity: ask before
+    // adding, per the ticket ruling.
+    let prompt = alert_dialog()
+        .title("Add this Contact?")
+        .description(format!(
+            "This ticket claims Keyhive identity {}…",
+            &card.keyhive_id[..12.min(card.keyhive_id.len())]
+        ))
+        .cancel("cancel", "No")
+        .action("add", "Yes, add and connect")
+        .show();
+    spawn_detached(async move {
+        let answer = match prompt.await {
+            Ok(answer) => answer,
+            Err(e) => {
+                error_msg.set(Some(format!("add-contact prompt failed: {e}")));
+                return;
+            }
+        };
+        if answer.action.as_deref() != Some("add") {
+            return;
+        }
+        let record = ContactRecord {
+            identity_hex: card.keyhive_id.clone(),
+            ticket: Some(raw.clone()),
+            display_name: None,
+            petname: None,
+            phone: None,
+            email: None,
+            notes: None,
+            pending_shares: None,
+        };
+        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+            error_msg.set(Some(e.to_string()));
+        }
+        connect_and_record(
+            sync_handle
+                .with(|s| s.clone())
+                .expect("sync handle missing after the prompt"),
+            card,
+            directory.clone(),
+            connected_peers,
+            connect_input,
+            vault_session.clone(),
+            keyhive.clone(),
+            error_msg,
+            redial_unreachable,
+        )
+        .await;
+    });
+}
+
 /// The Contacts tab's ticket exchange (ticket 003): share your ticket,
 /// paste a peer's ticket to add and connect (consent alerts gate first
 /// sightings and answering invites), and the connected/unreachable peer
@@ -2567,118 +2685,12 @@ fn connections_view() -> View {
         // automatically (the fresh ticket re-aims the redial); a first
         // sighting asks before adding and connecting, per the ruling.
         // (Your own ticket copies from the Copy Ticket button above.)
-        .child(input_field(connect_input).placeholder("Paste a ticket..."))
-        .child(Button::primary("Connect", {
-            let sync_handle = sync_handle;
-            let directory = directory;
-            let connect_input = connect_input;
-            let connected_peers = connected_peers;
-            let keyhive = keyhive;
-            let error_msg = error_msg;
-            move || {
-                let raw = connect_input.get_untracked();
-                if raw.is_empty() {
-                    return;
-                }
-                let Ok(card) = ConnectionCard::from_str(&raw) else {
-                    error_msg.set(Some("could not parse the ticket".to_string()));
-                    return;
-                };
-                tracing::info!(endpoints = ?card.endpoints, "connect: parsed ticket");
-                let sh = sync_handle.with(|s| s.clone());
-                if sh.is_none() {
-                    error_msg.set(Some(
-                        "connecting is ready once the app finishes opening".to_string(),
-                    ));
-                    return;
-                }
-                let known = directory.with(|d| {
-                    d.contacts()
-                        .get()
-                        .iter()
-                        .any(|r| r.identity_hex == card.keyhive_id)
-                });
-                if known {
-                    // Already a Contact: connect right away; the fresh
-                    // ticket keeps the redial on the newest endpoint.
-                    let record = ContactRecord {
-                        identity_hex: card.keyhive_id.clone(),
-                        ticket: Some(raw.clone()),
-                        display_name: None,
-                        petname: None,
-                        phone: None,
-                        email: None,
-                        notes: None,
-                        pending_shares: None,
-                    };
-                    if let Err(e) = directory.with(|d| d.add_contact(record)) {
-                        error_msg.set(Some(e.to_string()));
-                    }
-                    connect_and_record(
-                        sh.expect("checked above"),
-                        card,
-                        directory.clone(),
-                        connected_peers.clone(),
-                        connect_input,
-                        vault_session.clone(),
-                        keyhive.clone(),
-                        error_msg,
-                        redial_unreachable,
-                    );
-                    return;
-                }
-                // First sighting of this Keyhive identity: ask before
-                // adding, per the ticket ruling.
-                let prompt = alert_dialog()
-                    .title("Add this Contact?")
-                    .description(format!(
-                        "This ticket claims Keyhive identity {}…",
-                        &card.keyhive_id[..12.min(card.keyhive_id.len())]
-                    ))
-                    .cancel("cancel", "No")
-                    .action("add", "Yes, add and connect")
-                    .show();
-                spawn_detached(async move {
-                    let answer = match prompt.await {
-                        Ok(answer) => answer,
-                        Err(e) => {
-                            error_msg.set(Some(format!("add-contact prompt failed: {e}")));
-                            return;
-                        }
-                    };
-                    if answer.action.as_deref() != Some("add") {
-                        return;
-                    }
-                    let record = ContactRecord {
-                        identity_hex: card.keyhive_id.clone(),
-                        ticket: Some(raw.clone()),
-                        display_name: None,
-                        petname: None,
-                        phone: None,
-                        email: None,
-                        notes: None,
-                        pending_shares: None,
-                    };
-                    if let Err(e) = directory.with(|d| d.add_contact(record)) {
-                        error_msg.set(Some(e.to_string()));
-                    }
-                    connect_and_record(
-                        sync_handle
-                            .with(|s| s.clone())
-                            .expect("sync handle missing after the prompt"),
-                        card,
-                        directory.clone(),
-                        connected_peers,
-                        connect_input,
-                        vault_session.clone(),
-                        keyhive.clone(),
-                        error_msg,
-                        redial_unreachable,
-                    )
-                    .await;
-                });
-            }
-        }))
+        .child(
+            input_field(connect_input)
+                .placeholder("Paste a ticket...")
+                .on_submit(move |_text: &str| connect_ticket_flow()),
+        )
+        .child(Button::primary("Connect", move || connect_ticket_flow()))
         // Peers whose stored number could not be dialed this boot (ticket
         // 003 item C): they may have rotated — exchange tickets with them
         // again, or wait for their first dial to teach the new number.
