@@ -14,99 +14,14 @@ An experiment to put human beings back in charge of their own data.
 
 ## Table of Contents
 
-- [Introduction](#introduction)
-- [Getting Started](#getting-started)
 - [Project Vision and Values](#project-vision-and-values)
+- [Getting Started](#getting-started)
 - [CSH Seminar](#csh-seminar-plugins-for-gpui-and-zed-project-vision)
   - I gave a seminar on this project while visiting RIT's Computer Science House for it's 50th
     anniversary this year! These are my notes from before the seminar, and include a practical
     introduction to writing GPUI plugins.
 - [Plugin Ideas](#plugin-ideas)
 - [Observability setup](#2026-april-30)
-
-## Introduction
-
-Galvanized is aspiring to be a next-generation peer-to-peer social and productivity app platform. 
-
-As an application, I want this to become a tool for local community organization, providing
-a safe and secure way to collaborate with a group in a digital space while avoiding prying eyes.
-My initial goal is to provide simple collaborative features such as chat, a calendar, and simple
-shared document editing. Later, I hope to integrate some of Zed's native features into the p2p
-model, such as calling/screensharing and Zed buffer collaboration.
-
-As a platform, I intend for Galvanized to be a family of plugins which provide peer-to-peer
-collaboration and data protection. Galvanized uses a simple fork of [Zed][0] which turns Zed's
-internal modularity into external composability, providing the ability to build arbitrary new
-behavior into the app by stacking Plugins. Galvanized will provide foundational plugins such as
-peer-to-peer communication, data modeling and storage, and CRDT-based live collaboration.
-Higher-level "application plugins" will define a data model and a way to render it, effectively
-injecting arbitrary new UI objects into the application. Some of the tech I'm using or evaluating
-so far includes Zed, Willow, Iroh, Automerge, and plenty of other Rust community crates.
-
-[0]: https://zed.dev
-
-> I do happen to be looking for help from any whole-hearted humans who see the vision I see
-> and want to help because they think it's the right thing to do. Between now and later, that
-> will hopefully include some inspired Rustaceans and aspiring users. An express goal of this
-> project is to be a powerful tool for local community groups to be able to organize with
-> each other while protecting group data.
-
-## Getting Started
-
-### Install Dependencies
-
-On Ubuntu, run this to install the necessary system libraries:
-
-```
-$ sudo apt update
-$ sudo apt install pkg-config libx11-dev cmake libglib2.0-dev
-```
-
-On Mac:
-
-```
-$ brew install cmake
-$ xcodebuild -downloadComponent metalToolchain
-```
-
-### Running Directly
-
-You can clone this repo and `cargo run` it directly:
-
-```
-git clone https://github.com/nicholastmosher/galvanized
-cd galvanized
-cargo run
-```
-
-### Adding as a Plugin
-
-Or, you can create your own plugins and stack them on top of Galvanized. Add it as
-a crate git dependency on your project:
-
-```toml
-# Cargo.toml
-[dependencies]
-galvanized = { git = "https://github.com/nicholastmosher/galvanized" }
-```
-
-Then, in your app, use your `lib.rs` to publish a `fn init(cx: &mut App) {}`, and
-use your `main.rs` to stack your plugin on Galvanized as a base:
-
-```rust
-// lib.rs
-pub fn init(cx: &mut App) {
-    // Your plugin begins
-}
-
-// main.rs
-fn main() {
-    application()
-        .add_plugins(galvanized::init)
-        .add_plugins(your_plugin::init)
-        .run();
-}
-```
 
 ## Project Vision and Values
 
@@ -150,32 +65,24 @@ Human beings should be able to use digital systems while maintaining an expectat
 of privacy and anonymity, while also enjoying the capabilities of live collaboration
 and group sharing.
 
-## Motivating Use-Cases
+# Getting Started
 
-The first handful of use-cases I want to support are all things that would be useful in
-local community organizing. I'd consider an essential toolkit should include chat, a
-calendar, and shared document editing. I want a mental model similar to discord, where
-there can be different spaces hosting content for different groups of users. I'd also
-like for multi-profile support to be first-class, and have strong considerations for
-privacy and anonymity built in.
+- This is a Rust project, so you'll need to install Rust ([via rustup](https://rustup.rs/))
+- Install dependencies
+  - Ubuntu: `sudo apt install pkg-config libglib2.0-dev`
+- Progress on the project is currently happening under `crates/galvanized-nsh`, so build
+  and run the project with this command:
 
-So imagine a discord-style server sidebar and chat topics on the left, then the main
-content window could be any kind of shared content. One goal of this project is to allow
-for third-party plugins to add support for varied content types.
+```
+cargo run -p galvanized-nsh
+```
 
-> TODO: Write more about social media and collaborative productivity suite
+If you'd like to run more than one peer at a time to test it out, give each peer a unique name 
+with the `--peer` argument, like this:
 
-## Technical Foundations
-
-I've been spending time in the last few years trying to learn the landscape of technology
-that would be necessary to build something like this. Right now, the core stack I'm
-considering is this:
-
-- Desktop UI and platform: Zed / GPUI
-- Peer-to-peer connectivity: Iroh, maybe libp2p, maybe modular
-- Data store: Willow
-
-> TODO: Write more about why I chose Zed and Willow as the basis for the stack
+```
+cargo run -p galvanized-nsh -- --peer 1
+```
 
 # Dev Log
 
@@ -183,6 +90,172 @@ Below is where I write down all of my brainstorming and task lists so I remember
 later on. For a long time I never would write my ideas down unless it were well-formed as
 code, but I found that I lost a lot of ideas that way. So these days I prefer to write things
 quickly and let it be a mess rather than be a perfectionist and never get ideas written down
+
+# 2026 Dec 13
+
+- I've been working on this a lot, but haven't written an update in awhile
+- I need to update the front page of this README, it's fairly out of date by now
+
+## What's been going on
+
+High level:
+
+- I changed from `gpui` over to `nsh` as the base app platform
+  - Deciding factor was cross-platform desktop-and-mobile support
+  - I started with Zed because I use it everyday, and wanted a way to plug
+    this data ownership platform into my daily workflow
+  - Maintaining a custom plugin harness to Zed seems too hard for a first
+    iteration, I might circle back to it in the future once I have the core
+    app logic put together
+  - I found NSH because it's built by `longbridge` who also built `gpui-kit`
+    (formerly `gpui-component`)
+  - NSH seems early but built on good foundations: using signals, tailwind styling,
+    tooling for cross-platform building and packging, and it all mostly just works
+- Pivoted from trying to be Willow-first to being Automerge-first
+  - Due to seeing the advancements on automerge sync
+  - [Keyive/Subduction](https://automerge.org/docs/keyhive/ark-api-guide/) allows permissioned access to docs
+  - I still want to return to Willow for large-file sync when it's ready
+  
+Working features:
+
+- Password-manager-like password-unlock on startup
+- Contact ticket exchange, allows establishing connections
+- Automerge Document creation
+  - Documents persist between runs
+  - Share documents with contacts under permissions
+  - Relay/Read/Edit/Admin permissions following keyhive
+- Live sync of Automerge document fields, live binding to UI
+- Upcoming
+  - Automerge-synced block-editor (notion-style)
+  - Fixes and tweaks (e.g. Contact persistence)
+  - Better UI, following NSH patterns
+
+Here are some screenshots of the app today:
+
+<div align="center">
+  <img src=".assets/gzed-nsh-lock.png" alt="Lock screen with password input" width="600">
+</div>
+
+<div align="center">
+  <img src=".assets/gzed-nsh-contacts.png" alt="Contacts screen with address book" width="600">
+</div>
+
+<div align="center">
+  <img src=".assets/gzed-nsh-documents.png" alt="Documents screen with a list of documents" width="600">
+</div>
+
+Since I'll be updating the README header, I'll post the sections I removed here for posterity
+
+> ## Introduction (old)
+> 
+> Galvanized is aspiring to be a next-generation peer-to-peer social and productivity app platform. 
+> 
+> As an application, I want this to become a tool for local community organization, providing
+> a safe and secure way to collaborate with a group in a digital space while avoiding prying eyes.
+> My initial goal is to provide simple collaborative features such as chat, a calendar, and simple
+> shared document editing. Later, I hope to integrate some of Zed's native features into the p2p
+> model, such as calling/screensharing and Zed buffer collaboration.
+> 
+> As a platform, I intend for Galvanized to be a family of plugins which provide peer-to-peer
+> collaboration and data protection. Galvanized uses a simple fork of [Zed][0] which turns Zed's
+> internal modularity into external composability, providing the ability to build arbitrary new
+> behavior into the app by stacking Plugins. Galvanized will provide foundational plugins such as
+> peer-to-peer communication, data modeling and storage, and CRDT-based live collaboration.
+> Higher-level "application plugins" will define a data model and a way to render it, effectively
+> injecting arbitrary new UI objects into the application. Some of the tech I'm using or evaluating
+> so far includes Zed, Willow, Iroh, Automerge, and plenty of other Rust community crates.
+> 
+> [0]: https://zed.dev
+> 
+> > I do happen to be looking for help from any whole-hearted humans who see the vision I see
+> > and want to help because they think it's the right thing to do. Between now and later, that
+> > will hopefully include some inspired Rustaceans and aspiring users. An express goal of this
+> > project is to be a powerful tool for local community groups to be able to organize with
+> > each other while protecting group data.
+> 
+> ## Getting Started (old)
+> 
+> ### Install Dependencies
+> 
+> On Ubuntu, run this to install the necessary system libraries:
+> 
+> ```
+> $ sudo apt update
+> $ sudo apt install pkg-config libx11-dev cmake libglib2.0-dev
+> ```
+> 
+> On Mac:
+> 
+> ```
+> $ brew install cmake
+> $ xcodebuild -downloadComponent metalToolchain
+> ```
+> 
+> ### Running Directly
+> 
+> You can clone this repo and `cargo run` it directly:
+> 
+> ```
+> git clone https://github.com/nicholastmosher/galvanized
+> cd galvanized
+> cargo run
+> ```
+> 
+> ## Motivating Use-Cases
+> 
+> The first handful of use-cases I want to support are all things that would be useful in
+> local community organizing. I'd consider an essential toolkit should include chat, a
+> calendar, and shared document editing. I want a mental model similar to discord, where
+> there can be different spaces hosting content for different groups of users. I'd also
+> like for multi-profile support to be first-class, and have strong considerations for
+> privacy and anonymity built in.
+> 
+> So imagine a discord-style server sidebar and chat topics on the left, then the main
+> content window could be any kind of shared content. One goal of this project is to allow
+> for third-party plugins to add support for varied content types.
+> 
+> > TODO: Write more about social media and collaborative productivity suite
+> 
+> ## Technical Foundations
+> 
+> I've been spending time in the last few years trying to learn the landscape of technology
+> that would be necessary to build something like this. Right now, the core stack I'm
+> considering is this:
+> 
+> - Desktop UI and platform: Zed / GPUI
+> - Peer-to-peer connectivity: Iroh, maybe libp2p, maybe modular
+> - Data store: Willow
+> 
+> > TODO: Write more about why I chose Zed and Willow as the basis for the stack
+> 
+> ### Adding as a Plugin
+> 
+> Or, you can create your own plugins and stack them on top of Galvanized. Add it as
+> a crate git dependency on your project:
+> 
+> ```toml
+> # Cargo.toml
+> [dependencies]
+> galvanized = { git = "https://github.com/nicholastmosher/galvanized" }
+> ```
+> 
+> Then, in your app, use your `lib.rs` to publish a `fn init(cx: &mut App) {}`, and
+> use your `main.rs` to stack your plugin on Galvanized as a base:
+> 
+> ```rust
+> // lib.rs
+> pub fn init(cx: &mut App) {
+>     // Your plugin begins
+> }
+> 
+> // main.rs
+> fn main() {
+>     application()
+>         .add_plugins(galvanized::init)
+>         .add_plugins(your_plugin::init)
+>         .run();
+> }
+> ```
 
 # 2026 Nov 6
 
