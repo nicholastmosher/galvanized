@@ -130,6 +130,47 @@ pub fn validate_identity_hex(identity_hex: &str) -> Result<(), DirectoryError> {
     Ok(())
 }
 
+/// Whether the directory knows the identity (reads through the port;
+/// tolerant — an unbound store knows nothing).
+#[must_use]
+pub fn knows_identity(store: &impl DirectoryStore, identity_hex: &str) -> bool {
+    matches!(
+        store.read(),
+        Ok(data) if data
+            .contacts
+            .iter()
+            .any(|record| record.identity_hex == identity_hex)
+    )
+}
+
+/// Re-aim a known contact's ticket onto a line the peer just handed us
+/// (the endpoint-line handover: the peer's current line arrives on every
+/// completed exchange, and a peer who rotated their endpoint teaches the
+/// new number to every contact on their first dial).
+///
+/// Only the ticket is written — the upsert keep-semantics preserve every
+/// other stored field. `Ok(false)` means the store does not know the peer
+/// (nothing written; e.g. a first sighting waits behind the invite gate),
+/// which also covers an unbound store.
+///
+/// # Errors
+///
+/// - [`DirectoryError::InvalidRecord`] when the identity is missing.
+/// - [`DirectoryError::Storage`] when the store fails.
+pub fn refresh_known_ticket(
+    store: &impl DirectoryStore,
+    identity_hex: &str,
+    ticket: &str,
+) -> Result<bool, DirectoryError> {
+    if !knows_identity(store, identity_hex) {
+        return Ok(false);
+    }
+    let mut record = ContactRecord::empty(identity_hex);
+    record.ticket = Some(ticket.to_string());
+    store.upsert_contact(&record)?;
+    Ok(true)
+}
+
 /// What the directory document holds, read tolerantly (missing pieces are
 /// `None`/empty — the caller surfaces anomalies).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -205,6 +246,110 @@ mod tests {
     use super::*;
 
     const IDENTITY: &str = "abababababababababababababababababababababababababababababababab";
+    const OTHER: &str = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+
+    /// A test-only in-memory adapter mirroring the directory adapter's
+    /// semantics (keep-on-upsert, sorted reads, NotReady while unbound),
+    /// so the port is drivable without automerge. Interior mutability via
+    /// `RefCell` — single-threaded tests only.
+    #[derive(Default)]
+    struct FakeStore {
+        data: std::cell::RefCell<Option<DirectoryData>>,
+    }
+
+    impl FakeStore {
+        fn bound(data: DirectoryData) -> Self {
+            Self {
+                data: std::cell::RefCell::new(Some(data)),
+            }
+        }
+    }
+
+    impl DirectoryStore for FakeStore {
+        fn read(&self) -> Result<DirectoryData, DirectoryError> {
+            self.data.borrow().clone().ok_or(DirectoryError::NotReady)
+        }
+
+        fn upsert_contact(&self, record: &ContactRecord) -> Result<(), DirectoryError> {
+            record.validate()?;
+            let mut data_guard = self.data.borrow_mut();
+            let data = data_guard.as_mut().ok_or(DirectoryError::NotReady)?;
+            if let Some(existing) = data
+                .contacts
+                .iter_mut()
+                .find(|known| known.identity_hex == record.identity_hex)
+            {
+                // Keep semantics: an incoming `None` leaves the stored
+                // field untouched.
+                if record.ticket.is_some() {
+                    existing.ticket = record.ticket.clone();
+                }
+                if record.display_name.is_some() {
+                    existing.display_name = record.display_name.clone();
+                }
+                if record.petname.is_some() {
+                    existing.petname = record.petname.clone();
+                }
+                if record.phone.is_some() {
+                    existing.phone = record.phone.clone();
+                }
+                if record.email.is_some() {
+                    existing.email = record.email.clone();
+                }
+                if record.notes.is_some() {
+                    existing.notes = record.notes.clone();
+                }
+                if record.pending_shares.is_some() {
+                    existing.pending_shares = record.pending_shares.clone();
+                }
+            } else {
+                data.contacts.push(record.clone());
+            }
+            data.contacts
+                .sort_by(|a, b| a.identity_hex.cmp(&b.identity_hex));
+            Ok(())
+        }
+
+        fn remove_contact(&self, identity_hex: &str) -> Result<(), DirectoryError> {
+            validate_identity_hex(identity_hex)?;
+            let mut data_guard = self.data.borrow_mut();
+            let data = data_guard.as_mut().ok_or(DirectoryError::NotReady)?;
+            data.contacts
+                .retain(|known| known.identity_hex != identity_hex);
+            Ok(())
+        }
+
+        fn set_pending_shares(
+            &self,
+            identity_hex: &str,
+            shares: Vec<PendingShare>,
+        ) -> Result<(), DirectoryError> {
+            let mut data_guard = self.data.borrow_mut();
+            let data = data_guard.as_mut().ok_or(DirectoryError::NotReady)?;
+            let known = data
+                .contacts
+                .iter_mut()
+                .find(|record| record.identity_hex == identity_hex)
+                .ok_or_else(|| {
+                    DirectoryError::InvalidRecord(format!("no record for identity {identity_hex}"))
+                })?;
+            known.pending_shares = Some(shares);
+            Ok(())
+        }
+    }
+
+    fn record_with(identity: &str, petname: &str, ticket: &str) -> ContactRecord {
+        ContactRecord {
+            identity_hex: identity.to_string(),
+            ticket: Some(ticket.to_string()),
+            display_name: None,
+            petname: Some(petname.to_string()),
+            phone: None,
+            email: None,
+            notes: None,
+            pending_shares: None,
+        }
+    }
 
     #[test]
     fn empty_identity_rejected() {
@@ -243,5 +388,68 @@ mod tests {
         let data = DirectoryData::default();
         assert!(data.namestore_hex.is_none());
         assert!(data.contacts.is_empty());
+    }
+
+    #[test]
+    fn knows_identity_reads_through_the_port() {
+        let store = FakeStore::bound(DirectoryData {
+            namestore_hex: None,
+            contacts: vec![record_with(IDENTITY, "ann", "old")],
+        });
+        assert!(knows_identity(&store, IDENTITY));
+        assert!(!knows_identity(&store, OTHER));
+        assert!(!knows_identity(&FakeStore::default(), IDENTITY));
+    }
+
+    #[test]
+    fn refresh_known_ticket_updates_only_the_ticket() {
+        let store = FakeStore::bound(DirectoryData {
+            namestore_hex: None,
+            contacts: vec![record_with(IDENTITY, "ann", "old")],
+        });
+        let refreshed = refresh_known_ticket(&store, IDENTITY, "new").expect("refresh");
+        assert!(refreshed);
+        let known = store
+            .data
+            .borrow()
+            .as_ref()
+            .expect("bound")
+            .contacts
+            .first()
+            .expect("record")
+            .clone();
+        assert_eq!(known.ticket.as_deref(), Some("new"));
+        assert_eq!(known.petname.as_deref(), Some("ann"));
+    }
+
+    #[test]
+    fn refresh_known_ticket_writes_nothing_when_unknown() {
+        let store = FakeStore::bound(DirectoryData::default());
+        let refreshed = refresh_known_ticket(&store, IDENTITY, "new").expect("refresh");
+        assert!(!refreshed);
+        assert!(
+            store
+                .data
+                .borrow()
+                .as_ref()
+                .expect("bound")
+                .contacts
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn unbound_store_knows_nothing_and_reports_not_ready_on_writes() {
+        let store = FakeStore::default();
+        assert!(!knows_identity(&store, IDENTITY));
+        let refreshed = refresh_known_ticket(&store, IDENTITY, "new").expect("reachable");
+        assert!(
+            !refreshed,
+            "an unbound store is 'unknown' — not an error; the caller's stash semantics decide"
+        );
+        assert!(matches!(
+            store.upsert_contact(&ContactRecord::empty(IDENTITY)),
+            Err(DirectoryError::NotReady)
+        ));
     }
 }

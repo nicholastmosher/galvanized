@@ -30,6 +30,9 @@ mod ui;
 
 use directory::DirectoryBinding;
 use doc_binding::{AnchoredDoc, DocHandle};
+use galvanized_domain::contacts::{
+    ContactRecord, DirectoryStore, knows_identity, refresh_known_ticket,
+};
 use galvanized_store::{StoreBundle, data_dir as store_data_dir};
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use iroh::SecretKey;
@@ -907,31 +910,21 @@ pub fn App() -> impl IntoElement {
         let exchanged_tickets = exchanged_tickets.clone();
         spawn_detached(async move {
             while let Some(line) = peer_ticket_rx.recv().await {
-                let known = directory.with(|d| {
-                    d.contacts()
-                        .get()
-                        .iter()
-                        .any(|r| r.identity_hex == line.keyhive_id)
-                });
-                if known {
-                    let exchange_refresh = directory::ContactRecord {
-                        identity_hex: line.keyhive_id.clone(),
-                        ticket: Some(line.to_string()),
-                        display_name: None,
-                        petname: None,
-                        phone: None,
-                        email: None,
-                        notes: None,
-                        pending_shares: None,
-                    };
-                    if let Err(e) = directory.with(|d| d.add_contact(exchange_refresh)) {
+                let line_text = line.to_string();
+                let refreshed =
+                    directory.with(|d| refresh_known_ticket(d, &line.keyhive_id, &line_text));
+                match refreshed {
+                    Ok(true) => {}
+                    // A first sighting waits behind the invite gate.
+                    Ok(false) => {
+                        exchanged_tickets.with(|m| m.insert(line.keyhive_id.clone(), line_text));
+                    }
+                    Err(e) => {
                         tracing::warn!(
                             error = %e,
                             "exchange: re-aiming the contact's ticket failed"
                         );
                     }
-                } else {
-                    exchanged_tickets.with(|m| m.insert(line.keyhive_id.clone(), line.to_string()));
                 }
             }
         });
@@ -946,12 +939,7 @@ pub fn App() -> impl IntoElement {
         let exchanged_tickets = exchanged_tickets.clone();
         spawn_detached(async move {
             while let Some(request) = invite_rx.recv().await {
-                let known = directory.with(|d| {
-                    d.contacts()
-                        .get()
-                        .iter()
-                        .any(|r| r.identity_hex == request.peer_id)
-                });
+                let known = directory.with(|d| knows_identity(d, &request.peer_id));
                 if known {
                     if request.reply.send(true).is_err() {
                         tracing::warn!("invite reply dropped by the sync accept task");
@@ -985,17 +973,9 @@ pub fn App() -> impl IntoElement {
                     // (ticket 003 item C) instead of sitting identity-only.
                     let peer_id = request.peer_id.clone();
                     let ticket = exchanged_tickets.with(|m| m.get(&peer_id).cloned());
-                    let record = directory::ContactRecord {
-                        identity_hex: peer_id,
-                        ticket,
-                        display_name: None,
-                        petname: None,
-                        phone: None,
-                        email: None,
-                        notes: None,
-                        pending_shares: None,
-                    };
-                    if let Err(e) = directory.with(|d| d.add_contact(record)) {
+                    let mut record = ContactRecord::empty(&peer_id);
+                    record.ticket = ticket;
+                    if let Err(e) = directory.with(|d| d.upsert_contact(&record)) {
                         tracing::warn!(error = %e, "invite: registering the contact failed");
                     }
                 });

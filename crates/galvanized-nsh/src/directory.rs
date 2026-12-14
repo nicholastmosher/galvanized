@@ -48,12 +48,12 @@
 //! adapter: the document schema, the automerge operations, and the
 //! reactive binding implementing the domain's `DirectoryStore` port.
 
-use automerge::{transaction::Transactable, Automerge, ObjType, ReadDoc};
+use automerge::{Automerge, ObjType, ReadDoc, transaction::Transactable};
 
 use crate::doc_binding::AnchoredDoc;
 pub use galvanized_domain::contacts::{
-    validate_identity_hex, ContactRecord, DirectoryData, DirectoryError, DirectoryStore,
-    PendingShare,
+    ContactRecord, DirectoryData, DirectoryError, DirectoryStore, PendingShare,
+    validate_identity_hex,
 };
 use nsh_core::prelude::*;
 
