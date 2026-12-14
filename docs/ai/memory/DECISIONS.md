@@ -553,3 +553,12 @@ implementation starting from Contacts. Rationale, anchors and the
 distilled pattern facts live in
 `014-hexagonal-architecture-p2p.md` (arc root) and
 `docs/ai/knowledge/hexarch/`.
+
+## 2026-12-13 — RATIFIED (reporting: end-of-turn next-steps summary)
+Nick's standing directive (chat, 2026-12-13), verbatim: "Always end a turn
+summarizing next steps." Every reporting turn closes with a short
+**Next steps** block — what awaits Nick (e.g. a landing), what the session
+will run next on his word, and what was deliberately left untouched. It
+layers on the answer-visibility rule (mid-turn narration is not reliably
+surfaced; the turn-final text is the reliable surface). Implemented the
+same day as a hard-rules bullet in `AGENTS.md`.

@@ -118,6 +118,12 @@ surfaces gets **fixed**, not filed.
   `tickets: Refine 002 cap object rulings`); turns with no edits
   (pure reading, discussion, or a one-line reply) don't need one. This
   is for Nick to copy/use — do not run the commit yourself unless asked.
+- **End every reporting turn with a next-steps summary.** The turn-final
+  text closes with a short **Next steps** block: what awaits Nick (e.g.
+  a landing), what the session will run next on his word, and what was
+  deliberately left untouched. Nick's ruling (chat, 2026-12-13):
+  "Always end a turn summarizing next steps" — recorded in
+  `DECISIONS.md` the same day.
 
 ## Long-term memory (the part that grows over time)
 
