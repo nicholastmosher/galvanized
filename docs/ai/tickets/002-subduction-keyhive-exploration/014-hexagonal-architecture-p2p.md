@@ -288,6 +288,107 @@ Mapping table (web shape → galvanized p2p):
 | composition root (`main`) | nsh boot + `SyncHandle::create` | `crates/galvanized-nsh/src/bin/main.rs`; `sync.rs:775` |
 | transport wrapper hiding axum | wire-codec seam hiding iroh frames | `NshWireMessage` `sync.rs:172-238` |
 
+## Design update — 2026-12-14: reachability belongs to the adapters (Nick's reframe)
+
+Nick, in chat (2026-12-14, verbatim):
+
+> The important requirement for discovery is not that peers are able to
+> discover the iroh endpoints of their peers. The requirement is that an
+> Identity may use one or more peer-to-peer adapters to achieve one or more
+> byte streams to another Identity at a remote location. EndpointId (iroh)
+> or PeerId (libp2p) are just implementation details for how to open those
+> streams between Identities (keyhive).
+
+This reframes the P2p adjustments above (point 2 and point 4 in
+particular) and re-scopes the 002/013 experiment's remaining slices. What
+follows is the amended design, standing until Nick rules otherwise.
+
+### The amended shape
+
+1. **The domain object is reachability, not addresses.** A connection is
+   "open byte streams to **Identity B**, through **adapter R**, using
+   reachability **entry E** that only R understands" — and the domain keeps
+   a *set* of those per contact: adapter name → opaque reachability entry.
+   Today's code reads the inverse (the domain parses iroh `EndpointAddr`s
+   everywhere: `ConnectionCard.endpoints`, the directory `ticket`, the
+   re-aim paths), so this is the extraction, and
+   `galvanized-domain/contacts.rs` (the ruled contacts-first seam) is where
+   the shape lives: `Contact` gains a reachability map; the directory
+   document becomes a `ContactRepo` adapter that persists it.
+
+2. **Consent splits from reachability.** The ticket (`ConnectionCard` as
+   pasted string) conflates two lifetimes: the invitation credential (the
+   keyhive contact card + consent — identity-keyed, does not rotate) and
+   the reachability line (rotates whenever a number does). The reframe
+   separates them: consent stays identity-keyed; reachability becomes
+   per-adapter, per-device, and rotatable by exchange — which is exactly
+   what discovery has been doing for the iroh leg alone. The card format
+   grows additively: the existing iroh ticket string keeps parsing; the
+   composite form carries one entry per adapter (serde-optional legs,
+   INFERRED: no format break for pasted tickets).
+
+3. **The transport port (the reframe names the port):** an adapter =
+   { name; a reachability **codec** only the adapter parses;
+   `open_streams(identity, purpose)`; `discover(listener)` }. "One or more
+   adapters … one or more byte streams" also fixes the multiplexing
+   vocabulary: *purposes* (sync, contacts, and anything future) map to
+   adapter-native streams — the iroh adapter today multiplexes by ALPN +
+   the `NshWireMessage` Sync/Keyhive enum (`sync.rs:172-238`), and the
+   libp2p adapter by `StreamProtocol`s. This port is therefore the real
+   proof of both this ticket and 002/013's slice 4 (the subduction
+   transport adapter): sync streams opened through the second adapter.
+
+4. **Discovery is an adapter capability, and its envelope is shared.**
+   Each adapter runs its own discovery announcing its own legs (iroh:
+   tickets + contacts, later iroh-gossip topics; libp2p: the gossipsub
+   topic + mDNS/rendezvous), all wrapped in the same sealed AEAD envelope
+   — `discovery.rs` stays transport-neutral, and its payload evolves from
+   "one iroh line" to "per-adapter reachability entries" (additively: the
+   iroh leg keeps the existing shape). Cold start stays per-adapter —
+   003/004's "rendezvous (the real hole)" translates per transport — and
+   each adapter owns its bootstrap strategy behind the already-landed
+   seam (libp2p: `DiscoveryBootstrap` + the `KnownAddresses` starting
+   strategy; the LAN mDNS pairing next; WAN needs a self-hosted
+   rendezvous node for libp2p, since no public one exists).
+
+5. **The libp2p experiment's landed pieces already validate the runtime
+   shape** (observed, not inferred): `sync_lib2p::Handle` is the
+   command-queue + event-drain port (Dial/Exchange/join/publish commands,
+   connection events out); `Handlers` absorbs per-protocol responders
+   without parameter growth; and the boot wiring answered the contacts
+   exchange on the libp2p wire carrying the *iroh* line — the first
+   de-facto composite announcement, arriving across the second adapter.
+
+6. **Privacy mapping survives the reframe intact** (and gains a rule):
+   identity ≠ location still holds — each adapter mints its own phone
+   number (iroh `endpoint_secret`, libp2p `libp2p_secret`; ruled
+   002/013-Q2) and reachability entries name those ids, never the keyhive
+   identity. Additive rule: **all reachability travels inside the sealed
+   envelope** — adapter legs are never announced clear-text on a public
+   carrier; the mesh-visible sender is the transport id alone. Security
+   boundary unchanged: adapter edges validate their own entries (§ point
+   5 above), and the ports-when-a-second-consumer-exists guard is now
+   satisfied — there are two real adapters.
+
+### Dispositions this forces
+
+- **002/013 DQ3 (experiment shape)** is answered by events, not by
+  ruling: the libp2p adapter exists as the parallel seam (Q1-a) and has
+  demonstrated the port's runtime shape; the remaining slices re-scope
+  around the port (discovery boot wiring becomes the composite-
+  announcement wiring; slice 4 is promoted from experiment tail to the
+  port's proof).
+- **003/004 (tabled)** survives reframe: the sealed-frame design is the
+  envelope for every adapter's announcements; its iroh-specific payload
+  shape is superseded by the composite.
+- **Multi-device legs** (one identity on several devices = several
+  adapter entries) is a natural extension the reachability-set shape
+  already supports — noted, not built.
+- **Ticket-copy divergence:** this worktree's copy still reads DRAFT;
+  the `research-hexarch` workspace carries a separately-ruled variant
+  (IN_PROGRESS + contacts-first rulings). The copies reconcile at merge;
+  this section is additive and expected to ride across unscathed.
+
 ## Design questions for Nick
 
 1. **Do remote peers eventually drive the same domain ports the UI drives?**

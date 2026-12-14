@@ -4,6 +4,15 @@
 //! the frames ride the libp2p discovery topic today, and the same module
 //! would carry them over iroh-gossip in a twin).
 //!
+//! Design note (002/014, transport reframe, 2026-12-14): discovery's
+//! requirement is not "learn iroh endpoints" — an Identity reaches another
+//! Identity through one or more transport adapters, each owning its own
+//! reachability entries. This module stays the *shared envelope* across
+//! adapters; its payload evolves from the single iroh line it carries
+//! today to a per-adapter reachability set (the iroh leg plus a future
+//! libp2p leg: transport id + addresses), announced sealed, never
+//! clear-text.
+//!
 //! The ruled model (ruled 2026-12-11 for the iroh design; implemented
 //! 2026-12-14):
 //!
@@ -23,10 +32,11 @@
 //!   frame against each of their known contacts (one X25519 + one AEAD
 //!   attempt per contact) and silently drop foreign ciphertext.
 //! - **Exchange**: a query announces the sender (identity, contact card,
-//!   current line); the responding contact registers and delivers the
-//!   sender's line, then seals its own payload back as a response. Stale
-//!   directory lines re-teach themselves: whoever's number moved wins a
-//!   fresh one from the first response.
+//!   current reachability — the iroh line today, composite legs later); the
+//!   responding contact registers and delivers the sender's entry set, then
+//!   seals its own payload back as a response. Stale directory lines
+//!   re-teach themselves: whoever's number moved wins a fresh one from the
+//!   first response.
 
 use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
