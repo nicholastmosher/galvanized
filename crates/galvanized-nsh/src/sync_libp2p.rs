@@ -7,11 +7,16 @@
 //! and consume connection events through channels — so the transport stays
 //! behind the seam and out of app code.
 //!
-//! This skeleton proves the runtime plumbing: a per-spawn in-memory keypair
-//! (the persisted identity is a pending design ruling, which this skeleton
-//! deliberately does not presume), the tokio transport, ping + identify
-//! behaviours, and the channel bridge. Discovery is dial-the-address; LAN
-//! (mDNS) and the sync/contacts protocols land in later slices.
+//! The transport id: callers pass the persisted secret held in the vault
+//! payload; the public half is this swarm's `PeerId` — the libp2p
+//! transport's "phone number". Identity (Keyhive) and location (transports)
+//! are separate keys, so this id is minted independently of the signer,
+//! exactly like the iroh endpoint secret, and stays stable across restarts.
+//!
+//! This skeleton proves the runtime plumbing: the tokio transport, ping +
+//! identify behaviours, and the channel bridge. Discovery is
+//! dial-the-address; LAN (mDNS) and the sync/contacts protocols land in
+//! later slices.
 
 use std::time::Duration;
 
@@ -69,7 +74,7 @@ pub(crate) struct Handle {
 }
 
 impl Handle {
-    /// This swarm's derived peer id (ephemeral for now; see module docs).
+    /// This swarm's transport id (the public half of the persisted secret).
     pub(crate) fn peer_id(&self) -> PeerId {
         self.peer_id
     }
@@ -90,13 +95,16 @@ impl Handle {
     }
 }
 
-/// Spawn the libp2p driver: bound to loopback, reporting connections
-/// through the given channels.
+/// Spawn the libp2p driver bound to loopback, reporting connections through
+/// the given channels. The seed is the vault payload's transport id: the
+/// same seed binds the same `PeerId` across restarts.
 pub(crate) async fn spawn(
+    transport_id_seed: [u8; 32],
     on_connected: mpsc::Sender<PeerId>,
     on_disconnected: mpsc::Sender<PeerId>,
 ) -> Result<Handle> {
-    let keypair = Keypair::generate_ed25519();
+    let keypair = Keypair::ed25519_from_bytes(transport_id_seed)
+        .map_err(|e| anyhow!("sync_libp2p: transport id seed rejected: {e}"))?;
     let peer_id = PeerId::from(keypair.public());
     let mut swarm = build_swarm(keypair)?;
     swarm
@@ -201,10 +209,10 @@ mod tests {
         let (b_up_tx, mut b_up_rx) = mpsc::channel(16);
         let (b_down_tx, _b_down_rx) = mpsc::channel(16);
 
-        let a = spawn(a_up_tx, a_down_tx)
+        let a = spawn([1u8; 32], a_up_tx, a_down_tx)
             .await
             .expect("sync_libp2p: spawn a");
-        let b = spawn(b_up_tx, b_down_tx)
+        let b = spawn([2u8; 32], b_up_tx, b_down_tx)
             .await
             .expect("sync_libp2p: spawn b");
 
@@ -224,5 +232,26 @@ mod tests {
                 .expect("sync_libp2p: b never saw the connection")
                 .expect("channel open");
         assert_eq!(b_sees, a.peer_id());
+    }
+
+    async fn spawn_with(seed: [u8; 32]) -> Handle {
+        let (up_tx, _up_rx) = mpsc::channel(16);
+        let (down_tx, _down_rx) = mpsc::channel(16);
+        spawn(seed, up_tx, down_tx)
+            .await
+            .expect("sync_libp2p: spawn")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transport_id_seed_determines_peer_id() {
+        // The ruled identity model: the transport id is a persisted,
+        // independently minted secret; the same seed binds the same PeerId
+        // across restarts, and a different seed is a different phone
+        // number — never derived from the Keyhive identity.
+        let a = spawn_with([7u8; 32]).await;
+        let b = spawn_with([7u8; 32]).await;
+        let c = spawn_with([9u8; 32]).await;
+        assert_eq!(a.peer_id(), b.peer_id(), "same seed, same transport id");
+        assert_ne!(a.peer_id(), c.peer_id(), "different seed, different id");
     }
 }

@@ -263,6 +263,8 @@ pub fn vault_screen_view() -> View {
                                                 directory_doc: None,
                                                 endpoint_secret: None,
                                                 endpoint_next: None,
+                                                libp2p_secret: None,
+                                                libp2p_next: None,
                                                 lan_discovery: false,
                                             };
                                             let Some(db) = vault_db.with(|v| v.clone()) else {

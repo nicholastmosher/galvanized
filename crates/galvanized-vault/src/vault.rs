@@ -10,7 +10,10 @@
 //!   restart restores full capability via `Keyhive::try_from_archive`;
 //! - the **Iroh endpoint secret**, whose public half is the endpoint id —
 //!   the peer's reachable address, a stable "phone number" across sessions
-//!   until the user rotates it (ticket 003 item C).
+//!   until the user rotates it (ticket 003 item C);
+//! - the **libp2p transport id secret**, whose public half is the libp2p
+//!   `PeerId` — the second transport's phone number, generated independently
+//!   of the identity (ticket 013: identity and location never share a key).
 //!
 //! The SUK event store (FsKeyhiveStorage) intentionally holds only
 //! safe-at-rest events; the archive snapshot — the only plaintext-secret
@@ -31,7 +34,9 @@ use zeroize::Zeroizing;
 /// Iroh endpoint secret whose public half is the endpoint id (ticket 003
 /// item C). The anchors are immutable once minted, so they ride the row
 /// without a sync burden; the pointers make boot identification exact and
-/// prevent re-minting when a materialization merely fails.
+/// prevent re-minting when a materialization merely fails. The two location
+/// keys (iroh endpoint, libp2p transport id) live here beside the identity
+/// root, each independently minted and rotatable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultPayload {
     /// The Ed25519 signing key bytes (identity root).
@@ -59,6 +64,19 @@ pub struct VaultPayload {
     /// `endpoint_secret` and clears it.
     #[serde(default)]
     pub endpoint_next: Option<[u8; 32]>,
+    /// The libp2p transport id secret (ticket 013, ruled 2026-12-13): a
+    /// uniquely generated Ed25519 key whose public half is the libp2p
+    /// `PeerId` — the second transport's "phone number", analogous to
+    /// `endpoint_secret` for iroh. Deliberately NOT the `signer_key` above:
+    /// identity (Keyhive) and location (transports) stay separate keys, so
+    /// no transport id ever derives from the identity. `None` on legacy
+    /// rows; boot mints and records one on first launch.
+    #[serde(default)]
+    pub libp2p_secret: Option<[u8; 32]>,
+    /// Queued rotation of `libp2p_secret`: applies at the next launch, the
+    /// same pattern as `endpoint_next`.
+    #[serde(default)]
+    pub libp2p_next: Option<[u8; 32]>,
     /// Whether the user opted in to LAN discovery (ticket 003/013, ruled
     /// 2026-12-13): when true, the Iroh endpoint attaches the mDNS address
     /// lookup and advertises itself to peers on the same network. Off by
@@ -331,6 +349,18 @@ impl UnlockedVault {
         self.payload.endpoint_next
     }
 
+    /// The libp2p transport id bound at this launch (ticket 013).
+    #[must_use]
+    pub fn libp2p_secret(&self) -> Option<[u8; 32]> {
+        self.payload.libp2p_secret
+    }
+
+    /// Queued libp2p transport-id rotation, applying at the next launch.
+    #[must_use]
+    pub fn libp2p_next(&self) -> Option<[u8; 32]> {
+        self.payload.libp2p_next
+    }
+
     /// The directory document's id (hex), when minted.
     #[must_use]
     pub fn directory_doc(&self) -> Option<String> {
@@ -360,6 +390,21 @@ impl UnlockedVault {
     /// (`store_snapshot`) to make the queue durable.
     pub fn request_endpoint_rotation(&mut self, next: [u8; 32]) {
         self.payload.endpoint_next = Some(next);
+    }
+
+    /// Record this launch's libp2p transport id (and clear any queued
+    /// rotation) in the session payload, in memory. Boot calls this on
+    /// first launch (mint) or when promoting a queued rotation;
+    /// `store_snapshot` with a fresh archive makes it durable.
+    pub fn record_libp2p_secret(&mut self, secret: [u8; 32]) {
+        self.payload.libp2p_secret = Some(secret);
+        self.payload.libp2p_next = None;
+    }
+
+    /// Queue a user-requested libp2p transport-id rotation: the queued key
+    /// applies at the next launch, exactly like `request_endpoint_rotation`.
+    pub fn request_libp2p_rotation(&mut self, next: [u8; 32]) {
+        self.payload.libp2p_next = Some(next);
     }
 
     /// The user's LAN-discovery opt-in (ticket 003/013). Off by default.
@@ -427,6 +472,8 @@ mod tests {
             directory_doc: None,
             endpoint_secret: None,
             endpoint_next: None,
+            libp2p_secret: None,
+            libp2p_next: None,
             lan_discovery: false,
         }
     }
@@ -569,5 +616,45 @@ mod tests {
         session2.record_endpoint_secret([2u8; 32]);
         assert_eq!(session2.endpoint_secret(), Some([2u8; 32]));
         assert_eq!(session2.endpoint_next(), None);
+    }
+
+    #[tokio::test]
+    async fn libp2p_transport_id_and_rotation_survive_reopen() {
+        // The libp2p transport id (ticket 013) rides the sealed payload the
+        // same way as the endpoint secret: a uniquely generated key (its
+        // PeerId half is the second transport's phone number, distinct from
+        // the identity), a rotation queues into `libp2p_next`, and a fresh
+        // unlock sees both. Rows created before the fields existed
+        // deserialize with `None` (serde default).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vaults.sqlite");
+        let vault = Vault::open(&path).await.unwrap();
+        vault
+            .create("identity-1", PASSWORD, &payload())
+            .await
+            .unwrap();
+
+        let mut session = vault.unlock("identity-1", PASSWORD).await.unwrap();
+        assert!(session.libp2p_secret().is_none());
+        assert!(session.libp2p_next().is_none());
+        session.record_libp2p_secret([3u8; 32]);
+        session.request_libp2p_rotation([4u8; 32]);
+        session
+            .store_snapshot(b"libp2p-resnapped-archive")
+            .await
+            .unwrap();
+
+        let vault2 = Vault::open(&path).await.unwrap();
+        let session2 = vault2.unlock("identity-1", PASSWORD).await.unwrap();
+        assert_eq!(session2.libp2p_secret(), Some([3u8; 32]));
+        assert_eq!(session2.libp2p_next(), Some([4u8; 32]));
+        assert_eq!(session2.libp2p_secret(), Some([3u8; 32]));
+        assert_eq!(session2.payload().archive, b"libp2p-resnapped-archive");
+
+        // Boot promotion: recording the queued key clears the queue.
+        let mut session2 = session2;
+        session2.record_libp2p_secret([4u8; 32]);
+        assert_eq!(session2.libp2p_secret(), Some([4u8; 32]));
+        assert_eq!(session2.libp2p_next(), None);
     }
 }

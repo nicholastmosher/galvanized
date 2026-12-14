@@ -2032,6 +2032,8 @@ mod restart_tests {
             directory_doc: None,
             endpoint_secret: None,
             endpoint_next: None,
+            libp2p_secret: None,
+            libp2p_next: None,
             lan_discovery: false,
         };
         vault_db
