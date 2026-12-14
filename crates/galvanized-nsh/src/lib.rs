@@ -338,6 +338,10 @@ fn spawn_session_boot(
     disconn_tx: tokio::sync::mpsc::Sender<String>,
     invite_tx: tokio::sync::mpsc::Sender<crate::sync::InviteRequest>,
     peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
+    // Second clone of the same inbound-line channel: the libp2p contacts
+    // responder feeds the app's directory drain exactly as the iroh one
+    // does, so unsolicited lines bookkeep identically across transports.
+    libp2p_peer_ticket_tx: tokio::sync::mpsc::Sender<crate::sync::ConnectionCard>,
     redial_unreachable: Signal<Vec<String>>,
     connected_peers: Signal<Vec<String>>,
     telemetry: Signal<TelemetrySnapshot>,
@@ -446,16 +450,30 @@ fn spawn_session_boot(
                 // The parallel libp2p transport (ticket 013: parallel seam,
                 // ruled 2026-12-13): behind the crate feature, bind the
                 // persisted transport id — first boot mints one like the
-                // endpoint secret — and run the second transport beside the
-                // iroh endpoint. Bind failures are not fatal: relay, cards
-                // and sync all keep working on iroh.
+                // endpoint secret — run the second transport beside the
+                // iroh endpoint, and answer the contacts exchange on it.
+                // Bind failures are not fatal: relay, cards and sync all
+                // keep working on iroh.
                 #[cfg(feature = "libp2p")]
                 {
                     let (libp2p_seed, libp2p_changed) =
                         crate::sync_libp2p::resolve_libp2p_secret(&mut session);
+                    // The reply line carries the iroh "phone number": the
+                    // address book is transport-neutral and dials over iroh;
+                    // this exchange carries it across the second transport.
+                    let hive = handle.hive();
+                    let our_line = crate::sync::ConnectionCard {
+                        keyhive_id: hex::encode(hive.id().as_bytes()),
+                        endpoints: vec![s.endpoint_addr()],
+                    };
+                    let responder = crate::sync_libp2p::contacts_responder(
+                        hive,
+                        our_line,
+                        libp2p_peer_ticket_tx,
+                    );
                     let (up_tx, mut up_rx) = tokio::sync::mpsc::channel(16);
                     let (down_tx, mut down_rx) = tokio::sync::mpsc::channel(16);
-                    match crate::sync_libp2p::spawn(libp2p_seed, up_tx, down_tx).await {
+                    match crate::sync_libp2p::spawn(libp2p_seed, responder, up_tx, down_tx).await {
                         Ok(transport) => {
                             tracing::info!(peer = %transport.peer_id(), "sync_libp2p: online");
                             // Connection events stay visible without touching

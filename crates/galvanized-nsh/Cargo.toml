@@ -7,7 +7,7 @@ publish = false
 # [workspace]
 
 [features]
-libp2p = ["dep:libp2p"]
+libp2p = ["dep:libp2p", "dep:libp2p-request-response"]
 
 [dependencies]
 nsh-base = "0.8.1"
@@ -45,6 +45,9 @@ iroh-gossip.workspace = true
 libp2p = { version = "0.54.1", optional = true, default-features = false, features = [
     "tokio", "tcp", "noise", "yamux", "identify", "ping", "macros",
 ] }
+libp2p-request-response = { version = "=0.27.0", optional = true, features = [
+    "cbor",
+] }
 noq.workspace = true
 x25519-dalek.workspace = true
 subduction_core = { workspace = true, features = ["system_time"] }
@@ -66,6 +69,9 @@ blake3.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 tempfile.workspace = true
+# Test-time diagnostics: libp2p logs through tracing; tests can init a
+# subscriber with `RUST_LOG=trace` to see the wire-level negotiation.
+tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "0.8.1", default-features = false }
