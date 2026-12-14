@@ -29,7 +29,7 @@ use std::collections::VecDeque;
 use crate::{
     Block, DocData,
     conn_telemetry::{ContactTelemetry, TelemetrySnapshot},
-    directory::{self, ContactRecord, DirectoryBinding},
+    directory::{self, ContactRecord, DirectoryBinding, DirectoryStore},
     doc_binding::{DocHandle, DocView},
     keyhive::KeyhiveHandle,
     onomancy::{self, NameStoreBinding},
@@ -1908,7 +1908,7 @@ fn set_field(
 ) {
     let mut update = ContactRecord::empty(identity_hex.to_string());
     field(&mut update, value);
-    if let Err(e) = directory.with(|d| d.add_contact(update)) {
+    if let Err(e) = directory.with(|d| d.upsert_contact(&update)) {
         error_msg.set(Some(e.to_string()));
     }
 }
@@ -2073,7 +2073,7 @@ fn add_contact_flow() {
         let mut record = ContactRecord::empty(card.keyhive_id.clone());
         record.ticket = Some(raw);
         record.petname = petname;
-        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+        if let Err(e) = directory.with(|d| d.upsert_contact(&record)) {
             error_msg.set(Some(e.to_string()));
         }
         add_and_connect(card);
@@ -2104,7 +2104,7 @@ fn add_contact_flow() {
         let mut record = ContactRecord::empty(card.keyhive_id.clone());
         record.ticket = Some(raw);
         record.petname = petname;
-        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+        if let Err(e) = directory.with(|d| d.upsert_contact(&record)) {
             error_msg.set(Some(e.to_string()));
         }
         add_and_connect(card);
@@ -3091,7 +3091,7 @@ fn connect_ticket_flow() {
             notes: None,
             pending_shares: None,
         };
-        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+        if let Err(e) = directory.with(|d| d.upsert_contact(&record)) {
             error_msg.set(Some(e.to_string()));
         }
         connect_and_record(
@@ -3139,7 +3139,7 @@ fn connect_ticket_flow() {
             notes: None,
             pending_shares: None,
         };
-        if let Err(e) = directory.with(|d| d.add_contact(record)) {
+        if let Err(e) = directory.with(|d| d.upsert_contact(&record)) {
             error_msg.set(Some(e.to_string()));
         }
         connect_and_record(
@@ -3235,7 +3235,7 @@ pub(crate) fn spawn_dial_and_bookkeep(
                 if let Some(line) = peer_line {
                     let mut refresh = ContactRecord::empty(line.keyhive_id.clone());
                     refresh.ticket = Some(line.to_string());
-                    if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
+                    if let Err(e) = directory.with(|d| d.upsert_contact(&refresh)) {
                         error_msg.set(Some(e.to_string()));
                     }
                 }
@@ -3282,7 +3282,7 @@ pub(crate) fn dial_lan_peer(
                 if let Some(line) = peer_line {
                     let mut refresh = ContactRecord::empty(line.keyhive_id.clone());
                     refresh.ticket = Some(line.to_string());
-                    if let Err(e) = directory.with(|d| d.add_contact(refresh)) {
+                    if let Err(e) = directory.with(|d| d.upsert_contact(&refresh)) {
                         error_msg.set(Some(e.to_string()));
                     }
                 }

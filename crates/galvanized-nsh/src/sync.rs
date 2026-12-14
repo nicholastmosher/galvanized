@@ -1989,7 +1989,7 @@ mod restart_tests {
     use nsh_core::prelude::*;
 
     use super::{ConnectionCard, InviteRequest, SyncHandle, hex_to_sed_id};
-    use crate::directory::{self, DirectoryBinding};
+    use crate::directory::{self, DirectoryBinding, DirectoryStore};
     use crate::keyhive::KeyhiveHandle;
     use crate::onomancy::{NameEntry, NameStoreBinding};
     use crate::{SpecialSwept, ensure_special_documents};
@@ -2389,7 +2389,7 @@ mod restart_tests {
                     notes: None,
                     pending_shares: None,
                 };
-                dir.add_contact(record.clone()).expect("add contact");
+                dir.upsert_contact(&record).expect("add contact");
                 let dir_hex = directory_hex.clone();
                 boot.sync
                     .publish_document(

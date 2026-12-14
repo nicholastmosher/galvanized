@@ -48,12 +48,12 @@
 //! adapter: the document schema, the automerge operations, and the
 //! reactive binding implementing the domain's `DirectoryStore` port.
 
-use automerge::{Automerge, ObjType, ReadDoc, transaction::Transactable};
+use automerge::{transaction::Transactable, Automerge, ObjType, ReadDoc};
 
 use crate::doc_binding::AnchoredDoc;
 pub use galvanized_domain::contacts::{
-    ContactRecord, DirectoryData, DirectoryError, DirectoryStore, PendingShare,
-    validate_identity_hex,
+    validate_identity_hex, ContactRecord, DirectoryData, DirectoryError, DirectoryStore,
+    PendingShare,
 };
 use nsh_core::prelude::*;
 
@@ -305,53 +305,6 @@ impl DirectoryBinding {
         self.rehydrate();
     }
 
-    /// Add (or refresh, keeping unknown-fields-intact) a contact record on
-    /// the synced document, then rehydrate.
-    pub fn add_contact(&self, record: ContactRecord) -> Result<(), DirectoryError> {
-        let doc = self.doc.as_ref().ok_or(DirectoryError::NotReady)?;
-        doc.handle
-            .write(|d| upsert_contact(d, &record))
-            .map_err(|e| e)?;
-        self.rehydrate();
-        Ok(())
-    }
-
-    /// Remove a contact's record from the synced document, then rehydrate.
-    /// A no-op (Ok) when the identity is absent.
-    pub fn remove_contact(&self, identity_hex: &str) -> Result<(), DirectoryError> {
-        let doc = self.doc.as_ref().ok_or(DirectoryError::NotReady)?;
-        doc.handle
-            .write(|d| crate::directory::remove_contact(d, identity_hex))?;
-        self.rehydrate();
-        Ok(())
-    }
-
-    /// Replaces one contact's pending-share entries in place. The record's
-    /// other fields ride through unchanged (read-modify-write on the same
-    /// document): passing an empty list clears the entries (delivery
-    /// succeeded) and a non-empty list is the sweep's redelivery state
-    /// after saving shares the contact could not receive yet.
-    pub fn set_pending_shares(
-        &self,
-        identity_hex: &str,
-        shares: Vec<PendingShare>,
-    ) -> Result<(), DirectoryError> {
-        let mut record = self
-            .doc
-            .as_ref()
-            .ok_or(DirectoryError::NotReady)?
-            .handle
-            .read(read)
-            .contacts
-            .into_iter()
-            .find(|record| record.identity_hex == identity_hex)
-            .ok_or(DirectoryError::InvalidRecord(format!(
-                "no record for identity {identity_hex}"
-            )))?;
-        record.pending_shares = Some(shares);
-        self.add_contact(record)
-    }
-
     /// Re-read the document and push the contact records into the signal.
     fn rehydrate(&self) {
         let Some(doc) = &self.doc else { return };
@@ -371,20 +324,46 @@ impl DirectoryStore for DirectoryBinding {
             .read(read))
     }
 
+    /// Add (or refresh, keeping unknown-fields-intact) a contact record on
+    /// the synced document, then rehydrate.
     fn upsert_contact(&self, record: &ContactRecord) -> Result<(), DirectoryError> {
-        self.add_contact(record.clone())
+        let doc = self.doc.as_ref().ok_or(DirectoryError::NotReady)?;
+        doc.handle.write(|d| upsert_contact(d, record))?;
+        self.rehydrate();
+        Ok(())
     }
 
+    /// Remove a contact's record from the synced document, then
+    /// rehydrate. A no-op (Ok) when the identity is absent.
     fn remove_contact(&self, identity_hex: &str) -> Result<(), DirectoryError> {
-        DirectoryBinding::remove_contact(self, identity_hex)
+        let doc = self.doc.as_ref().ok_or(DirectoryError::NotReady)?;
+        doc.handle
+            .write(|d| crate::directory::remove_contact(d, identity_hex))?;
+        self.rehydrate();
+        Ok(())
     }
 
+    /// Replaces one contact's pending-share entries in place. The
+    /// record's other fields ride through unchanged (read-modify-write on
+    /// the same document): an empty list clears the entries (delivery
+    /// succeeded), a non-empty list is the sweep's redelivery state
+    /// after saving shares the contact could not receive yet.
     fn set_pending_shares(
         &self,
         identity_hex: &str,
         shares: Vec<PendingShare>,
     ) -> Result<(), DirectoryError> {
-        DirectoryBinding::set_pending_shares(self, identity_hex, shares)
+        let record = self
+            .read()?
+            .contacts
+            .into_iter()
+            .find(|record| record.identity_hex == identity_hex)
+            .ok_or(DirectoryError::InvalidRecord(format!(
+                "no record for identity {identity_hex}"
+            )))?;
+        let mut updated = record;
+        updated.pending_shares = Some(shares);
+        self.upsert_contact(&updated)
     }
 }
 
@@ -427,7 +406,9 @@ mod tests {
                 crate::doc_binding::DocHandle::from_doc(doc),
             ));
             let identity = "cc".repeat(32);
-            binding.add_contact(record(&identity)).expect("add record");
+            binding
+                .upsert_contact(&record(&identity))
+                .expect("add record");
 
             // Recording two undelivered requests, then reading them back.
             binding
@@ -443,7 +424,7 @@ mod tests {
             // stored entries: the keep semantics of every other field.
             let mut refresh = record(&identity);
             refresh.ticket = Some("EP ticket".to_string());
-            binding.add_contact(refresh).expect("refresh");
+            binding.upsert_contact(&refresh).expect("refresh");
             let stored = &binding.contacts().get()[0];
             assert_eq!(stored.ticket.as_deref(), Some("EP ticket"));
             assert_eq!(
@@ -517,12 +498,12 @@ mod tests {
             // stored display name must survive (upsert semantics).
             let mut first = record("cc".repeat(32).as_str());
             first.display_name = Some("alice".to_string());
-            binding.add_contact(first).expect("add contact");
+            binding.upsert_contact(&first).expect("add contact");
             assert_eq!(binding.contacts().get().len(), 1);
 
             let mut second = record("cc".repeat(32).as_str());
             second.ticket = Some("EP ticket".to_string());
-            binding.add_contact(second).expect("update contact");
+            binding.upsert_contact(&second).expect("update contact");
 
             let stored = &binding.contacts().get()[0];
             assert_eq!(
@@ -555,7 +536,7 @@ mod tests {
                 notes: Some("met her at the relay".to_string()),
                 ..record("cc".repeat(32).as_str())
             };
-            binding.add_contact(full).expect("add full record");
+            binding.upsert_contact(&full).expect("add full record");
             let stored = binding.contacts().get()[0].clone();
             assert_eq!(stored.petname.as_deref(), Some("alice"));
             assert_eq!(stored.phone.as_deref(), Some("555 0100"));
@@ -566,7 +547,7 @@ mod tests {
             // semantics: None means untouched).
             let mut refresh = record("cc".repeat(32).as_str());
             refresh.ticket = Some("fresh ticket".to_string());
-            binding.add_contact(refresh).expect("refresh");
+            binding.upsert_contact(&refresh).expect("refresh");
             let stored = binding.contacts().get()[0].clone();
             assert_eq!(stored.ticket.as_deref(), Some("fresh ticket"));
             assert_eq!(stored.petname.as_deref(), Some("alice"));
@@ -581,13 +562,13 @@ mod tests {
     }
 
     #[test]
-    fn add_contact_before_bound_is_not_ready() {
+    fn upsert_contact_before_bound_is_not_ready() {
         let runtime = Runtime::default();
         let _guard = runtime.enter();
         Owner::detached().run(|| {
             let binding = DirectoryBinding::new(signal(Vec::new()));
             let err = binding
-                .add_contact(record(&"cc".repeat(32)))
+                .upsert_contact(&record(&"cc".repeat(32)))
                 .expect_err("disowned");
             assert!(matches!(err, DirectoryError::NotReady));
         });
@@ -609,7 +590,7 @@ mod tests {
             let mut full = ContactRecord::empty(identity.clone());
             full.petname = Some("alice".to_string());
             full.notes = Some("before removal".to_string());
-            binding.add_contact(full).expect("add");
+            binding.upsert_contact(&full).expect("add");
             assert_eq!(binding.contacts().get().len(), 1);
 
             // Removal drops the record (and its petname/metadata with it).
@@ -622,7 +603,7 @@ mod tests {
                 .remove_contact(&identity)
                 .expect("idempotent remove");
             binding
-                .add_contact(ContactRecord::empty(identity))
+                .upsert_contact(&ContactRecord::empty(identity))
                 .expect("re-add after removal");
             assert_eq!(binding.contacts().get().len(), 1);
         });
