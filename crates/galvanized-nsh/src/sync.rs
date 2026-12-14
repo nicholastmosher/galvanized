@@ -2480,6 +2480,114 @@ mod restart_tests {
         });
     }
 
+    /// Persistence of directory contacts through the effect body's exact
+    /// steps (delta-publish since the publish pointer, re-seal), but run
+    /// sequentially: the reactive executor this bare test runtime hosts
+    /// cannot run the UI's `spawn_detached` effect spawns (ambient
+    /// executor panic in nsh-core), so the effect *firing* in the app is
+    /// not observable here — this isolates the store/adopt path instead.
+    #[test]
+    fn contacts_persist_across_restart_after_a_delta_publish_and_reseal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().to_path_buf();
+
+        let reactive = nsh_core::element::reactive::Runtime::default();
+        let _reactive_guard = reactive.enter();
+        let owner = Owner::detached();
+
+        let (directory_hex, contact) = owner.run(|| {
+            let rt = tokio::runtime::Runtime::new().expect("session-1 runtime");
+            rt.block_on(async {
+                let mut boot = boot_create(&root, PASSWORD).await;
+                let specials = ensure_special_documents(
+                    &mut boot.vault_session,
+                    &boot.handle,
+                    &boot.sync,
+                    SpecialSwept {
+                        namestore: None,
+                        directory: None,
+                    },
+                )
+                .await
+                .expect("special documents mint");
+                let directory = specials.directory.expect("directory bound");
+                let directory_hex = directory.doc_hex.clone();
+
+                let mut dir = DirectoryBinding::new(signal(Vec::new()));
+                dir.set_doc(directory);
+
+                let record = directory::ContactRecord {
+                    identity_hex: "cc".repeat(32),
+                    ticket: Some(
+                        super::ConnectionCard {
+                            keyhive_id: "cc".repeat(32),
+                            endpoints: vec![],
+                        }
+                        .to_string(),
+                    ),
+                    display_name: None,
+                    petname: None,
+                    phone: None,
+                    email: None,
+                    notes: None,
+                    pending_shares: None,
+                };
+                dir.upsert_contact(&record).expect("add contact");
+
+                // The republish effect's body, sequentially (the app does
+                // this per version bump): delta-publish since the publish
+                // pointer, then advance the pointer and re-seal the vault.
+                let doc = dir.doc().expect("bound").clone();
+                let since = doc.handle.published_heads();
+                let doc_data = doc.handle.read(|d| d.clone());
+                let sed_id = crate::sync::hex_to_sed_id(&doc.doc_hex);
+                boot.sync
+                    .publish_document(&doc_data, sed_id, &since)
+                    .await
+                    .expect("delta publish");
+                doc.handle
+                    .set_published_heads(doc.handle.read(|d| d.get_heads()));
+                refresh_vault_snapshot(&boot).await;
+                drop(boot);
+                (directory_hex, record)
+            })
+        });
+
+        // Give the OS a beat to release the redb/sqlite file locks.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        owner.run(|| {
+            let rt = tokio::runtime::Runtime::new().expect("session-2 runtime");
+            rt.block_on(async {
+                let mut boot = boot_unlock(&root, PASSWORD).await;
+                assert_eq!(
+                    boot.vault_session.directory_doc().as_deref(),
+                    Some(directory_hex.as_str()),
+                    "the directory pointer persisted"
+                );
+                let specials = ensure_special_documents(
+                    &mut boot.vault_session,
+                    &boot.handle,
+                    &boot.sync,
+                    SpecialSwept {
+                        namestore: None,
+                        directory: None,
+                    },
+                )
+                .await
+                .expect("special documents adopt");
+                let mut dir = DirectoryBinding::new(signal(Vec::new()));
+                dir.set_doc(specials.directory.expect("dir bound"));
+                assert_eq!(
+                    dir.contacts().get(),
+                    vec![contact],
+                    "the contact record survived the restart through the effect path"
+                );
+                drop(boot);
+            });
+        });
+    }
+
     /// The auto-republish effect reads a clone of the handle's doc; mirror
     /// that (publish takes `&Automerge`).
     fn session_doc_clone(doc: &Automerge) -> Automerge {

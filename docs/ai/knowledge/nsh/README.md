@@ -37,3 +37,4 @@ is 0.6.0 — verify exact APIs against the tree before porting).
 primary sources this session.
 - [`consumer-motion-shell-0-8-1.md`](consumer-motion-shell-0-8-1.md) — the motion + shell recipes re-derived for an nsh 0.8.1 Rust consumer (prelude-only paths, sliding indicator, entrances, `If`/`View` caveats).
 - [`native-alert-dialog-inputs.md`](native-alert-dialog-inputs.md) — nsh-base 0.8.1 native alerts: at most one text field, and Windows/Linux/terminal/GPUI hosts show none — typed-input app dialogs need an app-UI surface.
+- [`reactive-effects-in-test-runtimes.md`](reactive-effects-in-test-runtimes.md) — bare test runtimes cannot host UI-effect spawns (nsh-core 0.8.1 ambient-executor panic on detached-owner spawn): drive the effect body sequentially in tests instead.

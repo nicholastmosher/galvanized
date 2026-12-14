@@ -218,3 +218,13 @@ text conflicts; resolve at landing and state what was resolved.
   galvanized's own tree pins the seams, relayed elsewhere). Window: this
   session's ticket 002/014 research (hexagonal architecture for the p2p
   core); the full mapping, anchors and recommendation live in the ticket.
+- **2026-12-13 (fleet auto-harvest, `hexarch`, second run)** — window:
+  the runtime smoke regression (contacts lost across restart, ticket
+  002/008 + 002/014) and its triage. Expanded `nsh/` with
+  `reactive-effects-in-test-runtimes.md` (bare runtime + detached-owner
+  spawn = ambient-executor panic in nsh-core 0.8.1 — effects cannot be
+  exercised end-to-end headlessly). Landed
+  `restart_tests::contacts_persist_across_restart_after_a_delta_publish_and_reseal`
+  (the store/adopt path verified green through the effect body's exact
+  steps). Sources: `lib.rs::spawn_special_republish_effect` + the
+  restart tests + the reproduced panic.
