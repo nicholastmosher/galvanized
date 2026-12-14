@@ -2,7 +2,227 @@
 //!
 //! Feature-gated: the default build runs the iroh transport in `crate::sync`
 //! unchanged; enabling the `libp2p` feature additionally compiles this
-//! module. The seam is a command-queue + event-drain split — callers hold a
-//! handle, issue commands, and consume events through channels, so the
-//! transport (iroh today, libp2p in this module) stays behind the seam and
-//! out of app code.
+//! module. The seam is a command-queue + event-drain split — one background
+//! task owns the `Swarm`, callers hold a [`Handle`], issue dial commands,
+//! and consume connection events through channels — so the transport stays
+//! behind the seam and out of app code.
+//!
+//! This skeleton proves the runtime plumbing: a per-spawn in-memory keypair
+//! (the persisted identity is a pending design ruling, which this skeleton
+//! deliberately does not presume), the tokio transport, ping + identify
+//! behaviours, and the channel bridge. Discovery is dial-the-address; LAN
+//! (mDNS) and the sync/contacts protocols land in later slices.
+
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+use libp2p::{
+    Multiaddr, PeerId, Swarm, SwarmBuilder,
+    futures::StreamExt,
+    identify,
+    identity::Keypair,
+    noise, ping,
+    swarm::{NetworkBehaviour, SwarmEvent},
+    tcp, yamux,
+};
+use tokio::sync::{mpsc, watch};
+
+/// Agent string the identify behaviour advertises for this experiment
+/// transport.
+const AGENT_VERSION: &str = "galvanized-nsh-libp2p/0.1.0";
+
+#[derive(NetworkBehaviour)]
+struct Behaviour {
+    /// Liveness rounds over established connections.
+    ping: ping::Behaviour,
+    /// Peer metadata (agent version, supported protocols) after connect.
+    identify: identify::Behaviour,
+}
+
+impl Behaviour {
+    fn new(keypair: &Keypair) -> Self {
+        Self {
+            ping: ping::Behaviour::new(ping::Config::new()),
+            identify: identify::Behaviour::new(identify::Config::new(
+                AGENT_VERSION.to_owned(),
+                keypair.public().clone(),
+            )),
+        }
+    }
+}
+
+/// Commands the caller can issue to the driver task.
+enum Command {
+    /// Dial the target (no peer id known; the handshake verifies identity).
+    Dial(Multiaddr),
+}
+
+/// Port to the libp2p driver task.
+///
+/// The clone-able senders mean several callers can dial concurrently, as
+/// with the iroh handle's channels.
+#[derive(Clone)]
+pub(crate) struct Handle {
+    peer_id: PeerId,
+    commands: mpsc::Sender<Command>,
+    listen_addr: watch::Receiver<Option<Multiaddr>>,
+}
+
+impl Handle {
+    /// This swarm's derived peer id (ephemeral for now; see module docs).
+    pub(crate) fn peer_id(&self) -> PeerId {
+        self.peer_id
+    }
+
+    /// The primary bound listen address, `None` until the listener binds.
+    pub(crate) fn listen_addr(&self) -> Option<Multiaddr> {
+        self.listen_addr.borrow().clone()
+    }
+
+    /// Queue a dial. The driver applies it on its next loop turn; dial
+    /// failures are logged, not surfaced, so the queue never backpressures
+    /// the UI on unreachable peers.
+    pub(crate) async fn dial(&self, addr: Multiaddr) -> Result<()> {
+        self.commands
+            .send(Command::Dial(addr))
+            .await
+            .map_err(|e| anyhow!("sync_libp2p: driver task is gone: {e}"))
+    }
+}
+
+/// Spawn the libp2p driver: bound to loopback, reporting connections
+/// through the given channels.
+pub(crate) async fn spawn(
+    on_connected: mpsc::Sender<PeerId>,
+    on_disconnected: mpsc::Sender<PeerId>,
+) -> Result<Handle> {
+    let keypair = Keypair::generate_ed25519();
+    let peer_id = PeerId::from(keypair.public());
+    let mut swarm = build_swarm(keypair)?;
+    swarm
+        .listen_on("/ip4/127.0.0.1/tcp/0".parse::<Multiaddr>()?)
+        .map_err(|e| anyhow!("sync_libp2p: listen failed: {e}"))?;
+
+    let (commands, mut command_rx) = mpsc::channel::<Command>(16);
+    let (listen_addr_tx, listen_addr_rx) = watch::channel(None);
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                event = swarm.select_next_some() => {
+                    match event {
+                        SwarmEvent::NewListenAddr { address, .. } => {
+                            listen_addr_tx.send_replace(Some(address));
+                        }
+                        SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                            tracing::info!(peer = %peer_id, "sync_libp2p: peer connected");
+                            if on_connected.send(peer_id).await.is_err() {
+                                tracing::warn!("sync_libp2p: connected channel closed");
+                            }
+                        }
+                        SwarmEvent::ConnectionClosed {
+                            peer_id,
+                            num_established: 0,
+                            ..
+                        } => {
+                            tracing::info!(peer = %peer_id, "sync_libp2p: peer disconnected");
+                            if on_disconnected.send(peer_id).await.is_err() {
+                                tracing::warn!("sync_libp2p: disconnected channel closed");
+                            }
+                        }
+                        SwarmEvent::Behaviour(BehaviourEvent::Ping(event)) => {
+                            tracing::trace!(peer = %event.peer, result = ?event.result,
+                                "sync_libp2p: ping round");
+                        }
+                        SwarmEvent::Behaviour(BehaviourEvent::Identify(event)) => {
+                            tracing::debug!(?event, "sync_libp2p: identify");
+                        }
+                        event => {
+                            tracing::trace!(?event, "sync_libp2p: swarm event");
+                        }
+                    }
+                }
+                Some(command) = command_rx.recv() => {
+                    match command {
+                        Command::Dial(addr) => {
+                            if let Err(e) = swarm.dial(addr.clone()) {
+                                tracing::warn!(%addr, error = %e, "sync_libp2p: dial failed");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(Handle {
+        peer_id,
+        commands,
+        listen_addr: listen_addr_rx,
+    })
+}
+
+fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
+    Ok(SwarmBuilder::with_existing_identity(keypair)
+        .with_tokio()
+        .with_tcp(
+            tcp::Config::default().nodelay(true),
+            noise::Config::new,
+            yamux::Config::default,
+        )?
+        .with_behaviour(|keypair| Behaviour::new(keypair))?
+        .build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn wait_for_listen(handle: &Handle) -> Multiaddr {
+        const LISTEN_TIMEOUT_SECS: u64 = 10;
+        tokio::time::timeout(Duration::from_secs(LISTEN_TIMEOUT_SECS), async move {
+            loop {
+                if let Some(addr) = handle.listen_addr() {
+                    return addr;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("sync_libp2p: listen address never bound")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_peer_loopback_connect_reports_on_both_sides() {
+        const CONNECT_TIMEOUT_SECS: u64 = 30;
+
+        let (a_up_tx, mut a_up_rx) = mpsc::channel(16);
+        let (a_down_tx, _a_down_rx) = mpsc::channel(16);
+        let (b_up_tx, mut b_up_rx) = mpsc::channel(16);
+        let (b_down_tx, _b_down_rx) = mpsc::channel(16);
+
+        let a = spawn(a_up_tx, a_down_tx)
+            .await
+            .expect("sync_libp2p: spawn a");
+        let b = spawn(b_up_tx, b_down_tx)
+            .await
+            .expect("sync_libp2p: spawn b");
+
+        let b_addr = wait_for_listen(&b).await;
+        a.dial(b_addr).await.expect("sync_libp2p: dial b");
+
+        let a_sees =
+            tokio::time::timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS), a_up_rx.recv())
+                .await
+                .expect("sync_libp2p: a never saw the connection")
+                .expect("channel open");
+        assert_eq!(a_sees, b.peer_id());
+
+        let b_sees =
+            tokio::time::timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS), b_up_rx.recv())
+                .await
+                .expect("sync_libp2p: b never saw the connection")
+                .expect("channel open");
+        assert_eq!(b_sees, a.peer_id());
+    }
+}
