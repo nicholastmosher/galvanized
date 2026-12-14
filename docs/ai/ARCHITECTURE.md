@@ -210,5 +210,55 @@ so it can be registered via `galvanized.register_app(...)`.
 - Multi-member chat / shared-doc permissioning.
 - Contacts as a first-class, locked app.
 - The `Willowize`/`EntryHandle` unified handle seam.
+- The full ARCHITECTURE refresh: this file's crate inventory and
+  plugin sections predate the NSH-era consolidation (see the next
+  section for the ruled shape on top of it).
 
 See [`memory/OPEN_QUESTIONS.md`](memory/OPEN_QUESTIONS.md) for the tracked set.
+
+## The hexagonal shape (ruled 2026-12-13)
+
+The crate-by-crate sections above predate the NSH pivot and the
+Subduction/Keyhive consolidation. The ruled architecture **on top of it**,
+with the rulings verbatim in [`memory/DECISIONS.md`](memory/DECISIONS.md)
+(2026-12-13) and the scoping ticket at
+`docs/ai/tickets/002-subduction-keyhive-exploration/014`:
+
+- **The hexagon.** A domain-pure core joined to adapters through port
+  traits; every dependency points inward. Port traits live in
+  **`crates/galvanized-domain`**, beside the models they carry; adapters
+  depend on that crate, and the domain imports no substrate, transport,
+  or UI types (Nick: "Adapters depend on the domain crate, the domain
+  crate depends on none of them"). The crate's only dependencies are
+  serde / serde_json / thiserror.
+- **Domain core today:** `galvanized-domain/src/contacts.rs` — the
+  contact model, the `DirectoryStore` port (read / upsert / remove /
+  set-pending-shares), the record validation, and the port-level flow
+  helpers (`knows_identity`, `refresh_known_ticket`). Ports are added
+  when a real seam needs one, never speculatively (a ruled no: no
+  transport port before the libp2p experiment, `002/013`, demonstrates
+  value).
+- **Adapter edges are the trust boundary.** Untrusted-input decoding,
+  validation and capability/policy gates stay at the adapters; the
+  domain's error types carry no storage vocabulary (the domain says
+  `DirectoryError::Storage`; the adapter maps automerge errors into it).
+- **Decision B — the sync substrate runs below the domain.** The iroh +
+  Subduction + keyhive sync stack (its adapter home is
+  `galvanized-nsh/src/sync.rs`) is a self-directed adapter beneath the
+  domain: it surfaces *results* upward (materialized documents,
+  grant/heads events), while app-level peer flows (the
+  `galvanized/contacts/0` exchange, the share side-channel) drive domain
+  ports downward.
+- **Inbound adapters** are the NSH screens (`galvanized-nsh/src/ui/`)
+  for the local user and the peer-protocol accept path
+  (`SubductionHandler`) for remote peers. **Outbound adapters** are the
+  sealed-document bindings (`galvanized-nsh/src/directory.rs`, which
+  implements `DirectoryStore`; also `onomancy.rs`, `inbox.rs`), the pure
+  crates (`galvanized-store`, `galvanized-vault`), and the transport.
+  The composition root is the nsh boot (`galvanized-nsh/src/lib.rs`).
+- **Contacts is the first live seam** (incremental adoption,
+  contacts-first): every contact flow — the peer-driven endpoint-line
+  handover (`refresh_known_ticket`) and the UI-driven record edits — now
+  drives `DirectoryStore`. New seams follow opportunistically as files
+  are touched; the GPUI-era `plugin-*` crates and this file's older
+  sections are the legacy layer pending the full refresh noted above.
