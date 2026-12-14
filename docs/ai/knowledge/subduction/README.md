@@ -15,3 +15,8 @@ at rev `4fab17be` (`keyhive_core` 0.12.3).
   surface the owner wires at boot: `ingest_from_storage`, the batch
   `archive_threshold` (one archive file instead of N event files), and the
   periodic `compact` fold — all under one stable `StorageHash`.
+- [host-seams.md](host-seams.md) — the seams a host fills across the stack:
+  subduction's `Config` effects bundle (storage/policy/signer/timeout/spawn,
+  as galvanized pins it), keyhive's 8-parameter `Keyhive` construction, and
+  onomancy's `Namestore` resolution port (observed where galvanized's tree
+  pins them, relayed where only upstream sources were read).

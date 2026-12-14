@@ -206,3 +206,15 @@ text conflicts; resolve at landing and state what was resolved.
   are open; this section stays as the strike-through record.
 - 2026-12-12 design2: phase 5 of 010 (sidebar shell + motion pass) landed in worktrees/design2, one harvest note on the 0.8.1 motion/shell APIs.
 - 2026-12-13 design2: the RichEditor own-session finding (0.8.1 exposes run/node_rect/tables; no bump needed) — see 003/011 and knowledge/nsh/rich-editor-own-session.md; phases 1–5 + block editor, ticket copies + persistence fixes landed in worktrees/design2.
+- **2026-12-13 (fleet auto-harvest, `research-hexarch`)** — opened `hexarch/`
+  (subject README + `rust-hexagonal-pattern.md`: the ports/adapters pattern
+  distilled from the How To Code It guide, page v1.1.7, Parts I–IV read
+  this session; Part V unpublished) and `libp2p/` (README +
+  `swarm-integration-shape.md` from a read-only survey of the *local*
+  rust-libp2p checkout pinned at `b8c3b282`, 2022-09-05 — staleness
+  flagged at note and subject level), and expanded `subduction/` with
+  `host-seams.md` (subduction `Config` effects bundle, keyhive's 8-param
+  `Keyhive` construction, onomancy `Namestore`; observed where
+  galvanized's own tree pins the seams, relayed elsewhere). Window: this
+  session's ticket 002/014 research (hexagonal architecture for the p2p
+  core); the full mapping, anchors and recommendation live in the ticket.
