@@ -204,20 +204,21 @@ impl DiscoveryBootstrap for KnownAddresses {
 /// The discovery responder for the libp2p transport — the ruled design's
 /// try-all-decrypt responder: opens every frame against the contacts the
 /// `known` closure (the directory, live) reports, registers the sender's
-/// card + delivers their line, and answers QUERY frames with this side's
-/// response, sealed back to the sender. Foreign ciphertext never opens and
-/// never replies.
+/// card + delivers their iroh leg, and answers QUERY frames with this
+/// side's response, sealed back to the sender, announcing the legs the
+/// `our_legs` closure reports. Foreign ciphertext never opens and never
+/// replies.
 pub(crate) fn discovery_responder(
     signer_seed: [u8; 32],
     hive: crate::keyhive::Hive,
-    our_line: ConnectionCard,
+    our_legs: Arc<dyn Fn() -> std::collections::BTreeMap<String, Vec<u8>> + Send + Sync>,
     inbound_lines: mpsc::Sender<ConnectionCard>,
     known: Arc<dyn Fn() -> Vec<(String, [u8; 32])> + Send + Sync>,
 ) -> DiscoveryResponder {
     let our_identity = hex::encode(hive.id().as_bytes());
     Arc::new(move |frame: Vec<u8>| {
         let hive = hive.clone();
-        let our_line = our_line.clone();
+        let our_legs = our_legs.clone();
         let our_identity = our_identity.clone();
         let inbound_lines = inbound_lines.clone();
         let known = known.clone();
@@ -230,7 +231,7 @@ pub(crate) fn discovery_responder(
                                 &hive,
                                 &signer_seed,
                                 &our_identity,
-                                &our_line,
+                                &our_legs(),
                                 &inbound_lines,
                                 &sender_identity,
                                 payload,
@@ -275,13 +276,13 @@ pub(crate) fn discovery_responder(
 }
 
 /// The query responder's round: generate this side's card, seal the
-/// response back to the (proven) sender, then register the sender's card
-/// and deliver their line.
+/// response back to the (proven) sender announcing `our_legs`, then
+/// register the sender's card and deliver their legs.
 async fn discovery_query_round(
     hive: &crate::keyhive::Hive,
     signer_seed: &[u8; 32],
     our_identity: &str,
-    our_line: &ConnectionCard,
+    our_legs: &std::collections::BTreeMap<String, Vec<u8>>,
     inbound_lines: &mpsc::Sender<ConnectionCard>,
     sender_identity: &str,
     payload: discovery::DiscoveryPayload,
@@ -300,7 +301,7 @@ async fn discovery_query_round(
         &discovery::DiscoveryPayload {
             sender: our_identity.to_owned(),
             card: our_card,
-            line: our_line.clone(),
+            legs: our_legs.clone(),
             timestamp: discovery::unix_secs(),
         },
     )?;
@@ -308,9 +309,12 @@ async fn discovery_query_round(
     Ok(reply)
 }
 
-/// Register the discovered sender's card and hand their line to the app —
-/// the same peer-ticket channel family the contacts exchange feeds, so the
-/// directory re-aim and redial bookkeeping is shared across transports.
+/// Register the discovered sender's card and hand their endpoint line to
+/// the app — the iroh leg of their announcement, onto the same peer-ticket
+/// channel family the contacts exchange feeds, so the directory re-aim and
+/// redial bookkeeping is shared across transports. Legs for transports
+/// without an app-side consumer yet (the libp2p leg) stay visible in the
+/// log.
 async fn deliver_discovered(
     hive: &crate::keyhive::Hive,
     inbound_lines: &mpsc::Sender<ConnectionCard>,
@@ -334,20 +338,36 @@ async fn deliver_discovered(
             }
         }
     }
-    if let Err(e) = inbound_lines.try_send(payload.line.clone()) {
-        tracing::warn!(
-            error = %e,
-            "sync_libp2p: delivering the discovered line failed"
+    match payload.legs.get(discovery::IROH_LEG) {
+        Some(bytes) => match discovery::iroh_leg_line(bytes) {
+            Some(line) => {
+                if let Err(e) = inbound_lines.try_send(line) {
+                    tracing::warn!(
+                        error = %e,
+                        "sync_libp2p: delivering the discovered line failed"
+                    );
+                }
+            }
+            None => {
+                tracing::warn!("sync_libp2p: the discovered iroh leg did not decode");
+            }
+        },
+        None => {
+            tracing::debug!("sync_libp2p: the discovered announcement carries no iroh leg");
+        }
+    }
+    if let Some(bytes) = payload.legs.get(discovery::LIBP2P_LEG)
+        && let Some(leg) = discovery::libp2p_leg_from(bytes)
+    {
+        tracing::debug!(
+            transport_id = %leg.transport_id,
+            addresses = ?leg.addresses,
+            "sync_libp2p: discovered libp2p leg (no app-side consumer yet)"
         );
     }
 }
 
-/// A discovery responder that opens no frames — the boot seam until the
-/// discovery wiring lands (the transport still subscribes; no frames open).
-pub(crate) fn noop_discovery_responder() -> DiscoveryResponder {
-    Arc::new(|_frame| Box::pin(async { None }))
-}
-
+/// The libp2p-backed transport seam for the peer-to-peer sync layer.
 #[derive(NetworkBehaviour)]
 struct Behaviour {
     /// Liveness rounds over established connections.
@@ -389,8 +409,12 @@ enum Command {
         oneshot::Sender<Result<ExchangeResponse, String>>,
     ),
     /// Bring the discovery topic's mesh up by connecting the bootstrap
-    /// strategy's seeds.
+    /// strategy's seeds (subscribes first: subscribe is what announces
+    /// membership, so the flag gates it here too).
     JoinDiscovery(Box<dyn DiscoveryBootstrap>),
+    /// Leave the discovery topic: nothing further is subscribed,
+    /// announced, or opened.
+    LeaveDiscovery,
     /// Publish a sealed discovery frame on the topic. Fails with
     /// "insufficient peers" until the mesh formed, which the caller
     /// retries on.
@@ -478,6 +502,15 @@ impl Handle {
             .map_err(|e| anyhow!("sync_libp2p: driver task is gone: {e}"))
     }
 
+    /// Leave the discovery topic (opt-out mid-session): the topic is
+    /// unsubscribed and nothing further is announced or opened.
+    pub(crate) async fn leave_discovery(&self) -> Result<()> {
+        self.commands
+            .send(Command::LeaveDiscovery)
+            .await
+            .map_err(|e| anyhow!("sync_libp2p: driver task is gone: {e}"))
+    }
+
     /// Publish a sealed discovery frame on the topic. The mesh needs at
     /// least one subscribed peer before gossipsub accepts a send, so this
     /// retries until the frame takes — bounded; the caller's own timeout
@@ -524,15 +557,9 @@ pub(crate) async fn spawn(
     swarm
         .listen_on("/ip4/127.0.0.1/tcp/0".parse::<Multiaddr>()?)
         .map_err(|e| anyhow!("sync_libp2p: listen failed: {e}"))?;
-    // Subscribe the discovery topic up front; the bootstrap strategy's
-    // seeds connect later over [`Command::JoinDiscovery`].
-    if let Err(e) = swarm
-        .behaviour_mut()
-        .discovery
-        .subscribe(&gossipsub::IdentTopic::new(DISCOVERY_TOPIC))
-    {
-        tracing::warn!(error = %e, "sync_libp2p: discovery topic subscribe failed");
-    }
+    // Subscribe-behind-the-flag (ruled posture: toggled off means zero
+    // broadcasts — including control traffic): the sweep decides when the
+    // topic is entered; `JoinDiscovery` subscribes + seeds the mesh.
 
     let (commands, mut command_rx) = mpsc::channel::<Command>(16);
     let (internal_tx, mut internal_rx) = mpsc::channel::<DriverAction>(32);
@@ -733,6 +760,16 @@ pub(crate) async fn spawn(
                             }
                         }
                         Command::JoinDiscovery(bootstrap) => {
+                            if let Err(e) = swarm
+                                .behaviour_mut()
+                                .discovery
+                                .subscribe(&gossipsub::IdentTopic::new(DISCOVERY_TOPIC))
+                            {
+                                tracing::warn!(
+                                    error = %e,
+                                    "sync_libp2p: discovery topic subscribe failed"
+                                );
+                            }
                             for seed in bootstrap.seeds() {
                                 if let Err(e) = swarm.dial(seed.clone()) {
                                     tracing::warn!(
@@ -741,6 +778,18 @@ pub(crate) async fn spawn(
                                         "sync_libp2p: discovery seed dial failed"
                                     );
                                 }
+                            }
+                        }
+                        Command::LeaveDiscovery => {
+                            if let Err(e) = swarm
+                                .behaviour_mut()
+                                .discovery
+                                .unsubscribe(&gossipsub::IdentTopic::new(DISCOVERY_TOPIC))
+                            {
+                                tracing::warn!(
+                                    error = %e,
+                                    "sync_libp2p: discovery topic unsubscribe failed"
+                                );
                             }
                         }
                         Command::PublishDiscovery(frame, reply) => {
@@ -874,6 +923,14 @@ pub(crate) fn resolve_libp2p_secret(
         },
     };
     (secret, changed)
+}
+
+/// The libp2p `PeerId` a transport-id seed binds — the libp2p leg's
+/// transport id, so boot can announce the leg without holding the handle.
+pub(crate) fn transport_id_of_seed(seed: [u8; 32]) -> Option<PeerId> {
+    Keypair::ed25519_from_bytes(seed)
+        .ok()
+        .map(|keypair| PeerId::from(keypair.public()))
 }
 
 fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
@@ -1229,6 +1286,7 @@ mod tests {
                         libp2p_secret: None,
                         libp2p_next: None,
                         lan_discovery: false,
+                        discovery: false,
                     },
                 )
                 .await
@@ -1295,6 +1353,27 @@ mod tests {
             Arc::new(move || vec![(b_id.clone(), discovery::identity_bytes(&b_id).unwrap())]);
         let known_b: Arc<dyn Fn() -> Vec<(String, [u8; 32])> + Send + Sync> =
             Arc::new(move || vec![(a_id.clone(), discovery::identity_bytes(&a_id).unwrap())]);
+        // Each side announces its own composite legs (the iroh leg here).
+        let legs_a: Arc<dyn Fn() -> std::collections::BTreeMap<String, Vec<u8>> + Send + Sync> =
+            Arc::new({
+                let line_a = line_a.clone();
+                move || {
+                    std::collections::BTreeMap::from([(
+                        discovery::IROH_LEG.to_owned(),
+                        discovery::iroh_leg(&line_a).unwrap(),
+                    )])
+                }
+            });
+        let legs_b: Arc<dyn Fn() -> std::collections::BTreeMap<String, Vec<u8>> + Send + Sync> =
+            Arc::new({
+                let line_b = line_b.clone();
+                move || {
+                    std::collections::BTreeMap::from([(
+                        discovery::IROH_LEG.to_owned(),
+                        discovery::iroh_leg(&line_b).unwrap(),
+                    )])
+                }
+            });
         let (a_up_tx, _a_up_rx) = mpsc::channel(16);
         let (a_down_tx, _a_down_rx) = mpsc::channel(16);
         let (b_up_tx, _b_up_rx) = mpsc::channel(16);
@@ -1306,7 +1385,7 @@ mod tests {
                 discovery: discovery_responder(
                     a_signer,
                     a_keyhive.hive(),
-                    line_a.clone(),
+                    legs_a,
                     a_lines_tx,
                     known_a,
                 ),
@@ -1323,7 +1402,7 @@ mod tests {
                 discovery: discovery_responder(
                     b_signer,
                     b_keyhive.hive(),
-                    line_b,
+                    legs_b,
                     b_lines_tx,
                     known_b,
                 ),
@@ -1357,16 +1436,22 @@ mod tests {
         let line_b_id = line_for(&_b_keyhive.hive()).keyhive_id;
         let b_identity = identity_hex(b_signer);
         let known: [(String, [u8; 32]); 1] = [(
-            b_identity,
-            discovery::identity_bytes(&identity_hex(b_signer)).unwrap(),
+            b_identity.clone(),
+            discovery::identity_bytes(&b_identity).unwrap(),
         )];
+        // The sender's composite legs: the iroh leg (the test's line) only —
+        // the libp2p leg travels in the app boot's announcements.
+        let our_legs = std::collections::BTreeMap::from([(
+            discovery::IROH_LEG.to_owned(),
+            discovery::iroh_leg(&line_a).unwrap(),
+        )]);
 
         // The ruled cadence's query for B, sealed to B's identity key.
         let frames = discovery::queries(
             &a_keyhive.hive(),
             &a_signer,
             &identity_hex(a_signer),
-            &line_a,
+            &our_legs,
             &known,
         )
         .await
@@ -1382,7 +1467,8 @@ mod tests {
 
         // B's responder opened the query: A's fresh line lands on B's
         // directory channel, and B's sealed response lands on A's — the
-        // stale line re-taught in both directions.
+        // stale line re-taught in both directions, from the composite's
+        // iroh legs.
         let b_learned = tokio::time::timeout(EXCHANGE_TIMEOUT, b_lines_rx.recv())
             .await
             .expect("sync_libp2p: b never received a's line")
@@ -1403,6 +1489,7 @@ mod tests {
         let (a, _b_addr, a_keyhive, _b_keyhive, mut a_lines_rx, mut b_lines_rx, a_signer, b_signer) =
             discovery_peers().await;
         let b_ed = discovery::identity_bytes(&identity_hex(b_signer)).unwrap();
+        let empty_legs = std::collections::BTreeMap::new();
 
         // A foreign identity's query, sealed with its own seed: B's
         // try-all-decrypt opens it against no known contact — dark.
@@ -1414,10 +1501,7 @@ mod tests {
             &discovery::DiscoveryPayload {
                 sender: identity_hex(carol),
                 card: Vec::new(),
-                line: ConnectionCard {
-                    keyhive_id: identity_hex(carol),
-                    endpoints: Vec::new(),
-                },
+                legs: empty_legs.clone(),
                 timestamp: discovery::unix_secs(),
             },
         )
@@ -1436,7 +1520,10 @@ mod tests {
             &discovery::DiscoveryPayload {
                 sender: identity_hex(a_signer),
                 card: Vec::new(),
-                line: line_for(&a_keyhive.hive()),
+                legs: std::collections::BTreeMap::from([(
+                    discovery::IROH_LEG.to_owned(),
+                    discovery::iroh_leg(&line_for(&a_keyhive.hive())).unwrap(),
+                )]),
                 timestamp: discovery::unix_secs(),
             },
         )

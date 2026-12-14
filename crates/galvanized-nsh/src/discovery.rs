@@ -45,9 +45,20 @@ use chacha20poly1305::{
 use rand_0_8_5::Rng as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
+use std::collections::BTreeMap;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
 
 use crate::sync::ConnectionCard;
+
+/// The Iroh adapter's reachability entry name: the entry bytes are a
+/// serde_json-encoded `ConnectionCard` (the endpoint line), owned by the
+/// adapter (the connection/ticket paths of `crate::sync`).
+pub(crate) const IROH_LEG: &str = "iroh";
+
+/// The libp2p adapter's reachability entry name: the entry bytes are a
+/// serde_json-encoded [`Libp2pLeg`] (transport id + listen addresses),
+/// owned by the adapter (`crate::sync_libp2p`).
+pub(crate) const LIBP2P_LEG: &str = "libp2p";
 
 /// A discovery query: "this identity is looking for its contacts; here is
 /// my fresh line."
@@ -59,6 +70,48 @@ pub(crate) const RESPONSE_FRAME: u8 = 0x02;
 /// The ChaCha20-Poly1305 nonce width.
 const NONCE_LEN: usize = 12;
 
+/// Adapter-specific reachability data: which transport id to look for and
+/// the addresses the transport is known to listen on. Opaque to everything
+/// but the libp2p adapter (crate::sync_libp2p), which parses + validates
+/// it at its edge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct Libp2pLeg {
+    /// The transport id: the libp2p `PeerId` string.
+    pub(crate) transport_id: String,
+    /// Multiaddr strings the transport has bound (or is otherwise known
+    /// to listen on).
+    pub(crate) addresses: Vec<String>,
+}
+
+/// The libp2p leg's wire bytes.
+///
+/// # Errors
+/// Errors on encoding (never in practice: the leg's types are plain
+/// data).
+pub(crate) fn libp2p_leg(leg: &Libp2pLeg) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(leg).map_err(|e| format!("discovery: libp2p leg encode failed: {e}"))
+}
+
+/// Decode a libp2p leg back.
+pub(crate) fn libp2p_leg_from(bytes: &[u8]) -> Option<Libp2pLeg> {
+    serde_json::from_slice(bytes).ok()
+}
+
+/// The Iroh adapter's leg bytes: the endpoint line, exactly as the
+/// contacts exchange and cards carry it.
+///
+/// # Errors
+/// Errors on encoding (never in practice: the line's types are plain
+/// data).
+pub(crate) fn iroh_leg(line: &ConnectionCard) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(line).map_err(|e| format!("discovery: iroh leg encode failed: {e}"))
+}
+
+/// Decode an iroh leg back into the endpoint line.
+pub(crate) fn iroh_leg_line(bytes: &[u8]) -> Option<ConnectionCard> {
+    serde_json::from_slice(bytes).ok()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct DiscoveryPayload {
     /// The sender's identity: the hex of its Ed25519 public key — the same
@@ -69,9 +122,10 @@ pub(crate) struct DiscoveryPayload {
     /// The sender's keyhive contact card (prekey refresh, the same shape
     /// the contacts exchange registers).
     pub(crate) card: Vec<u8>,
-    /// The sender's current endpoint line — what a stale directory record
-    /// re-aims onto.
-    pub(crate) line: ConnectionCard,
+    /// The sender's reachability, per adapter: adapter name → entry bytes
+    /// only the owning adapter parses (002/014's transport reframe — the
+    /// domain never decodes these; adapters validate at their edges).
+    pub(crate) legs: BTreeMap<String, Vec<u8>>,
     /// Unix seconds at sealing time (a coarse replay window for the
     /// scheduler, not a nonce substitute).
     pub(crate) timestamp: u64,
@@ -84,6 +138,11 @@ pub(crate) fn unix_secs() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or_default()
 }
+
+/// The replay window the responder still accepts a frame within. Frames
+/// carry a coarse sealing timestamp; a mesh may deliver late. (Proposal —
+/// non-blocking per 003/004's open-details note.)
+const REPLAY_WINDOW_SECS: u64 = 10 * 60;
 
 /// The X25519 secret of the ruled pair: the canonical Ed25519→X25519
 /// conversion — the SHA-512 of the Ed25519 seed's first half, which
@@ -178,7 +237,15 @@ pub(crate) fn try_open_frame(
             },
         )
         .ok()?;
-    serde_json::from_slice(&plaintext).ok()
+    let payload: DiscoveryPayload = serde_json::from_slice(&plaintext).ok()?;
+    // The coarse replay window (proposal): discard payloads that claim to
+    // be sealed too long ago — the AEAD already binds integrity, this only
+    // bounds how stale a mesh may deliver.
+    let age = unix_secs().saturating_sub(payload.timestamp);
+    if age > REPLAY_WINDOW_SECS {
+        return None;
+    }
+    Some(payload)
 }
 
 /// The ruled try-all-decrypt: attempt the frame against every known
@@ -217,7 +284,7 @@ pub(crate) async fn queries(
     hive: &crate::keyhive::Hive,
     signer_seed: &[u8; 32],
     our_identity: &str,
-    our_line: &ConnectionCard,
+    our_legs: &BTreeMap<String, Vec<u8>>,
     known: &[(String, [u8; 32])],
 ) -> Result<Vec<Result<Vec<u8>, String>>, String> {
     let card = hive
@@ -235,7 +302,7 @@ pub(crate) async fn queries(
                 &DiscoveryPayload {
                     sender: our_identity.to_owned(),
                     card: card.clone(),
-                    line: our_line.clone(),
+                    legs: our_legs.clone(),
                     timestamp: unix_secs(),
                 },
             )
@@ -257,20 +324,25 @@ mod tests {
     }
 
     fn payload_for(sender: &str) -> DiscoveryPayload {
+        let mut legs = BTreeMap::new();
+        legs.insert(
+            IROH_LEG.to_owned(),
+            iroh_leg(&ConnectionCard {
+                keyhive_id: sender.to_owned(),
+                endpoints: Vec::new(),
+            })
+            .expect("iroh leg encodes"),
+        );
         DiscoveryPayload {
             sender: sender.to_owned(),
             card: Vec::new(),
-            line: ConnectionCard {
-                keyhive_id: sender.to_owned(),
-                endpoints: Vec::new(),
-            },
+            legs,
             timestamp: unix_secs(),
         }
     }
 
     #[test]
     fn frame_round_trips_per_type() {
-        let me = signer([7u8; 32]);
         let me = signer([7u8; 32]);
         let them = signer([9u8; 32]);
         let their_ed_pub: [u8; 32] = *them.verifying_key().as_bytes();
@@ -289,6 +361,17 @@ mod tests {
             let opened = try_open_frame(&them.to_bytes(), &my_ed_pub, &frame)
                 .expect("the intended recipient opens the frame");
             assert_eq!(opened.sender, identity_of([7u8; 32]));
+            // The composite legs decode back to the adapter's types.
+            let iroh = opened
+                .legs
+                .get(IROH_LEG)
+                .and_then(|bytes| iroh_leg_line(bytes))
+                .expect("the iroh leg round-trips");
+            assert_eq!(iroh.keyhive_id, identity_of([7u8; 32]));
+            assert!(
+                opened.legs.get(LIBP2P_LEG).is_none(),
+                "only announced legs exist"
+            );
         }
     }
 

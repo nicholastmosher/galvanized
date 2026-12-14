@@ -348,6 +348,7 @@ fn spawn_session_boot(
     connected_peers: Signal<Vec<String>>,
     telemetry: Signal<TelemetrySnapshot>,
     lan_discovery: Signal<bool>,
+    discovery: Signal<bool>,
     lan_peers: Signal<Vec<String>>,
     stores: StoreBundle,
 ) {
@@ -368,6 +369,9 @@ fn spawn_session_boot(
         // into the endpoint wiring, and mirror it into the UI's toggle.
         let lan_flag = session.payload().lan_discovery;
         lan_discovery.set(lan_flag);
+        // Discovery opt-in (ticket 002/013): the flag gates the discovery
+        // sweep's join/publish side; the toggle only persists it.
+        discovery.set(session.payload().discovery);
         // Endpoint identity (ticket 003 item C): bind the persisted secret;
         // first boot mints and records one, a queued rotation promotes — so
         // the endpoint id is the same "phone number" every session until the
@@ -460,24 +464,75 @@ fn spawn_session_boot(
                 {
                     let (libp2p_seed, libp2p_changed) =
                         crate::sync_libp2p::resolve_libp2p_secret(&mut session);
-                    // The reply line carries the iroh "phone number": the
-                    // address book is transport-neutral and dials over iroh;
-                    // this exchange carries it across the second transport.
+                    // The reply announcements carry the iroh "phone number"
+                    // (the address book dials over iroh; the exchange carries
+                    // it across the second transport) plus the libp2p leg: a
+                    // composite reachability announcement (002/014's
+                    // reframe). Announced sealed, never clear-text.
                     let hive = handle.hive();
                     let our_line = crate::sync::ConnectionCard {
                         keyhive_id: hex::encode(hive.id().as_bytes()),
                         endpoints: vec![s.endpoint_addr()],
                     };
+                    let our_identity = hex::encode(hive.id().as_bytes());
+                    let transport_id = crate::sync_libp2p::transport_id_of_seed(libp2p_seed);
+                    let our_line_for_legs = our_line.clone();
+                    let our_legs: std::sync::Arc<
+                        dyn Fn() -> std::collections::BTreeMap<String, Vec<u8>> + Send + Sync,
+                    > = std::sync::Arc::new(move || {
+                        let mut legs = std::collections::BTreeMap::new();
+                        if let Ok(bytes) = crate::discovery::iroh_leg(&our_line_for_legs) {
+                            legs.insert(crate::discovery::IROH_LEG.to_owned(), bytes);
+                        }
+                        if let Some(id) = transport_id {
+                            if let Ok(bytes) =
+                                crate::discovery::libp2p_leg(&crate::discovery::Libp2pLeg {
+                                    transport_id: id.to_string(),
+                                    // The address book joins the libp2p leg
+                                    // when the dial rows land; the id alone
+                                    // travels for now.
+                                    addresses: Vec::new(),
+                                })
+                            {
+                                legs.insert(crate::discovery::LIBP2P_LEG.to_owned(), bytes);
+                            }
+                        }
+                        legs
+                    });
                     let responder = crate::sync_libp2p::Handlers {
                         contacts: crate::sync_libp2p::contacts_responder(
-                            hive,
+                            hive.clone(),
                             our_line,
-                            libp2p_peer_ticket_tx,
+                            libp2p_peer_ticket_tx.clone(),
                         ),
-                        // The discovery topic subscribes; the boot's
-                        // known-contacts responder + sweep wiring lands in
-                        // the next slice. Until then, frames stay dark.
-                        discovery: crate::sync_libp2p::noop_discovery_responder(),
+                        // The directory-backed try-all-decrypt responder: the
+                        // contacts the `known` closure reports (live) are the
+                        // only keys that can open this side's frames.
+                        discovery: crate::sync_libp2p::discovery_responder(
+                            signer_key,
+                            handle.hive(),
+                            our_legs.clone(),
+                            libp2p_peer_ticket_tx,
+                            std::sync::Arc::new({
+                                let directory = directory.clone();
+                                move || {
+                                    directory.with(|d| {
+                                        d.contacts()
+                                            .get()
+                                            .iter()
+                                            .filter_map(|r| {
+                                                Some((
+                                                    r.identity_hex.clone(),
+                                                    crate::discovery::identity_bytes(
+                                                        &r.identity_hex,
+                                                    )?,
+                                                ))
+                                            })
+                                            .collect::<Vec<(String, [u8; 32])>>()
+                                    })
+                                }
+                            }),
+                        ),
                     };
                     let (up_tx, mut up_rx) = tokio::sync::mpsc::channel(16);
                     let (down_tx, mut down_rx) = tokio::sync::mpsc::channel(16);
@@ -487,8 +542,8 @@ fn spawn_session_boot(
                             // Connection events stay visible without touching
                             // the iroh-keyed UI state (these are libp2p peer
                             // ids, not keyhive identities; the directory
-                            // bridge becomes transport-aware in a later
-                            // slice).
+                            // bridge becomes transport-aware when the libp2p
+                            // dial rows land).
                             spawn_detached(async move {
                                 while let Some(peer) = up_rx.recv().await {
                                     tracing::debug!(%peer, "sync_libp2p: peer connected");
@@ -497,6 +552,99 @@ fn spawn_session_boot(
                             spawn_detached(async move {
                                 while let Some(peer) = down_rx.recv().await {
                                     tracing::debug!(%peer, "sync_libp2p: peer disconnected");
+                                }
+                            });
+
+                            // The discovery sweep (the ruled cadence): one
+                            // sweep shortly after boot, then every
+                            // SWEEP_INTERVAL ± jitter. The opt-in flag is the
+                            // only gate: toggled off, the topic is left and
+                            // nothing is announced; queries go only to
+                            // contacts that are not iroh-connected right now.
+                            let transport = transport;
+                            let discovery_flag = discovery.clone();
+                            let directory = directory.clone();
+                            let connected_peers = connected_peers.clone();
+                            spawn_detached(async move {
+                                const SWEEP_INTERVAL: std::time::Duration =
+                                    std::time::Duration::from_secs(60);
+                                const JITTER_SECS: u64 = 5;
+                                const FIRST_SWEEP: std::time::Duration =
+                                    std::time::Duration::from_secs(3);
+                                let mut joined = false;
+                                tokio::time::sleep(FIRST_SWEEP).await;
+                                loop {
+                                    if discovery_flag.get() {
+                                        if !joined {
+                                            match transport
+                                                .join_discovery(Box::new(
+                                                    crate::sync_libp2p::KnownAddresses(Vec::new()),
+                                                ))
+                                                .await
+                                            {
+                                                Ok(()) => joined = true,
+                                                Err(e) => tracing::warn!(
+                                                    error = %e,
+                                                    "sync_libp2p: discovery join failed"
+                                                ),
+                                            }
+                                        }
+                                        // Contacts that are not iroh-connected
+                                        // right now: discovery exists to
+                                        // restore iroh reachability, not to
+                                        // re-announce working lines.
+                                        let connected = connected_peers.get();
+                                        let known: Vec<(String, [u8; 32])> = directory.with(|d| {
+                                            d.contacts()
+                                                .get()
+                                                .iter()
+                                                .filter(|r| !connected.contains(&r.identity_hex))
+                                                .filter_map(|r| {
+                                                    Some((
+                                                        r.identity_hex.clone(),
+                                                        crate::discovery::identity_bytes(
+                                                            &r.identity_hex,
+                                                        )?,
+                                                    ))
+                                                })
+                                                .collect()
+                                        });
+                                        if !known.is_empty()
+                                            && let Ok(per_contact) = crate::discovery::queries(
+                                                &hive,
+                                                &signer_key,
+                                                &our_identity,
+                                                &our_legs(),
+                                                &known,
+                                            )
+                                            .await
+                                        {
+                                            for frame in per_contact.into_iter().flatten() {
+                                                if let Err(e) =
+                                                    transport.publish_discovery(frame).await
+                                                {
+                                                    tracing::warn!(
+                                                        error = %e,
+                                                        "sync_libp2p: discovery publish failed"
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    } else if joined {
+                                        joined = false;
+                                        if let Err(e) = transport.leave_discovery().await {
+                                            tracing::warn!(
+                                                error = %e,
+                                                "sync_libp2p: discovery leave failed"
+                                            );
+                                        }
+                                    }
+                                    let jitter =
+                                        std::time::Duration::from_secs(rand_0_8_5::Rng::gen_range(
+                                            &mut rand_0_8_5::rngs::OsRng,
+                                            0..JITTER_SECS,
+                                        ));
+                                    tokio::time::sleep(SWEEP_INTERVAL + jitter).await;
                                 }
                             });
                         }
@@ -913,6 +1061,7 @@ pub fn App() -> impl IntoElement {
     // into a signal so the Settings toggle reflects it; and the endpoint
     // ids discovered on the LAN while discovery is on.
     let lan_discovery = signal(false);
+    let discovery = signal(false);
     let lan_peers = signal(Vec::<String>::new());
     let lan_status = signal(None::<String>);
 
@@ -1152,6 +1301,7 @@ pub fn App() -> impl IntoElement {
         lan_discovery: lan_discovery.clone(),
         lan_peers: lan_peers.clone(),
         lan_status: lan_status.clone(),
+        discovery: discovery.clone(),
         telemetry: telemetry.clone(),
         peer_tx: peer_tx.clone(),
         disconn_tx: disconn_tx.clone(),

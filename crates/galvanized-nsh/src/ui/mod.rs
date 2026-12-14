@@ -114,6 +114,7 @@ pub fn vault_screen_view() -> View {
         telemetry,
         lan_discovery,
         lan_peers,
+        discovery,
         ..
     } = app_ui();
     view()
@@ -266,6 +267,7 @@ pub fn vault_screen_view() -> View {
                                                 libp2p_secret: None,
                                                 libp2p_next: None,
                                                 lan_discovery: false,
+                                                discovery: false,
                                             };
                                             let Some(db) = vault_db.with(|v| v.clone()) else {
                                                 creating.set(false);
@@ -305,6 +307,7 @@ pub fn vault_screen_view() -> View {
                                                         connected_peers.clone(),
                                                         telemetry.clone(),
                                                         lan_discovery,
+                                                        discovery,
                                                         lan_peers,
                                                         stores,
                                                     );
@@ -509,6 +512,7 @@ pub fn vault_screen_view() -> View {
                                                 connected_peers.clone(),
                                                 telemetry,
                                                 lan_discovery,
+                                                discovery,
                                                 lan_peers,
                                                 stores.clone(),
                                             );
@@ -798,6 +802,68 @@ fn settings_tab() -> View {
     view()
         .child(Section::new("Connection Address").child(endpoint_settings_view()))
         .child(Section::new("LAN Discovery").child(lan_discovery_settings_view()))
+        .child(Section::new("Discovery").child(discovery_settings_view()))
+}
+
+/// The peer-to-peer discovery opt-in (ticket 002/013, 2026-12-14): off by
+/// default — the discovery topic is not even subscribed until the user
+/// opts in. When on, the sweep announces this identity's reachability
+/// (sealed, per adapter) for contacts that are not currently connected,
+/// and learns their fresh lines back through the same channel the
+/// contacts exchange uses.
+fn discovery_settings_view() -> View {
+    let AppUi {
+        vault_session,
+        keyhive,
+        error_msg,
+        discovery,
+        ..
+    } = app_ui();
+    let toggle_discovery = {
+        move || {
+            let on = !discovery.get();
+            let Some(session) = vault_session.with(|v| v.clone()) else {
+                error_msg.set(Some("the vault session is not open".to_string()));
+                return;
+            };
+            // The effect half (join/publish/leave) runs in the sweep loop,
+            // which reads the flag each tick; here only the record + the
+            // durable reseal happen.
+            spawn_detached(async move {
+                let mut session = session;
+                session.record_discovery(on);
+                vault_session.with(|v| *v = Some(session));
+                discovery.set(on);
+                crate::spawn_vault_snapshot(vault_session, keyhive);
+            });
+        }
+    };
+    view()
+        .gap_1()
+        .child(text(
+            // Same norms as LAN discovery: what this on-state does, plainly.
+            "Announce this identity's reachability to your contacts (sealed, peer-to-peer) and learn theirs back — automatically, for contacts that are not currently reachable. Off by default.",
+        ))
+        .child(
+            view().flex_row().items_center().gap_2().child(
+                lan_switch()
+                    .checked(move || discovery.get())
+                    .on_change(move |_: &bool| toggle_discovery())
+                    .track_class("flex w-[36px] h-[20px] rounded-full p-[2px] transition-colors")
+                    .thumb_class("h-4 w-4 rounded-full transition-transform checked:translate-x-4")
+                    .track_style(|s| {
+                        s.bg(move || {
+                            if discovery.get() {
+                                theme().primary
+                            } else {
+                                theme().muted
+                            }
+                        })
+                    })
+                    .thumb_style(|s| s.bg(move || theme().primary_foreground))
+                    .child(text("Discovery").text_size(px(14.0))),
+            ),
+        )
 }
 
 /// The LAN discovery opt-in (ticket 003/013, ruled 2026-12-13): off by

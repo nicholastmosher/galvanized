@@ -83,6 +83,13 @@ pub struct VaultPayload {
     /// default — nothing broadcasts until the user opts in.
     #[serde(default)]
     pub lan_discovery: bool,
+    /// Whether the user opted in to peer-to-peer discovery (ticket 002/013,
+    /// 2026-12-14): when true, the second transport joins its discovery
+    /// topic and publishes sealed reachability announcements per contact.
+    /// Off by default — nothing is subscribed, announced, or published
+    /// until the user opts in.
+    #[serde(default)]
+    pub discovery: bool,
 }
 
 /// A sqlite-backed identity vault at `path`.
@@ -419,6 +426,19 @@ impl UnlockedVault {
         self.payload.lan_discovery = on;
     }
 
+    /// The user's discovery opt-in (ticket 002/013, 2026-12-14). Off by
+    /// default.
+    #[must_use]
+    pub fn discovery(&self) -> bool {
+        self.payload.discovery
+    }
+
+    /// Record the discovery opt-in in the session payload (in memory);
+    /// `store_snapshot` with a fresh archive makes it durable.
+    pub fn record_discovery(&mut self, on: bool) {
+        self.payload.discovery = on;
+    }
+
     /// The Ed25519 signing key from the payload.
     #[must_use]
     pub fn signing_key(&self) -> SigningKey {
@@ -475,6 +495,7 @@ mod tests {
             libp2p_secret: None,
             libp2p_next: None,
             lan_discovery: false,
+            discovery: false,
         }
     }
 
@@ -639,6 +660,7 @@ mod tests {
         assert!(session.libp2p_next().is_none());
         session.record_libp2p_secret([3u8; 32]);
         session.request_libp2p_rotation([4u8; 32]);
+        session.record_discovery(true);
         session
             .store_snapshot(b"libp2p-resnapped-archive")
             .await
@@ -648,7 +670,7 @@ mod tests {
         let session2 = vault2.unlock("identity-1", PASSWORD).await.unwrap();
         assert_eq!(session2.libp2p_secret(), Some([3u8; 32]));
         assert_eq!(session2.libp2p_next(), Some([4u8; 32]));
-        assert_eq!(session2.libp2p_secret(), Some([3u8; 32]));
+        assert!(session2.discovery());
         assert_eq!(session2.payload().archive, b"libp2p-resnapped-archive");
 
         // Boot promotion: recording the queued key clears the queue.
@@ -656,5 +678,6 @@ mod tests {
         session2.record_libp2p_secret([4u8; 32]);
         assert_eq!(session2.libp2p_secret(), Some([4u8; 32]));
         assert_eq!(session2.libp2p_next(), None);
+        assert!(session2.discovery());
     }
 }

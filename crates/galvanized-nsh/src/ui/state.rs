@@ -92,6 +92,9 @@ pub(crate) struct AppUi {
     /// LAN discovery's informational note (on/off confirmations), separate
     /// from error_msg (the error norms: failures there, notes here).
     pub(crate) lan_status: Signal<Option<String>>,
+    /// Discovery (ticket 002/013): the opt-in flag, mirrored from the
+    /// vault payload at boot; the sweep loop joins/publishes/leaves by it.
+    pub(crate) discovery: Signal<bool>,
     pub(crate) telemetry: Signal<TelemetrySnapshot>,
 
     // Accept-loop channels (the boot wires these to the sync engine).

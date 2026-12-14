@@ -2035,6 +2035,7 @@ mod restart_tests {
             libp2p_secret: None,
             libp2p_next: None,
             lan_discovery: false,
+            discovery: false,
         };
         vault_db
             .create(&handle.identity_hex(), password, &payload)
