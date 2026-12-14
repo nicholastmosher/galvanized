@@ -24,6 +24,8 @@ mod keyhive;
 mod onomancy;
 mod shares;
 mod sync;
+#[cfg(feature = "libp2p")]
+mod sync_libp2p;
 mod ui;
 
 use directory::DirectoryBinding;
