@@ -536,7 +536,19 @@ fn spawn_session_boot(
                     };
                     let (up_tx, mut up_rx) = tokio::sync::mpsc::channel(16);
                     let (down_tx, mut down_rx) = tokio::sync::mpsc::channel(16);
-                    match crate::sync_libp2p::spawn(libp2p_seed, responder, up_tx, down_tx).await {
+                    match crate::sync_libp2p::spawn(
+                        libp2p_seed,
+                        responder,
+                        // LAN seeding attaches at boot when the flag is
+                        // already on (003/013 posture); a mid-session toggle
+                        // takes the socket the next launch while the topic
+                        // side joins/leaves live.
+                        session.payload().discovery,
+                        up_tx,
+                        down_tx,
+                    )
+                    .await
+                    {
                         Ok(transport) => {
                             tracing::info!(peer = %transport.peer_id(), "sync_libp2p: online");
                             // Connection events stay visible without touching

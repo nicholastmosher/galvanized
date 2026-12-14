@@ -44,7 +44,7 @@ iroh-gossip.workspace = true
 # async-std stack and every protocol); slices add features as they land.
 libp2p = { version = "0.54.1", optional = true, default-features = false, features = [
     "tokio", "tcp", "noise", "yamux", "identify", "ping", "macros",
-    "request-response", "gossipsub",
+    "request-response", "gossipsub", "mdns",
 ] }
 libp2p-request-response = { version = "=0.27.0", optional = true, features = [
     "cbor",

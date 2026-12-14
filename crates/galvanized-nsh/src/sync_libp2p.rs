@@ -29,7 +29,7 @@
 //! the try-all-decrypt produces no signal an observer could read.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -38,12 +38,16 @@ use anyhow::{Result, anyhow};
 use keyhive_core::contact_card::ContactCard;
 use libp2p::{
     Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder,
+    core::Endpoint,
     futures::StreamExt,
     gossipsub::{self, MessageAuthenticity},
     identify,
     identity::Keypair,
-    noise, ping,
-    swarm::{NetworkBehaviour, SwarmEvent},
+    mdns, noise, ping,
+    swarm::{
+        self, ConnectionDenied, ConnectionId, NetworkBehaviour, SwarmEvent, THandler,
+        THandlerInEvent, THandlerOutEvent, ToSwarm,
+    },
     tcp, yamux,
 };
 use libp2p_request_response as request_response;
@@ -52,6 +56,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::discovery;
 use crate::sync::ConnectionCard;
+
+use libp2p::swarm::dummy as swarm_dummy;
 
 /// Agent string the identify behaviour advertises for this experiment
 /// transport.
@@ -368,6 +374,142 @@ async fn deliver_discovered(
 }
 
 /// The libp2p-backed transport seam for the peer-to-peer sync layer.
+/// The LAN seed holder: the conditional mDNS behaviour. `Swarm` behaviours
+/// are fixed at construction, and the ruled opt-in posture forbids any
+/// LAN presence while discovery is off — so `spawn` attaches the socket
+/// only when the flag is already on at boot, and a mid-session toggle
+/// takes the socket the next launch (the iroh mDNS `StopsNextLaunch`
+/// precedent); the topic side joins/leaves live.
+struct LanSeeds(Option<mdns::tokio::Behaviour>);
+
+impl std::fmt::Debug for LanSeeds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LanSeeds")
+            .field("attached", &self.0.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl NetworkBehaviour for LanSeeds {
+    type ConnectionHandler = swarm_dummy::ConnectionHandler;
+    type ToSwarm = mdns::Event;
+
+    fn handle_pending_inbound_connection(
+        &mut self,
+        connection_id: ConnectionId,
+        local_addr: &Multiaddr,
+        remote_addr: &Multiaddr,
+    ) -> Result<(), ConnectionDenied> {
+        match &mut self.0 {
+            Some(mdns) => {
+                mdns.handle_pending_inbound_connection(connection_id, local_addr, remote_addr)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn handle_established_inbound_connection(
+        &mut self,
+        connection_id: ConnectionId,
+        peer: PeerId,
+        local_addr: &Multiaddr,
+        remote_addr: &Multiaddr,
+    ) -> Result<THandler<Self>, ConnectionDenied> {
+        match &mut self.0 {
+            Some(mdns) => mdns.handle_established_inbound_connection(
+                connection_id,
+                peer,
+                local_addr,
+                remote_addr,
+            ),
+            None => Ok(swarm_dummy::ConnectionHandler),
+        }
+    }
+
+    fn handle_pending_outbound_connection(
+        &mut self,
+        connection_id: ConnectionId,
+        maybe_peer: Option<PeerId>,
+        addresses: &[Multiaddr],
+        effective_role: Endpoint,
+    ) -> Result<Vec<Multiaddr>, ConnectionDenied> {
+        match &mut self.0 {
+            Some(mdns) => mdns.handle_pending_outbound_connection(
+                connection_id,
+                maybe_peer,
+                addresses,
+                effective_role,
+            ),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn handle_established_outbound_connection(
+        &mut self,
+        connection_id: ConnectionId,
+        peer: PeerId,
+        addr: &Multiaddr,
+        role_override: Endpoint,
+        port_use: libp2p::core::transport::PortUse,
+    ) -> Result<THandler<Self>, ConnectionDenied> {
+        match &mut self.0 {
+            Some(mdns) => mdns.handle_established_outbound_connection(
+                connection_id,
+                peer,
+                addr,
+                role_override,
+                port_use,
+            ),
+            None => Ok(swarm_dummy::ConnectionHandler),
+        }
+    }
+
+    fn on_swarm_event(&mut self, event: swarm::FromSwarm) {
+        if let Some(mdns) = &mut self.0 {
+            mdns.on_swarm_event(event);
+        }
+    }
+
+    fn on_connection_handler_event(
+        &mut self,
+        peer_id: PeerId,
+        connection_id: ConnectionId,
+        event: THandlerOutEvent<Self>,
+    ) {
+        if let Some(mdns) = &mut self.0 {
+            mdns.on_connection_handler_event(peer_id, connection_id, event);
+        } else {
+            match event {}
+        }
+    }
+
+    fn poll(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {
+        match &mut self.0 {
+            Some(mdns) => match mdns.poll(cx) {
+                std::task::Poll::Pending => std::task::Poll::Pending,
+                // mDNS emits GenerateEvent only (verified against mdns
+                // 0.46's source: its only `ToSwarm` outlets are polls
+                // returning `GenerateEvent`), so the forwarding is complete
+                // for the actions the behaviour can actually produce.
+                std::task::Poll::Ready(ToSwarm::GenerateEvent(event)) => {
+                    std::task::Poll::Ready(ToSwarm::GenerateEvent(event))
+                }
+                std::task::Poll::Ready(other) => {
+                    tracing::warn!(
+                        ?other,
+                        "sync_libp2p: mDNS produced an unexpected swarm action"
+                    );
+                    std::task::Poll::Pending
+                }
+            },
+            None => std::task::Poll::Pending,
+        }
+    }
+}
+
 #[derive(NetworkBehaviour)]
 struct Behaviour {
     /// Liveness rounds over established connections.
@@ -378,10 +520,12 @@ struct Behaviour {
     contacts: request_response::cbor::Behaviour<ExchangeRequest, ExchangeResponse>,
     /// The sealed-frame discovery topic (gossipsub).
     discovery: gossipsub::Behaviour,
+    /// The LAN seed holder (conditional mDNS, 003/013 posture).
+    lan_seeds: LanSeeds,
 }
 
 impl Behaviour {
-    fn new(keypair: &Keypair, discovery: gossipsub::Behaviour) -> Self {
+    fn new(keypair: &Keypair, discovery: gossipsub::Behaviour, lan_seeds: LanSeeds) -> Self {
         Self {
             ping: ping::Behaviour::new(ping::Config::new()),
             identify: identify::Behaviour::new(identify::Config::new(
@@ -393,6 +537,7 @@ impl Behaviour {
                 request_response::Config::default(),
             ),
             discovery,
+            lan_seeds,
         }
     }
 }
@@ -547,13 +692,14 @@ impl Handle {
 pub(crate) async fn spawn(
     transport_id_seed: [u8; 32],
     handlers: Handlers,
+    lan_seeds: bool,
     on_connected: mpsc::Sender<PeerId>,
     on_disconnected: mpsc::Sender<PeerId>,
 ) -> Result<Handle> {
     let keypair = Keypair::ed25519_from_bytes(transport_id_seed)
         .map_err(|e| anyhow!("sync_libp2p: transport id seed rejected: {e}"))?;
     let peer_id = PeerId::from(keypair.public());
-    let mut swarm = build_swarm(keypair)?;
+    let mut swarm = build_swarm(keypair, lan_seeds)?;
     swarm
         .listen_on("/ip4/127.0.0.1/tcp/0".parse::<Multiaddr>()?)
         .map_err(|e| anyhow!("sync_libp2p: listen failed: {e}"))?;
@@ -580,6 +726,12 @@ pub(crate) async fn spawn(
         // reuse the connection instead of re-dialing (the swarm refuses a
         // re-dial to an already-connected address).
         let mut address_book: HashMap<Multiaddr, PeerId> = HashMap::new();
+        // The driver's view of the discovery topic (join/leave set it; the
+        // LAN seed dials only matter while it is up).
+        let mut discovery_subscribed = false;
+        // LAN addresses already attempted as mesh seeds (until they expire
+        // from mDNS or drop, then re-attempting is correct again).
+        let mut lan_dialed: HashSet<Multiaddr> = HashSet::new();
 
         loop {
             tokio::select! {
@@ -616,8 +768,46 @@ pub(crate) async fn spawn(
                         } => {
                             tracing::info!(peer = %peer_id, "sync_libp2p: peer disconnected");
                             address_book.remove(endpoint.get_remote_address());
+                            lan_dialed.remove(endpoint.get_remote_address());
                             if on_disconnected.send(peer_id).await.is_err() {
                                 tracing::warn!("sync_libp2p: disconnected channel closed");
+                            }
+                        }
+                        SwarmEvent::Behaviour(BehaviourEvent::LanSeeds(mdns::Event::Discovered(
+                            peers,
+                        ))) => {
+                            // LAN seeds (003/013 posture): they only matter
+                            // once the discovery topic is joined; discovered
+                            // addresses become mesh dials — once each, until
+                            // they expire or the connection drops.
+                            if discovery_subscribed {
+                                for (peer_id, addr) in peers {
+                                    if address_book.contains_key(&addr)
+                                        || lan_dialed.contains(&addr)
+                                    {
+                                        continue;
+                                    }
+                                    tracing::debug!(
+                                        peer = %peer_id,
+                                        seed = %addr,
+                                        "sync_libp2p: lan seed discovered"
+                                    );
+                                    lan_dialed.insert(addr.clone());
+                                    if let Err(e) = swarm.dial(addr.clone()) {
+                                        tracing::warn!(
+                                            seed = %addr,
+                                            error = %e,
+                                            "sync_libp2p: lan seed dial failed"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        SwarmEvent::Behaviour(BehaviourEvent::LanSeeds(mdns::Event::Expired(
+                            peers,
+                        ))) => {
+                            for (_peer_id, addr) in peers {
+                                lan_dialed.remove(&addr);
                             }
                         }
                         SwarmEvent::Behaviour(BehaviourEvent::Ping(event)) => {
@@ -760,15 +950,18 @@ pub(crate) async fn spawn(
                             }
                         }
                         Command::JoinDiscovery(bootstrap) => {
-                            if let Err(e) = swarm
+                            match swarm
                                 .behaviour_mut()
                                 .discovery
                                 .subscribe(&gossipsub::IdentTopic::new(DISCOVERY_TOPIC))
                             {
-                                tracing::warn!(
-                                    error = %e,
-                                    "sync_libp2p: discovery topic subscribe failed"
-                                );
+                                Ok(_) => discovery_subscribed = true,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %e,
+                                        "sync_libp2p: discovery topic subscribe failed"
+                                    );
+                                }
                             }
                             for seed in bootstrap.seeds() {
                                 if let Err(e) = swarm.dial(seed.clone()) {
@@ -791,6 +984,7 @@ pub(crate) async fn spawn(
                                     "sync_libp2p: discovery topic unsubscribe failed"
                                 );
                             }
+                            discovery_subscribed = false;
                         }
                         Command::PublishDiscovery(frame, reply) => {
                             let published = swarm
@@ -933,7 +1127,7 @@ pub(crate) fn transport_id_of_seed(seed: [u8; 32]) -> Option<PeerId> {
         .map(|keypair| PeerId::from(keypair.public()))
 }
 
-fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
+fn build_swarm(keypair: Keypair, lan_seeds: bool) -> Result<Swarm<Behaviour>> {
     // The discovery topic's messages carry the swarm's transport id as their
     // author (Signed): the mesh sees which location sent which sealed frame —
     // a location id by the ruled model, never the Keyhive identity.
@@ -944,6 +1138,20 @@ fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
             .map_err(|e| anyhow!("sync_libp2p: gossipsub config: {e}"))?,
     )
     .map_err(|e| anyhow!("sync_libp2p: gossipsub behaviour: {e}"))?;
+    // LAN seed acquisition (003/013 posture): the mDNS socket attaches only
+    // when the opt-in flag is already on at boot; a mid-session toggle takes
+    // the socket the next launch (behaviours are fixed at construction)
+    // while the topic side joins/leaves live. Attach failure fails the
+    // spawn, which the boot logs and continues on iroh from.
+    let local_peer_id = PeerId::from(keypair.public());
+    let lan_mdns = if lan_seeds {
+        Some(
+            mdns::tokio::Behaviour::new(mdns::Config::default(), local_peer_id)
+                .map_err(|e| anyhow!("sync_libp2p: mDNS attach failed: {e}"))?,
+        )
+    } else {
+        None
+    };
     Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
@@ -951,7 +1159,7 @@ fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
             noise::Config::new,
             yamux::Config::default,
         )?
-        .with_behaviour(|keypair| Behaviour::new(keypair, discovery))?
+        .with_behaviour(|keypair| Behaviour::new(keypair, discovery, LanSeeds(lan_mdns)))?
         // The builder's default idle timeout is ZERO: an idle connection
         // (no active substreams — exactly the state after a done contacts
         // exchange) shuts down immediately, racing the requestor's response
@@ -1006,6 +1214,7 @@ mod tests {
                 contacts: echo_responder(),
                 discovery: noop_discovery(),
             },
+            false,
             a_up_tx,
             a_down_tx,
         )
@@ -1017,6 +1226,7 @@ mod tests {
                 contacts: echo_responder(),
                 discovery: noop_discovery(),
             },
+            false,
             b_up_tx,
             b_down_tx,
         )
@@ -1075,6 +1285,7 @@ mod tests {
                 contacts: echo_responder(),
                 discovery: noop_discovery(),
             },
+            false,
             up_tx,
             down_tx,
         )
@@ -1137,6 +1348,7 @@ mod tests {
                 contacts: contacts_responder(a_keyhive.hive(), line_a.clone(), a_lines_tx),
                 discovery: noop_discovery(),
             },
+            false,
             a_up_tx,
             a_down_tx,
         )
@@ -1148,6 +1360,7 @@ mod tests {
                 contacts: contacts_responder(b_keyhive.hive(), line_b, b_lines_tx),
                 discovery: noop_discovery(),
             },
+            false,
             b_up_tx,
             b_down_tx,
         )
@@ -1390,6 +1603,7 @@ mod tests {
                     known_a,
                 ),
             },
+            false,
             a_up_tx,
             a_down_tx,
         )
@@ -1407,6 +1621,7 @@ mod tests {
                     known_b,
                 ),
             },
+            false,
             b_up_tx,
             b_down_tx,
         )
@@ -1546,5 +1761,175 @@ mod tests {
                 .is_err(),
             "a foreign or tampered response must stay dark"
         );
+    }
+
+    /// Run explicitly on a machine on a real network with multicast
+    /// (the iroh LAN test's twin):
+    /// `cargo test -p galvanized-nsh discovery_lan -- --ignored --nocapture`.
+    ///
+    /// No explicit seeds or dials: both transports spawn with LAN seeding
+    /// on, join the topic with empty strategies, and the mDNS-discovered
+    /// addresses are what forms the mesh — after which the sealed query and
+    /// response flow exactly as the headless test proves.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs real multicast on the LAN; run explicitly with --ignored"]
+    async fn discovery_lan_mdns_seeds_the_mesh() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .try_init();
+        let (a_keyhive, a_signer) = crate::keyhive::KeyhiveHandle::create()
+            .await
+            .map_err(|e| anyhow!("identity-1 mint failed: {e}"))
+            .unwrap();
+        let (b_keyhive, b_signer) = crate::keyhive::KeyhiveHandle::create()
+            .await
+            .map_err(|e| anyhow!("identity-2 mint failed: {e}"))
+            .unwrap();
+        let a_id = identity_hex(a_signer);
+        let b_id = identity_hex(b_signer);
+        let line_a = line_for(&a_keyhive.hive());
+        let line_b = line_for(&b_keyhive.hive());
+
+        let (a_lines_tx, mut a_lines_rx) = mpsc::channel(16);
+        let (b_lines_tx, mut b_lines_rx) = mpsc::channel(16);
+        let (a_up_tx, mut a_up_rx) = mpsc::channel(16);
+        let (a_down_tx, _a_down_rx) = mpsc::channel(16);
+        let (b_up_tx, mut b_up_rx) = mpsc::channel(16);
+        let (b_down_tx, _b_down_rx) = mpsc::channel(16);
+
+        let known_a: Arc<dyn Fn() -> Vec<(String, [u8; 32])> + Send + Sync> = Arc::new({
+            let b_id = b_id.clone();
+            let b_id_for_entry = b_id.clone();
+            move || {
+                vec![(
+                    b_id_for_entry.clone(),
+                    discovery::identity_bytes(&b_id).unwrap(),
+                )]
+            }
+        });
+        let known_b: Arc<dyn Fn() -> Vec<(String, [u8; 32])> + Send + Sync> = Arc::new({
+            let a_id = a_id.clone();
+            let a_id_for_entry = a_id.clone();
+            move || {
+                vec![(
+                    a_id_for_entry.clone(),
+                    discovery::identity_bytes(&a_id).unwrap(),
+                )]
+            }
+        });
+        let legs_a: Arc<dyn Fn() -> std::collections::BTreeMap<String, Vec<u8>> + Send + Sync> =
+            Arc::new({
+                let line_a = line_a.clone();
+                move || {
+                    std::collections::BTreeMap::from([(
+                        discovery::IROH_LEG.to_owned(),
+                        discovery::iroh_leg(&line_a).unwrap(),
+                    )])
+                }
+            });
+        let legs_b: Arc<dyn Fn() -> std::collections::BTreeMap<String, Vec<u8>> + Send + Sync> =
+            Arc::new({
+                let line_b = line_b.clone();
+                move || {
+                    std::collections::BTreeMap::from([(
+                        discovery::IROH_LEG.to_owned(),
+                        discovery::iroh_leg(&line_b).unwrap(),
+                    )])
+                }
+            });
+
+        let a = spawn(
+            [1u8; 32],
+            Handlers {
+                contacts: refusing_contacts(),
+                discovery: discovery_responder(
+                    a_signer,
+                    a_keyhive.hive(),
+                    legs_a,
+                    a_lines_tx,
+                    known_a,
+                ),
+            },
+            true,
+            a_up_tx,
+            a_down_tx,
+        )
+        .await
+        .expect("sync_libp2p: spawn a");
+        let b = spawn(
+            [2u8; 32],
+            Handlers {
+                contacts: refusing_contacts(),
+                discovery: discovery_responder(
+                    b_signer,
+                    b_keyhive.hive(),
+                    legs_b,
+                    b_lines_tx,
+                    known_b,
+                ),
+            },
+            true,
+            b_up_tx,
+            b_down_tx,
+        )
+        .await
+        .expect("sync_libp2p: spawn b");
+
+        // Both join with empty strategies: mDNS is the seed source.
+        a.join_discovery(Box::new(KnownAddresses(Vec::new())))
+            .await
+            .expect("sync_libp2p: join discovery (a)");
+        b.join_discovery(Box::new(KnownAddresses(Vec::new())))
+            .await
+            .expect("sync_libp2p: join discovery (b)");
+
+        // The mesh forms through the mDNS-discovered addresses; both sides
+        // see the connection.
+        let a_sees = tokio::time::timeout(Duration::from_secs(60), a_up_rx.recv())
+            .await
+            .expect("sync_libp2p: a never saw the lan seed connect")
+            .expect("channel open");
+        let b_sees = tokio::time::timeout(Duration::from_secs(60), b_up_rx.recv())
+            .await
+            .expect("sync_libp2p: b never saw the lan seed connect")
+            .expect("channel open");
+        assert_eq!(a_sees, b.peer_id());
+        assert_eq!(b_sees, a.peer_id());
+
+        // The sealed exchange flows over the seeded mesh: A's line reaches
+        // B, and B's response line comes back.
+        let our_legs = std::collections::BTreeMap::from([(
+            discovery::IROH_LEG.to_owned(),
+            discovery::iroh_leg(&line_a).unwrap(),
+        )]);
+        let known: [(String, [u8; 32]); 1] =
+            [(b_id.clone(), discovery::identity_bytes(&b_id).unwrap())];
+        let frames = discovery::queries(
+            &a_keyhive.hive(),
+            &a_signer,
+            &identity_hex(a_signer),
+            &our_legs,
+            &known,
+        )
+        .await
+        .expect("discovery: query build");
+        let frame = frames
+            .into_iter()
+            .next()
+            .expect("discovery: one known contact, one frame")
+            .expect("seal b's query");
+        a.publish_discovery(frame)
+            .await
+            .expect("sync_libp2p: publish over the lan-seeded mesh");
+        let b_learned = tokio::time::timeout(EXCHANGE_TIMEOUT, b_lines_rx.recv())
+            .await
+            .expect("sync_libp2p: b never received a's line")
+            .expect("channel open");
+        assert_eq!(b_learned.keyhive_id, a_id, "b learned a's fresh line");
+        let a_learned = tokio::time::timeout(EXCHANGE_TIMEOUT, a_lines_rx.recv())
+            .await
+            .expect("sync_libp2p: a never received b's line")
+            .expect("channel open");
+        assert_eq!(a_learned.keyhive_id, b_id, "a learned b's fresh line");
     }
 }
