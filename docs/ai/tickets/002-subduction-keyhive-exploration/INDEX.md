@@ -49,6 +49,7 @@ separately.
 | 010 | Iroh bandwidth telemetry: per-protocol, per-peer bytes readable on-device | REFINED (Nick ruled Q1–Q4 + latency in chat 2026-12-10: per-contact rows with rates+totals, per-connection wire-bytes keyed by ALPN, 1 s tick + 60-sample sparkline, galvanized-nsh scope, RTT from `PathStats.rtt`; scope from the docs-verified iroh 1.5.0 API investigation same day) | 003 |
 | 011 | Change a vault's password | REFINED (all 3 questions ruled in chat 2026-12-11: fresh salt per change; returns a new migrated `UnlockedVault` with explicit caller swap; strength prompt deferred; ready to pick up — 008's remaining multi-peer smoke is not a hard dependency) | 008 |
 | 012 | Vault password recovery (forgotten password) | REFINED (mechanism ruled 2026-12-11: in-row dual seal + exported kit, both enveloping the full `VaultPayload` under a rendered random recovery phrase, ≥6-word entropy floor; password-gated minting, kits are permanent escrow, password change orthogonal to recovery; one non-blocking impl-time check — stale-archive CGKA semantics in keyhive-core; ready after 011) | 011 |
+| 013 | libp2p experiment in galvanized-nsh (alternative peer-to-peer transport; revisit vehicle for 003/004's tabled discovery) | DRAFT — privacy/identity-shaped: Q2 (identity mapping) rules before implementation | 003 |
 
 > Note: the brainstorm ticket formerly `004-domain-modeling.md` was
 > renumbered to `009-domain-modeling.md` on 2026-12-10 to clear the arc's
@@ -70,6 +71,7 @@ graph TD
     T10[010: iroh bandwidth telemetry]
     T11[011: change vault password]
     T12[012: vault password recovery]
+    T13[013: libp2p experiment in galvanized-nsh]
 
     T1 --> T2
     T1 --> T3
@@ -85,6 +87,7 @@ graph TD
     T3 --> T10
     T8 --> T11
     T11 --> T12
+    T3 --> T13
 ```
 
 ## Relationship to other arcs
