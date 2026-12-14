@@ -3529,6 +3529,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "galvanized-domain"
+version = "0.1.0"
+
+[[package]]
 name = "galvanized-nsh"
 version = "0.1.0"
 dependencies = [

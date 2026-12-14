@@ -4,6 +4,7 @@ members = [
     "crates/app-galvanized",
     "crates/galvanized-cap",
     "crates/galvanized-core",
+    "crates/galvanized-domain",
     "crates/galvanized-nsh",
     "crates/galvanized-store",
     "crates/galvanized-vault",
