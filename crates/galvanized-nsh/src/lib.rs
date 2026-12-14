@@ -443,6 +443,56 @@ fn spawn_session_boot(
                     }
                 }
 
+                // The parallel libp2p transport (ticket 013: parallel seam,
+                // ruled 2026-12-13): behind the crate feature, bind the
+                // persisted transport id — first boot mints one like the
+                // endpoint secret — and run the second transport beside the
+                // iroh endpoint. Bind failures are not fatal: relay, cards
+                // and sync all keep working on iroh.
+                #[cfg(feature = "libp2p")]
+                {
+                    let (libp2p_seed, libp2p_changed) =
+                        crate::sync_libp2p::resolve_libp2p_secret(&mut session);
+                    let (up_tx, mut up_rx) = tokio::sync::mpsc::channel(16);
+                    let (down_tx, mut down_rx) = tokio::sync::mpsc::channel(16);
+                    match crate::sync_libp2p::spawn(libp2p_seed, up_tx, down_tx).await {
+                        Ok(transport) => {
+                            tracing::info!(peer = %transport.peer_id(), "sync_libp2p: online");
+                            // Connection events stay visible without touching
+                            // the iroh-keyed UI state (these are libp2p peer
+                            // ids, not keyhive identities; the directory
+                            // bridge becomes transport-aware in a later
+                            // slice).
+                            spawn_detached(async move {
+                                while let Some(peer) = up_rx.recv().await {
+                                    tracing::debug!(%peer, "sync_libp2p: peer connected");
+                                }
+                            });
+                            spawn_detached(async move {
+                                while let Some(peer) = down_rx.recv().await {
+                                    tracing::debug!(%peer, "sync_libp2p: peer disconnected");
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                "sync_libp2p: transport bind failed (continuing on iroh)"
+                            );
+                        }
+                    }
+                    // Same durability bar as the endpoint secret above: a
+                    // quick exit must not silently rotate the transport id.
+                    if libp2p_changed {
+                        let archive = handle.archive_snapshot().await.unwrap_or_default();
+                        if let Err(e) = session.store_snapshot(&archive).await {
+                            error_msg.set(Some(format!(
+                                "vault: persisting the libp2p transport id failed: {e}"
+                            )));
+                        }
+                    }
+                }
+
                 // Live-sync receiver (ticket 004): when the
                 // RemoteHeadsObserver fires (a remote peer pushed new data),
                 // re-fetch the touched document and CRDT-merge it — never

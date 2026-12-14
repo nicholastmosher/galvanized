@@ -182,6 +182,37 @@ fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
         .build())
 }
 
+/// Resolve the transport id this launch binds — the iroh twin of
+/// `crate::resolve_endpoint_secret` (ticket 013, ruled 2026-12-13): a queued
+/// rotation promotes here (clearing `libp2p_next`), a first boot mints a
+/// fresh, independently generated key and records it — the transport id is
+/// never derived from the Keyhive identity — otherwise the stored id binds
+/// unchanged. The bool reports whether the session payload changed, so the
+/// caller re-seals the row (`store_snapshot`) and makes the change durable.
+pub(crate) fn resolve_libp2p_secret(
+    session: &mut galvanized_vault::UnlockedVault,
+) -> ([u8; 32], bool) {
+    let mut changed = false;
+    let secret = match session.libp2p_next() {
+        Some(queued) => {
+            session.record_libp2p_secret(queued);
+            changed = true;
+            queued
+        }
+        None => match session.libp2p_secret() {
+            Some(current) => current,
+            None => {
+                let mut fresh = [0u8; 32];
+                rand_0_8_5::Rng::fill(&mut rand_0_8_5::rngs::OsRng, &mut fresh);
+                session.record_libp2p_secret(fresh);
+                changed = true;
+                fresh
+            }
+        },
+    };
+    (secret, changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +284,65 @@ mod tests {
         let c = spawn_with([9u8; 32]).await;
         assert_eq!(a.peer_id(), b.peer_id(), "same seed, same transport id");
         assert_ne!(a.peer_id(), c.peer_id(), "different seed, different id");
+    }
+
+    #[tokio::test]
+    async fn transport_id_mints_promotes_and_binds_unchanged() {
+        // The boot lifecycle of the ruled transport id: mint on first use,
+        // bind the stored id unchanged on later boots, and promote a queued
+        // rotation — the same shape as the endpoint secret's lifecycle.
+        async fn unlocked_session(
+            path: &std::path::Path,
+            id: &str,
+        ) -> galvanized_vault::UnlockedVault {
+            let vault = galvanized_vault::Vault::open(path).await.unwrap();
+            vault
+                .unlock(id, "correct horse battery staple")
+                .await
+                .unwrap()
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vaults.sqlite");
+        let vault = galvanized_vault::Vault::open(&path).await.unwrap();
+        for id in ["identity-1", "identity-2"] {
+            vault
+                .create(
+                    id,
+                    "correct horse battery staple",
+                    &galvanized_vault::VaultPayload {
+                        signer_key: [7u8; 32],
+                        archive: b"archive".to_vec(),
+                        namestore_doc: None,
+                        directory_doc: None,
+                        endpoint_secret: None,
+                        endpoint_next: None,
+                        libp2p_secret: None,
+                        libp2p_next: None,
+                        lan_discovery: false,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        let mut session = unlocked_session(&path, "identity-1").await;
+        let (first_seed, first_changed) = super::resolve_libp2p_secret(&mut session);
+        assert!(first_changed);
+        assert_eq!(session.libp2p_secret(), Some(first_seed));
+
+        let mut other = unlocked_session(&path, "identity-2").await;
+        let (other_seed, other_changed) = super::resolve_libp2p_secret(&mut other);
+        assert!(other_changed);
+        assert_ne!(first_seed, other_seed, "mints are independently generated");
+
+        let (bound, changed) = super::resolve_libp2p_secret(&mut session);
+        assert_eq!(bound, first_seed, "the stored id binds unchanged");
+        assert!(!changed);
+
+        session.request_libp2p_rotation([5u8; 32]);
+        let (promoted, promoted_changed) = super::resolve_libp2p_secret(&mut session);
+        assert_eq!(promoted, [5u8; 32]);
+        assert!(promoted_changed);
+        assert_eq!(session.libp2p_next(), None);
     }
 }
