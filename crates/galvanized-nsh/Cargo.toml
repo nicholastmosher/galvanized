@@ -16,6 +16,7 @@ nsh-core = "0.8.1"
 env_logger = "0.11"
 automerge.workspace = true
 autosurgeon.workspace = true
+galvanized-domain = { workspace = true }
 galvanized-store = { workspace = true }
 galvanized-vault = { workspace = true }
 subduction_redb_storage = "0.6"

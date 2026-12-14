@@ -1,11 +1,14 @@
 # 014 — Hexagonal architecture for Galvanized's p2p core (research + recommendation)
 
-**Status:** DRAFT
+**Status:** IN_PROGRESS (design ruled 2026-12-13 — the four answers below,
+verbatim; implementation runs in this ticket, contacts-first. Nick,
+same chat: "Making the ticket was not the full work, it was just the
+scoping part"; "We will not close this ticket until the work for it is
+implemented")
 **Depends on:** 002/003 (iroh `ProtocolHandler` — landed; the transport seam this
 research frames); pairs with 002/013 (libp2p experiment — this research
 describes the port shape that experiment would build against)
-**Blocks:** — (nothing filed; if Nick adopts the direction it would seed the
-pending `ARCHITECTURE.md` refresh and possible extraction follow-ons)
+**Blocks:** — (none; the work is scoped and implemented in this ticket)
 
 ## Why
 
@@ -315,6 +318,35 @@ Mapping table (web shape → galvanized p2p):
    the dependency rule; whichever Nick picks goes into the
    `ARCHITECTURE.md` refresh.
 
+### Nick's rulings (chat, 2026-12-13) — verbatim, recorded in `DECISIONS.md`
+
+1. "Option B" — substrate below the domain: sync and CRDT convergence keep
+   running beneath the domain as a self-directed adapter (as Subduction
+   effectively does today), surfacing *results* to the domain
+   domain (materialized documents, grant/heads events); app-level peer
+   flows (`galvanized/contacts/0`, the 003-arc share side-channel) go through
+   domain ports.
+ 2. "Confirmed, opportunistically starting with Contacts" — the adoption
+    stance (Q2): ports-and-adapters vocabulary, incremental extraction of
+    the nsh-stack seams, no rewrite; the first extraction target is the
+    Contacts seam (the `galvanized-domain/src/contacts.rs` sketch and its
+    consumer surfaces), ahead of general opportunistic pass-bys.
+ 3. "Let's wait on PeerTransport until after the libp2p experiment" — no
+    `PeerTransport`-style port until 002/013 demonstrates value (ports at
+    the second consumer; YAGNI).
+ 4. "Adapters depend on the domain crate, the domain crate depends on none
+    of them" — port traits live in the `galvanized-domain` crate; the
+    Q4 choice goes into the pending `ARCHITECTURE.md` refresh.
+
+ And the same chat brought the ticket's disposition ruling, verbatim:
+ "Making the ticket was not the full work, it was just the scoping part";
+ "We will not close this ticket until the work for it is implemented".
+ Ticket 014 is therefore the scoping *and* implementation unit: it stays
+ open (arc root, `IN_PROGRESS`) until the work lands — implementation
+ starts with Contacts. Rationale, anchors and the distilled pattern facts
+ live in `014-hexagonal-architecture-p2p.md` (arc root) and
+ `docs/ai/knowledge/hexarch/`.
+
 ## Verification
 
 - **EXECUTED:** fetched and read the full guide at
@@ -337,6 +369,24 @@ Mapping table (web shape → galvanized p2p):
   *local* rust-libp2p checkout at `b8c3b282` (2022-09-05, pre-0.5×-era) —
   treat §"Design" point 4's libp2p shape as RELAYED and re-verify against
   the libp2p version 002/013 actually adopts.
-- **NOT RUN:** no builds/tests — this ticket changed no code. Any follow-on
+- **NOT RUN:** no builds/tests — no code changed at filing. Any follow-on
   implementation is its own verification subject (`cargo fmt`/`clippy`/`test`
   for touched crates + the standing headless restart tests of 002/008).
+- **Progress 2026-12-13 (slice 1 — contacts-first, after the rulings).**
+  EXECUTED: `cargo fmt -p galvanized-domain -p galvanized-nsh`; `cargo
+  clippy -p galvanized-domain -p galvanized-nsh --all-targets` (compiles;
+  the printed warnings are pre-existing and outside the touched modules);
+  `cargo test -p galvanized-domain` (**4/4** — the new domain tests);
+  `cargo test -p galvanized-nsh directory` (**10/10** — the directory
+  round-trips + `namestore_and_directory_persist_across_restart`, which
+  boots the full stack through the adapter). The extraction: the contact
+  model + the `DirectoryStore` port + validation logic now live in
+  `galvanized-domain/src/contacts.rs` (the crate's only deps are serde /
+  serde_json / thiserror — substrate-free per Q4); `galvanized-nsh/src/
+  directory.rs` is the adapter implementing the port (schema, automerge
+  operations, reactive binding; call sites keep compiling via re-exports).
+  The substrate vocabulary left the domain error type:
+  `DirectoryError::Automerge` became `DirectoryError::Storage`, and the
+  non-directory-document upsert test follows it. The ruled shape holds:
+  types + port live in the domain; reactive re-hydration and the sync-side
+  merge stayed with the adapter (decision B).

@@ -114,6 +114,7 @@ gpui_util = { package = "gpui-pre-util", version = "=0.3.8" }
 # csh-demo = { path = "crates/csh-demo" }
 galvanized-cap = { path = "crates/galvanized-cap" }
 galvanized-core = { path = "crates/galvanized-core" }
+galvanized-domain = { path = "crates/galvanized-domain" }
 galvanized-store = { path = "crates/galvanized-store" }
 galvanized-vault = { path = "crates/galvanized-vault" }
 plugin-automerge = { path = "crates/plugin-automerge" }

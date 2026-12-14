@@ -3689,6 +3689,11 @@ dependencies = [
 [[package]]
 name = "galvanized-domain"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+]
 
 [[package]]
 name = "galvanized-nsh"
@@ -3707,6 +3712,7 @@ dependencies = [
  "env_logger",
  "future_form",
  "futures",
+ "galvanized-domain",
  "galvanized-store",
  "galvanized-vault",
  "hex",

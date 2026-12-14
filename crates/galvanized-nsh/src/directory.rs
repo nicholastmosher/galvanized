@@ -42,10 +42,19 @@
 //! per request (`shares::PendingShare`); the dial sweep redelivers them
 //! and clears the entries on success. `read` is field-tolerant: v3 / v4
 //! documents adopt unchanged and the new fields hydrate as `None` / empty.
+//!
+//! The contact model and the address-book port live in the domain crate
+//! (`galvanized_domain::contacts`, re-exported here); this module is the
+//! adapter: the document schema, the automerge operations, and the
+//! reactive binding implementing the domain's `DirectoryStore` port.
 
-use automerge::{Automerge, ObjType, ReadDoc, transaction::Transactable};
+use automerge::{transaction::Transactable, Automerge, ObjType, ReadDoc};
 
 use crate::doc_binding::AnchoredDoc;
+pub use galvanized_domain::contacts::{
+    validate_identity_hex, ContactRecord, DirectoryData, DirectoryError, DirectoryStore,
+    PendingShare,
+};
 use nsh_core::prelude::*;
 
 /// The root key under which the directory data lives. Contains `/`-free
@@ -55,85 +64,9 @@ pub const DIRECTORY_KEY: &str = "galvanized.directory";
 /// The schema marker stored under the directory map.
 const SCHEMA: u64 = 5;
 
-/// One share request saved for a contact, not delivered yet: the dial
-/// sweep redelivers it and clears the entry on success. `access` carries
-/// the granted level's wire tag (`shares::ACCESS_TAGS`, never `none`) and
-/// `doc_anchor` the anchored document (`automerge:<bs58check>`) exactly
-/// as the request frame does.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct PendingShare {
-    /// Idempotency id of the request frame this entry stands for.
-    pub invite_id: String,
-    /// The anchored document the frame invites the contact to hold.
-    pub doc_anchor: String,
-    /// The granted access level's wire tag.
-    pub access: String,
-}
-
-/// One durable contact record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContactRecord {
-    /// The contact's identity (Ed25519 verifying key, hex — the keyhive
-    /// `IndividualId` the hive knows).
-    pub identity_hex: String,
-    /// The peer's ticket (the combined contact/connection card, base32 —
-    /// `ConnectionCard` with their Keyhive ID + endpoint line): the last
-    /// pasted ticket, or the line their exchange/redial delivered (ticket
-    /// 003 item C — every introduction now trades lines symmetrically).
-    pub ticket: Option<String>,
-    /// An optional display name.
-    pub display_name: Option<String>,
-    /// An optional petname: the name this user calls the contact by (a
-    /// record field, not an Onomancy pin — the record carries no document
-    /// anchor of its own; petname → display name → short key is the row
-    /// fallback order).
-    pub petname: Option<String>,
-    /// Private contact metadata — phone. Never synchronized to peers: the
-    /// directory doc's CGKA group is the owner alone.
-    pub phone: Option<String>,
-    /// Private contact metadata — email.
-    pub email: Option<String>,
-    /// Private contact metadata — freeform notes.
-    pub notes: Option<String>,
-    /// The share requests saved for this contact and not delivered yet.
-    /// `None` leaves the stored entries untouched on an upsert (the same
-    /// keep semantics as every other field); `Some(entries)` replaces
-    /// them — `Some(vec![])` clears.
-    pub pending_shares: Option<Vec<PendingShare>>,
-}
-
-impl ContactRecord {
-    /// An all-fields-absent record: the upsert keeps every existing field
-    /// the caller does not set explicitly (ticket 003/002 upsert semantics).
-    #[must_use]
-    pub fn empty(identity_hex: impl Into<String>) -> Self {
-        Self {
-            identity_hex: identity_hex.into(),
-            ticket: None,
-            display_name: None,
-            petname: None,
-            phone: None,
-            email: None,
-            notes: None,
-            pending_shares: None,
-        }
-    }
-}
-
-/// Why a directory write failed.
-#[derive(Debug, thiserror::Error)]
-pub enum DirectoryError {
-    /// The directory document is not bound yet (boot has not minted or
-    /// adopted it).
-    #[error("the directory document is not ready yet")]
-    NotReady,
-    /// An Automerge operation failed.
-    #[error("automerge error: {0}")]
-    Automerge(String),
-    /// The record was malformed (e.g. no identity).
-    #[error("invalid contact record: {0}")]
-    InvalidRecord(String),
-}
+// The contact model and the `DirectoryStore` port live in the domain
+// (`galvanized_domain::contacts`); this module is the adapter over the
+// sealed, synced directory document.
 
 /// The initial directory document content, bound to `namestore_hex`. The
 /// namestore anchor lives here so the app keeps ONE pointer record (the
@@ -144,25 +77,15 @@ pub fn initial_doc(namestore_hex: &str) -> Result<Automerge, DirectoryError> {
     let mut tx = doc.transaction();
     let directory = tx
         .put_object(automerge::ROOT, DIRECTORY_KEY, ObjType::Map)
-        .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+        .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     tx.put(&directory, "schema", SCHEMA)
-        .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+        .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     tx.put(&directory, "namestore", namestore_hex)
-        .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+        .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     tx.put_object(&directory, "contacts", ObjType::Map)
-        .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+        .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     tx.commit();
     Ok(doc)
-}
-
-/// What the directory document holds, read tolerantly (missing pieces are
-/// `None`/empty — the caller surfaces anomalies).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DirectoryData {
-    /// The namestore document id (hex), when recorded.
-    pub namestore_hex: Option<String>,
-    /// The contact records, sorted by identity hex.
-    pub contacts: Vec<ContactRecord>,
 }
 
 /// Read the directory data out of a document.
@@ -236,15 +159,11 @@ pub fn read(doc: &Automerge) -> DirectoryData {
 /// connection card survives re-adding the contact from a plain contact
 /// card).
 pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(), DirectoryError> {
-    if record.identity_hex.is_empty() {
-        return Err(DirectoryError::InvalidRecord(
-            "contact record has no identity".to_string(),
-        ));
-    }
+    record.validate()?;
     let directory = match doc.get(automerge::ROOT, DIRECTORY_KEY) {
         Ok(Some((automerge::Value::Object(_), directory))) => directory,
         _ => {
-            return Err(DirectoryError::InvalidRecord(
+            return Err(DirectoryError::Storage(
                 "document has no directory map (not a directory document?)".to_string(),
             ));
         }
@@ -255,7 +174,7 @@ pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(),
             let mut tx = doc.transaction();
             let contacts = tx
                 .put_object(&directory, "contacts", ObjType::Map)
-                .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+                .map_err(|e| DirectoryError::Storage(e.to_string()))?;
             tx.commit();
             contacts
         }
@@ -265,31 +184,31 @@ pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(),
         Ok(Some((automerge::Value::Object(_), contact))) => contact,
         _ => tx
             .put_object(&contacts, &record.identity_hex, ObjType::Map)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?,
+            .map_err(|e| DirectoryError::Storage(e.to_string()))?,
     };
     if let Some(ticket) = &record.ticket {
         tx.put(&contact, "ticket", ticket)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+            .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     }
     if let Some(name) = &record.display_name {
         tx.put(&contact, "name", name)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+            .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     }
     if let Some(petname) = &record.petname {
         tx.put(&contact, "petname", petname)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+            .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     }
     if let Some(phone) = &record.phone {
         tx.put(&contact, "phone", phone)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+            .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     }
     if let Some(email) = &record.email {
         tx.put(&contact, "email", email)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+            .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     }
     if let Some(notes) = &record.notes {
         tx.put(&contact, "notes", notes)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+            .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     }
     // The pending-shares list rides one JSON scalar: single-writer
     // last-write-wins keeps the upsert-keep semantics trivial (`None` =
@@ -297,9 +216,9 @@ pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(),
     // share-save / dial-delivery flows.
     if let Some(pending) = &record.pending_shares {
         let json =
-            serde_json::to_string(pending).map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+            serde_json::to_string(pending).map_err(|e| DirectoryError::Storage(e.to_string()))?;
         tx.put(&contact, "pending_shares", json)
-            .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+            .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     }
     tx.commit();
     Ok(())
@@ -309,15 +228,11 @@ pub fn upsert_contact(doc: &mut Automerge, record: &ContactRecord) -> Result<(),
 /// identity is absent (idempotent removal — the Remove Contact flow calls
 /// it after revoking grants).
 pub fn remove_contact(doc: &mut Automerge, identity_hex: &str) -> Result<(), DirectoryError> {
-    if identity_hex.is_empty() {
-        return Err(DirectoryError::InvalidRecord(
-            "contact record has no identity".to_string(),
-        ));
-    }
+    validate_identity_hex(identity_hex)?;
     let directory = match doc.get(automerge::ROOT, DIRECTORY_KEY) {
         Ok(Some((automerge::Value::Object(_), directory))) => directory,
         _ => {
-            return Err(DirectoryError::InvalidRecord(
+            return Err(DirectoryError::Storage(
                 "document has no directory map (not a directory document?)".to_string(),
             ));
         }
@@ -331,7 +246,7 @@ pub fn remove_contact(doc: &mut Automerge, identity_hex: &str) -> Result<(), Dir
     }
     let mut tx = doc.transaction();
     tx.delete(&contacts, identity_hex)
-        .map_err(|e| DirectoryError::Automerge(e.to_string()))?;
+        .map_err(|e| DirectoryError::Storage(e.to_string()))?;
     tx.commit();
     Ok(())
 }
@@ -442,6 +357,34 @@ impl DirectoryBinding {
         let Some(doc) = &self.doc else { return };
         let contacts = doc.handle.read(read).contacts;
         self.contacts.set(contacts);
+    }
+}
+
+impl DirectoryStore for DirectoryBinding {
+    /// The document's current contents, via the adapter's tolerant read.
+    fn read(&self) -> Result<DirectoryData, DirectoryError> {
+        Ok(self
+            .doc
+            .as_ref()
+            .ok_or(DirectoryError::NotReady)?
+            .handle
+            .read(read))
+    }
+
+    fn upsert_contact(&self, record: &ContactRecord) -> Result<(), DirectoryError> {
+        self.add_contact(record.clone())
+    }
+
+    fn remove_contact(&self, identity_hex: &str) -> Result<(), DirectoryError> {
+        DirectoryBinding::remove_contact(self, identity_hex)
+    }
+
+    fn set_pending_shares(
+        &self,
+        identity_hex: &str,
+        shares: Vec<PendingShare>,
+    ) -> Result<(), DirectoryError> {
+        DirectoryBinding::set_pending_shares(self, identity_hex, shares)
     }
 }
 
@@ -700,11 +643,13 @@ mod tests {
             upsert_contact(&mut doc, &record("")),
             Err(DirectoryError::InvalidRecord(_))
         ));
-        // So is a document with no directory map.
+        // So is a document with no directory map — a storage-level
+        // anomaly (the bound document is not a directory document), not
+        // a record problem.
         let mut plain = Automerge::new();
         assert!(matches!(
             upsert_contact(&mut plain, &record("cc".repeat(32).as_str())),
-            Err(DirectoryError::InvalidRecord(_))
+            Err(DirectoryError::Storage(_))
         ));
     }
 }

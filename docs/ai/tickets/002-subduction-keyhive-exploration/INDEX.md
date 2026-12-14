@@ -50,7 +50,7 @@ separately.
 | 011 | Change a vault's password | REFINED (all 3 questions ruled in chat 2026-12-11: fresh salt per change; returns a new migrated `UnlockedVault` with explicit caller swap; strength prompt deferred; ready to pick up — 008's remaining multi-peer smoke is not a hard dependency) | 008 |
 | 012 | Vault password recovery (forgotten password) | REFINED (mechanism ruled 2026-12-11: in-row dual seal + exported kit, both enveloping the full `VaultPayload` under a rendered random recovery phrase, ≥6-word entropy floor; password-gated minting, kits are permanent escrow, password change orthogonal to recovery; one non-blocking impl-time check — stale-archive CGKA semantics in keyhive-core; ready after 011) | 011 |
 | 013 | libp2p experiment in galvanized-nsh (alternative peer-to-peer transport; revisit vehicle for 003/004's tabled discovery) | DRAFT — privacy/identity-shaped: Q2 (identity mapping) rules before implementation | 003 |
-| 014 | Hexagonal architecture for Galvanized's p2p core (research + recommendation) | DRAFT | 003; pairs with 013 |
+| 014 | Hexagonal architecture for Galvanized's p2p core (research + recommendation) | IN_PROGRESS (design ruled 2026-12-13 — substrate below the domain (B); incremental adoption confirmed, starting with Contacts; PeerTransport deferred until after 002/013; port traits live in `galvanized-domain`, adapters depend on it; the ticket is the scoping + implementation unit — stays open at the arc root until the work lands) | 003; pairs with 013 |
 
 > Note: the brainstorm ticket formerly `004-domain-modeling.md` was
 > renumbered to `009-domain-modeling.md` on 2026-12-10 to clear the arc's

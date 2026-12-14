@@ -518,3 +518,38 @@ galvanized session will plausibly need it again*, with the in/out
 examples). The charter is now fully ratified: its ratification banner came
 out, the test was folded into "Scope (the admission test)" as normative
 text, and both design questions were struck through in place.
+
+## 2026-12-13 — RATIFIED (ticket 014: hexagonal architecture direction)
+Nick's rulings (chat, 2026-12-13) on ticket
+`002-subduction-keyhive-exploration/014` (*Hexagonal architecture for
+Galvanized's p2p core — research + recommendation*) — his answers to the
+ticket's four design questions, verbatim:
+
+1. "Option B" — the substrate-below-the-domain option (Q1): sync and CRDT
+ convergence keep running beneath the domain as a self-directed adapter
+ (as Subduction effectively does today), surfacing *results* to the
+ domain (materialized documents, grant/heads events); app-level peer
+ flows (`galvanized/contacts/0`, the 003-arc share side-channel and its
+ 003/006 frame) go through domain ports.
+2. "Confirmed, opportunistically starting with Contacts" — the adoption
+ stance (Q2): ports-and-adapters vocabulary, incremental extraction of
+ the nsh-stack seams (out of `crates/galvanized-nsh`'s surfaces, e.g.
+ `sync.rs`), no rewrite; the first extraction target is the Contacts
+ seam (the `crates/galvanized-domain/src/contacts.rs` sketch and its
+ consumer surfaces).
+3. "Let's wait on PeerTransport until after the libp2p experiment" — (Q3)
+ no transport port before ticket `002/013` (the libp2p experiment in
+ galvanized-nsh) demonstrates value — ports at the second consumer.
+4. "Adapters depend on the domain crate, the domain crate depends on none
+ of them" — (Q4) port traits live in the `galvanized-domain` crate;
+ adapters depend on it, and the domain crate depends on none of them.
+
+And the same chat recorded the ticket's disposition, verbatim: "Making
+the ticket was not the full work, it was just the scoping part";
+"We will not close this ticket until the work for it is implemented".
+Ticket 014 is therefore the scoping *and* implementation unit — it stays
+open at the arc root (`IN_PROGRESS`) until the work lands, with the
+implementation starting from Contacts. Rationale, anchors and the
+distilled pattern facts live in
+`014-hexagonal-architecture-p2p.md` (arc root) and
+`docs/ai/knowledge/hexarch/`.
