@@ -31,7 +31,7 @@ mod ui;
 use directory::DirectoryBinding;
 use doc_binding::{AnchoredDoc, DocHandle};
 use galvanized_domain::contacts::{
-    ContactRecord, DirectoryStore, knows_identity, refresh_known_ticket,
+    Consent, ContactRecord, DirectoryStore, consent_for, refresh_known_ticket,
 };
 use galvanized_store::{StoreBundle, data_dir as store_data_dir};
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
@@ -939,8 +939,11 @@ pub fn App() -> impl IntoElement {
         let exchanged_tickets = exchanged_tickets.clone();
         spawn_detached(async move {
             while let Some(request) = invite_rx.recv().await {
-                let known = directory.with(|d| knows_identity(d, &request.peer_id));
-                if known {
+                let admitted = matches!(
+                    directory.with(|d| consent_for(d, &request.peer_id)),
+                    Consent::Admit
+                );
+                if admitted {
                     if request.reply.send(true).is_err() {
                         tracing::warn!("invite reply dropped by the sync accept task");
                     }

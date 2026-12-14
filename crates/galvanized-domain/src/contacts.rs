@@ -171,6 +171,28 @@ pub fn refresh_known_ticket(
     Ok(true)
 }
 
+/// The contact gate's decision for an identified peer: known Contacts are
+/// admitted without a prompt; a first sighting asks before adding (the
+/// consent gate — the prompt itself stays with the UI).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consent {
+    /// Known Contact: proceed (no prompt).
+    Admit,
+    /// First sighting: the user must consent before any record is made.
+    Seek,
+}
+
+/// The gate decision for `identity_hex` (reads through the port; an
+/// unbound store is a first sighting).
+#[must_use]
+pub fn consent_for(store: &impl DirectoryStore, identity_hex: &str) -> Consent {
+    if knows_identity(store, identity_hex) {
+        Consent::Admit
+    } else {
+        Consent::Seek
+    }
+}
+
 /// What the directory document holds, read tolerantly (missing pieces are
 /// `None`/empty — the caller surfaces anomalies).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -451,5 +473,16 @@ mod tests {
             store.upsert_contact(&ContactRecord::empty(IDENTITY)),
             Err(DirectoryError::NotReady)
         ));
+    }
+
+    #[test]
+    fn consent_gate_admits_known_and_seeks_unknown() {
+        let store = FakeStore::bound(DirectoryData {
+            namestore_hex: None,
+            contacts: vec![record_with(IDENTITY, "ann", "old")],
+        });
+        assert_eq!(consent_for(&store, IDENTITY), Consent::Admit);
+        assert_eq!(consent_for(&store, OTHER), Consent::Seek);
+        assert_eq!(consent_for(&FakeStore::default(), IDENTITY), Consent::Seek);
     }
 }

@@ -36,6 +36,7 @@ use crate::{
     spawn_detached,
     sync::{ConnectionCard, SyncHandle},
 };
+use galvanized_domain::reachability::{forget, mark_reached, mark_unreachable};
 use galvanized_store::StoreBundle;
 use galvanized_vault::{UnlockedVault, Vault as IdentityVault};
 use iroh::SecretKey;
@@ -1873,9 +1874,7 @@ fn contact_page(record: ContactRecord) -> View {
                         return;
                     }
                     let gone = identity_hex.clone();
-                    redial_unreachable.update(|l| {
-                        l.retain(|id| id != &gone);
-                    });
+                    redial_unreachable.update(|l| forget(l, &gone));
                     // A revocation mints membership ops: re-seal the
                     // vault archive (the ticket-008 snapshot hooks).
                     crate::spawn_vault_snapshot(vault_session, keyhive);
@@ -3243,20 +3242,14 @@ pub(crate) fn spawn_dial_and_bookkeep(
                     input.set(String::new());
                 }
                 let reached = card.keyhive_id.clone();
-                redial_unreachable.update(|l| {
-                    l.retain(|id| id != &reached);
-                });
+                redial_unreachable.update(|l| mark_reached(l, &reached));
                 crate::spawn_vault_snapshot(vault_session, keyhive);
             }
             Err(e) => {
                 tracing::error!(?e, "connect: dial failed");
                 error_msg.set(Some(e.to_string()));
                 let failed = card.keyhive_id.clone();
-                redial_unreachable.update(|l| {
-                    if !l.contains(&failed) {
-                        l.push(failed);
-                    }
-                });
+                redial_unreachable.update(|l| mark_unreachable(l, &failed));
             }
         }
     })

@@ -15,7 +15,7 @@
 //! | Parameter | Concrete type | Role |
 //! |---|---|---|
 //! | `F` | `Sendable` | Futures are `Send` (tokio-compatible) |
-//! | `S` | `MemorySigner` | Ed25519 in-memory signing key |
+//! | `S` | `AppSigner` | The app's signing seam (MemorySigner today) |
 //! | `T` | `ChangeId` | Content reference (sedimentree commit id) |
 //! | `P` | `Vec<u8>` | Plaintext type |
 //! | `C` | `MemoryCiphertextStore` | In-memory encrypted content store |
@@ -48,10 +48,15 @@ use keyline_memory::MemoryKeyline;
 use rand_0_8_5::rngs::OsRng;
 use subduction_keyhive::change_id::ChangeId;
 
+/// The app's keyhive signer — the single swap point on the signing seam.
+/// The material is vault-sourced already: the unlock path feeds the
+/// vault-decrypted Ed25519 seed to [`KeyhiveHandle::restore`].
+pub type AppSigner = keyhive_crypto::signer::memory::MemorySigner;
+
 /// The concrete `Keyhive` type for the prototype.
 pub type Hive = Keyhive<
     Sendable,
-    MemorySigner,
+    AppSigner,
     ChangeId,
     Vec<u8>,
     MemoryCiphertextStore<ChangeId, Vec<u8>>,
@@ -65,7 +70,7 @@ pub type Hive = Keyhive<
 /// `Relay`, permissive connect).
 pub type HivePolicy = subduction_keyhive::policy::SubductionKeyhive<
     Sendable,
-    MemorySigner,
+    AppSigner,
     ChangeId,
     Vec<u8>,
     MemoryCiphertextStore<ChangeId, Vec<u8>>,
@@ -142,7 +147,7 @@ impl KeyhiveHandle {
     /// Uses in-memory storage (prototype-grade). The identity is a random
     /// Ed25519 keypair; the verifying key is the Keyhive identity.
     pub async fn create() -> Result<(Self, [u8; 32]), SignError> {
-        let signer = MemorySigner::generate(&mut OsRng);
+        let signer = AppSigner::generate(&mut OsRng);
         let signer_bytes = signer.0.to_bytes();
         let hive = Keyhive::generate(
             signer,
