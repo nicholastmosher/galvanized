@@ -7,7 +7,7 @@ publish = false
 # [workspace]
 
 [features]
-libp2p = ["dep:libp2p", "dep:libp2p-request-response"]
+libp2p = ["dep:libp2p", "dep:libp2p-request-response", "dep:curve25519-dalek", "dep:sha2"]
 
 [dependencies]
 nsh-base = "0.8.1"
@@ -44,10 +44,13 @@ iroh-gossip.workspace = true
 # async-std stack and every protocol); slices add features as they land.
 libp2p = { version = "0.54.1", optional = true, default-features = false, features = [
     "tokio", "tcp", "noise", "yamux", "identify", "ping", "macros",
+    "request-response", "gossipsub",
 ] }
 libp2p-request-response = { version = "=0.27.0", optional = true, features = [
     "cbor",
 ] }
+curve25519-dalek = { version = "4", optional = true, default-features = false }
+sha2 = { version = "0.10", optional = true }
 noq.workspace = true
 x25519-dalek.workspace = true
 subduction_core = { workspace = true, features = ["system_time"] }

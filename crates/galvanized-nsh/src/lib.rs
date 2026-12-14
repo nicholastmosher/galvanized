@@ -18,6 +18,8 @@ pub mod conn_telemetry;
 mod contacts;
 mod decompose;
 mod directory;
+#[cfg(feature = "libp2p")]
+mod discovery;
 mod doc_binding;
 mod inbox;
 mod keyhive;
@@ -466,11 +468,17 @@ fn spawn_session_boot(
                         keyhive_id: hex::encode(hive.id().as_bytes()),
                         endpoints: vec![s.endpoint_addr()],
                     };
-                    let responder = crate::sync_libp2p::contacts_responder(
-                        hive,
-                        our_line,
-                        libp2p_peer_ticket_tx,
-                    );
+                    let responder = crate::sync_libp2p::Handlers {
+                        contacts: crate::sync_libp2p::contacts_responder(
+                            hive,
+                            our_line,
+                            libp2p_peer_ticket_tx,
+                        ),
+                        // The discovery topic subscribes; the boot's
+                        // known-contacts responder + sweep wiring lands in
+                        // the next slice. Until then, frames stay dark.
+                        discovery: crate::sync_libp2p::noop_discovery_responder(),
+                    };
                     let (up_tx, mut up_rx) = tokio::sync::mpsc::channel(16);
                     let (down_tx, mut down_rx) = tokio::sync::mpsc::channel(16);
                     match crate::sync_libp2p::spawn(libp2p_seed, responder, up_tx, down_tx).await {

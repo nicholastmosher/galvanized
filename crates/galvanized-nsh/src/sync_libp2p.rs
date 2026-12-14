@@ -21,6 +21,12 @@
 //! exchange states its cause. The iroh path errors through the connection;
 //! this wire says "no" explicitly. Framing (cbor) differs from the iroh
 //! twin's u32 frames on purpose — same semantics, separate wire.
+//!
+//! Discovery rides this transport too: `crate::discovery`'s sealed frames
+//! broadcast on a gossipsub topic ([`DISCOVERY_TOPIC`]), with the mesh's
+//! seeds chosen by the [`DiscoveryBootstrap`] strategy (the ruled
+//! "make this strategy modular" seam). Frames from unknown keys stay dark —
+//! the try-all-decrypt produces no signal an observer could read.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -33,6 +39,7 @@ use keyhive_core::contact_card::ContactCard;
 use libp2p::{
     Multiaddr, PeerId, StreamProtocol, Swarm, SwarmBuilder,
     futures::StreamExt,
+    gossipsub::{self, MessageAuthenticity},
     identify,
     identity::Keypair,
     noise, ping,
@@ -43,6 +50,7 @@ use libp2p_request_response as request_response;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::discovery;
 use crate::sync::ConnectionCard;
 
 /// Agent string the identify behaviour advertises for this experiment
@@ -58,6 +66,15 @@ const CONTACTS_PROTOCOL: StreamProtocol = StreamProtocol::new("/galvanized/conta
 /// waiting. Covers queued-then-failed dials (their queued request never
 /// times out on its own — it rides the next connection to that address).
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The discovery topic (the ruled strategy (a): one deterministic public
+/// topic; the frames it carries are opaque, sealed ciphertext).
+const DISCOVERY_TOPIC: &str = "galvanized/discovery/1";
+
+/// How long [`Handle::publish_discovery`] retries before giving up: the
+/// gossipsub mesh needs at least one subscribed peer, which lands shortly
+/// after the seeds connect.
+const DISCOVERY_PUBLISH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The dialer's half of a contacts exchange: their keyhive contact card
 /// (prekey material) and their current endpoint line — the iroh "phone
@@ -143,6 +160,194 @@ async fn responder_round(
     })
 }
 
+/// The inbound discovery-frame handler: a sealed frame in, an optional reply
+/// frame out. Frames from unknown keys fail the try-all-decrypt and produce
+/// no reply at all — the topic shows nothing distinguishable.
+pub(crate) type DiscoveryResponder = Arc<
+    dyn Fn(Vec<u8>) -> std::pin::Pin<Box<dyn Future<Output = Option<Vec<u8>>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// The inbound protocol handlers of the parallel transport. Each protocol
+/// slice adds its handler here instead of growing `spawn`'s parameter list.
+#[derive(Clone)]
+pub(crate) struct Handlers {
+    /// The contacts exchange (request-response).
+    pub(crate) contacts: ExchangeResponder,
+    /// The sealed-frame discovery topic (gossipsub).
+    pub(crate) discovery: DiscoveryResponder,
+}
+
+/// The discovery rendezvous seam (the ruled "make this strategy modular"):
+/// computes the mesh seeds for the discovery topic. Sealed frames and the
+/// topic never change across strategies — only whom we bring into the
+/// mesh does.
+pub(crate) trait DiscoveryBootstrap: Send {
+    /// The addresses to connect so the topic's mesh can form. Seeds come
+    /// from whatever source the strategy owns (known cards, mDNS
+    /// neighbours, a rendezvous registry, the Kademlia routing table).
+    fn seeds(&self) -> Vec<Multiaddr>;
+}
+
+/// The ruled starting strategy: seed the mesh with the addresses we
+/// already know, so knowledge of "where peers are" carries forward.
+#[derive(Clone, Default)]
+pub(crate) struct KnownAddresses(pub(crate) Vec<Multiaddr>);
+
+impl DiscoveryBootstrap for KnownAddresses {
+    fn seeds(&self) -> Vec<Multiaddr> {
+        self.0.clone()
+    }
+}
+
+/// The discovery responder for the libp2p transport — the ruled design's
+/// try-all-decrypt responder: opens every frame against the contacts the
+/// `known` closure (the directory, live) reports, registers the sender's
+/// card + delivers their line, and answers QUERY frames with this side's
+/// response, sealed back to the sender. Foreign ciphertext never opens and
+/// never replies.
+pub(crate) fn discovery_responder(
+    signer_seed: [u8; 32],
+    hive: crate::keyhive::Hive,
+    our_line: ConnectionCard,
+    inbound_lines: mpsc::Sender<ConnectionCard>,
+    known: Arc<dyn Fn() -> Vec<(String, [u8; 32])> + Send + Sync>,
+) -> DiscoveryResponder {
+    let our_identity = hex::encode(hive.id().as_bytes());
+    Arc::new(move |frame: Vec<u8>| {
+        let hive = hive.clone();
+        let our_line = our_line.clone();
+        let our_identity = our_identity.clone();
+        let inbound_lines = inbound_lines.clone();
+        let known = known.clone();
+        Box::pin(async move {
+            match frame.first() {
+                Some(&discovery::QUERY_FRAME) => {
+                    match discovery::open_for_known(&signer_seed, &known(), &frame) {
+                        Some((sender_identity, payload)) => {
+                            match discovery_query_round(
+                                &hive,
+                                &signer_seed,
+                                &our_identity,
+                                &our_line,
+                                &inbound_lines,
+                                &sender_identity,
+                                payload,
+                            )
+                            .await
+                            {
+                                Ok(reply) => Some(reply),
+                                Err(msg) => {
+                                    tracing::warn!(
+                                        error = %msg,
+                                        "sync_libp2p: discovery response failed"
+                                    );
+                                    None
+                                }
+                            }
+                        }
+                        None => {
+                            tracing::debug!(
+                                "sync_libp2p: discovery frame opened nowhere (foreign or tampered)"
+                            );
+                            None
+                        }
+                    }
+                }
+                Some(&discovery::RESPONSE_FRAME) => {
+                    // The querent's side: open against our known contacts,
+                    // register + deliver the fresh line; no reply follows.
+                    if let Some((_sender, payload)) =
+                        discovery::open_for_known(&signer_seed, &known(), &frame)
+                    {
+                        deliver_discovered(&hive, &inbound_lines, &payload).await;
+                    }
+                    None
+                }
+                _ => {
+                    tracing::debug!("sync_libp2p: discovery frame of unknown type ignored");
+                    None
+                }
+            }
+        })
+    })
+}
+
+/// The query responder's round: generate this side's card, seal the
+/// response back to the (proven) sender, then register the sender's card
+/// and deliver their line.
+async fn discovery_query_round(
+    hive: &crate::keyhive::Hive,
+    signer_seed: &[u8; 32],
+    our_identity: &str,
+    our_line: &ConnectionCard,
+    inbound_lines: &mpsc::Sender<ConnectionCard>,
+    sender_identity: &str,
+    payload: discovery::DiscoveryPayload,
+) -> Result<Vec<u8>, String> {
+    let our_card = hive
+        .generate_contact_card()
+        .await
+        .map_err(|e| format!("generating our card failed: {e}"))?
+        .to_bytes();
+    let sender_ed = discovery::identity_bytes(sender_identity)
+        .ok_or_else(|| "discovery: sender identity is not a usable key".to_string())?;
+    let reply = discovery::seal_frame(
+        discovery::RESPONSE_FRAME,
+        signer_seed,
+        &sender_ed,
+        &discovery::DiscoveryPayload {
+            sender: our_identity.to_owned(),
+            card: our_card,
+            line: our_line.clone(),
+            timestamp: discovery::unix_secs(),
+        },
+    )?;
+    deliver_discovered(hive, inbound_lines, &payload).await;
+    Ok(reply)
+}
+
+/// Register the discovered sender's card and hand their line to the app —
+/// the same peer-ticket channel family the contacts exchange feeds, so the
+/// directory re-aim and redial bookkeeping is shared across transports.
+async fn deliver_discovered(
+    hive: &crate::keyhive::Hive,
+    inbound_lines: &mpsc::Sender<ConnectionCard>,
+    payload: &discovery::DiscoveryPayload,
+) {
+    if !payload.card.is_empty()
+        && let Ok(card) = ContactCard::from_bytes(&payload.card)
+    {
+        match hive.receive_contact_card(&card).await {
+            Ok(peer_id) => {
+                tracing::info!(
+                    peer_id = %peer_id,
+                    "sync_libp2p: discovered contact's card registered"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "sync_libp2p: registering the discovered card failed"
+                );
+            }
+        }
+    }
+    if let Err(e) = inbound_lines.try_send(payload.line.clone()) {
+        tracing::warn!(
+            error = %e,
+            "sync_libp2p: delivering the discovered line failed"
+        );
+    }
+}
+
+/// A discovery responder that opens no frames — the boot seam until the
+/// discovery wiring lands (the transport still subscribes; no frames open).
+pub(crate) fn noop_discovery_responder() -> DiscoveryResponder {
+    Arc::new(|_frame| Box::pin(async { None }))
+}
+
 #[derive(NetworkBehaviour)]
 struct Behaviour {
     /// Liveness rounds over established connections.
@@ -151,10 +356,12 @@ struct Behaviour {
     identify: identify::Behaviour,
     /// The contacts exchange (cbor request-response).
     contacts: request_response::cbor::Behaviour<ExchangeRequest, ExchangeResponse>,
+    /// The sealed-frame discovery topic (gossipsub).
+    discovery: gossipsub::Behaviour,
 }
 
 impl Behaviour {
-    fn new(keypair: &Keypair) -> Self {
+    fn new(keypair: &Keypair, discovery: gossipsub::Behaviour) -> Self {
         Self {
             ping: ping::Behaviour::new(ping::Config::new()),
             identify: identify::Behaviour::new(identify::Config::new(
@@ -165,6 +372,7 @@ impl Behaviour {
                 [(CONTACTS_PROTOCOL, request_response::ProtocolSupport::Full)],
                 request_response::Config::default(),
             ),
+            discovery,
         }
     }
 }
@@ -180,6 +388,23 @@ enum Command {
         ExchangeRequest,
         oneshot::Sender<Result<ExchangeResponse, String>>,
     ),
+    /// Bring the discovery topic's mesh up by connecting the bootstrap
+    /// strategy's seeds.
+    JoinDiscovery(Box<dyn DiscoveryBootstrap>),
+    /// Publish a sealed discovery frame on the topic. Fails with
+    /// "insufficient peers" until the mesh formed, which the caller
+    /// retries on.
+    PublishDiscovery(Vec<u8>, oneshot::Sender<Result<(), String>>),
+}
+
+/// Loop-owned behaviour actions handed back from off-loop handler tasks:
+/// the loop is the only place the behaviours are mutable.
+enum DriverAction {
+    RespondContacts(
+        request_response::ResponseChannel<ExchangeResponse>,
+        ExchangeResponse,
+    ),
+    PublishDiscovery(Vec<u8>),
 }
 
 /// A contacts exchange queued behind a dial: the address is not yet
@@ -240,15 +465,55 @@ impl Handle {
             .await
             .map_err(|_| "sync_libp2p: driver dropped the exchange".to_string())?
     }
+
+    /// Bring the discovery topic's mesh up with the bootstrap strategy's
+    /// seeds. Frames travel once the mesh forms; publishing waits for it.
+    pub(crate) async fn join_discovery(
+        &self,
+        bootstrap: Box<dyn DiscoveryBootstrap>,
+    ) -> Result<()> {
+        self.commands
+            .send(Command::JoinDiscovery(bootstrap))
+            .await
+            .map_err(|e| anyhow!("sync_libp2p: driver task is gone: {e}"))
+    }
+
+    /// Publish a sealed discovery frame on the topic. The mesh needs at
+    /// least one subscribed peer before gossipsub accepts a send, so this
+    /// retries until the frame takes — bounded; the caller's own timeout
+    /// is the backstop.
+    pub(crate) async fn publish_discovery(&self, frame: Vec<u8>) -> Result<(), String> {
+        const RETRY: Duration = Duration::from_millis(100);
+        let deadline = tokio::time::Instant::now() + DISCOVERY_PUBLISH_TIMEOUT;
+        loop {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            self.commands
+                .send(Command::PublishDiscovery(frame.clone(), reply_tx))
+                .await
+                .map_err(|e| format!("sync_libp2p: driver task is gone: {e}"))?;
+            match reply_rx
+                .await
+                .map_err(|_| "sync_libp2p: driver dropped the publish".to_string())?
+            {
+                Ok(()) => return Ok(()),
+                Err(msg) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(msg);
+                    }
+                    tokio::time::sleep(RETRY).await;
+                }
+            }
+        }
+    }
 }
 
 /// Spawn the libp2p driver bound to loopback, reporting connections through
-/// the given channels and answering the contacts exchange with
-/// `contacts_responder`. The seed is the vault payload's transport id: the
-/// same seed binds the same `PeerId` across restarts.
+/// the given channels and answering the inbound protocols with `handlers`.
+/// The seed is the vault payload's transport id: the same seed binds the
+/// same `PeerId` across restarts.
 pub(crate) async fn spawn(
     transport_id_seed: [u8; 32],
-    contacts_responder: ExchangeResponder,
+    handlers: Handlers,
     on_connected: mpsc::Sender<PeerId>,
     on_disconnected: mpsc::Sender<PeerId>,
 ) -> Result<Handle> {
@@ -259,12 +524,18 @@ pub(crate) async fn spawn(
     swarm
         .listen_on("/ip4/127.0.0.1/tcp/0".parse::<Multiaddr>()?)
         .map_err(|e| anyhow!("sync_libp2p: listen failed: {e}"))?;
+    // Subscribe the discovery topic up front; the bootstrap strategy's
+    // seeds connect later over [`Command::JoinDiscovery`].
+    if let Err(e) = swarm
+        .behaviour_mut()
+        .discovery
+        .subscribe(&gossipsub::IdentTopic::new(DISCOVERY_TOPIC))
+    {
+        tracing::warn!(error = %e, "sync_libp2p: discovery topic subscribe failed");
+    }
 
     let (commands, mut command_rx) = mpsc::channel::<Command>(16);
-    let (internal_tx, mut internal_rx) = mpsc::channel::<(
-        request_response::ResponseChannel<ExchangeResponse>,
-        ExchangeResponse,
-    )>(32);
+    let (internal_tx, mut internal_rx) = mpsc::channel::<DriverAction>(32);
     let (listen_addr_tx, listen_addr_rx) = watch::channel(None);
 
     tokio::spawn(async move {
@@ -338,11 +609,15 @@ pub(crate) async fn spawn(
                             // Run the responder off the loop; the answer goes
                             // back through the internal channel so the loop
                             // (which owns the behaviour) sends it.
-                            let responder = contacts_responder.clone();
+                            let responder = handlers.contacts.clone();
                             let internal_tx = internal_tx.clone();
                             tokio::spawn(async move {
                                 let response = responder(request).await;
-                                if internal_tx.send((channel, response)).await.is_err() {
+                                if internal_tx
+                                    .send(DriverAction::RespondContacts(channel, response))
+                                    .await
+                                    .is_err()
+                                {
                                     tracing::warn!(
                                         "sync_libp2p: driver ended before the contacts reply"
                                     );
@@ -383,6 +658,32 @@ pub(crate) async fn spawn(
                             request_response::Event::ResponseSent { .. },
                         )) => {
                             tracing::debug!("sync_libp2p: contacts reply flushed");
+                        }
+                        SwarmEvent::Behaviour(BehaviourEvent::Discovery(
+                            gossipsub::Event::Message { message, .. },
+                        )) if message.topic.as_str() == DISCOVERY_TOPIC => {
+                            let responder = handlers.discovery.clone();
+                            let internal_tx = internal_tx.clone();
+                            tokio::spawn(async move {
+                                if let Some(reply) = responder(message.data).await
+                                    && internal_tx
+                                        .send(DriverAction::PublishDiscovery(reply))
+                                        .await
+                                        .is_err()
+                                {
+                                    tracing::warn!(
+                                        "sync_libp2p: driver ended before the discovery reply"
+                                    );
+                                }
+                            });
+                        }
+                        SwarmEvent::Behaviour(BehaviourEvent::Discovery(
+                            gossipsub::Event::Subscribed { peer_id, .. },
+                        )) => {
+                            tracing::debug!(
+                                peer = %peer_id,
+                                "sync_libp2p: peer joined the discovery topic"
+                            );
                         }
                         event => {
                             tracing::trace!(?event, "sync_libp2p: swarm event");
@@ -431,20 +732,58 @@ pub(crate) async fn spawn(
                                 },
                             }
                         }
+                        Command::JoinDiscovery(bootstrap) => {
+                            for seed in bootstrap.seeds() {
+                                if let Err(e) = swarm.dial(seed.clone()) {
+                                    tracing::warn!(
+                                        seed = %seed,
+                                        error = %e,
+                                        "sync_libp2p: discovery seed dial failed"
+                                    );
+                                }
+                            }
+                        }
+                        Command::PublishDiscovery(frame, reply) => {
+                            let published = swarm
+                                .behaviour_mut()
+                                .discovery
+                                .publish(gossipsub::IdentTopic::new(DISCOVERY_TOPIC), frame)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string());
+                            if reply.send(published).is_err() {
+                                tracing::warn!("sync_libp2p: the publish caller is gone");
+                            }
+                        }
                     }
                 }
-                Some((channel, response)) = internal_rx.recv() => {
-                    if let Err(response) = swarm
-                        .behaviour_mut()
-                        .contacts
-                        .send_response(channel, response)
-                    {
-                        // The channel closed before the reply: the requestor
-                        // is gone (its own timeout or disconnect).
-                        tracing::warn!(
-                            "sync_libp2p: contacts reply undeliverable; requestor gone"
-                        );
-                        let _ = response;
+                Some(action) = internal_rx.recv() => {
+                    match action {
+                        DriverAction::RespondContacts(channel, response) => {
+                            if let Err(response) = swarm
+                                .behaviour_mut()
+                                .contacts
+                                .send_response(channel, response)
+                            {
+                                // The channel closed before the reply: the
+                                // requestor is gone (its own timeout or
+                                // disconnect).
+                                tracing::warn!(
+                                    "sync_libp2p: contacts reply undeliverable; requestor gone"
+                                );
+                                let _ = response;
+                            }
+                        }
+                        DriverAction::PublishDiscovery(frame) => {
+                            if let Err(e) = swarm.behaviour_mut().discovery.publish(
+                                gossipsub::IdentTopic::new(DISCOVERY_TOPIC),
+                                frame,
+                            ) {
+                                tracing::warn!(
+                                    error = %e,
+                                    "sync_libp2p: discovery response publish failed"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -538,6 +877,16 @@ pub(crate) fn resolve_libp2p_secret(
 }
 
 fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
+    // The discovery topic's messages carry the swarm's transport id as their
+    // author (Signed): the mesh sees which location sent which sealed frame —
+    // a location id by the ruled model, never the Keyhive identity.
+    let discovery = gossipsub::Behaviour::new(
+        MessageAuthenticity::Signed(keypair.clone()),
+        gossipsub::ConfigBuilder::default()
+            .build()
+            .map_err(|e| anyhow!("sync_libp2p: gossipsub config: {e}"))?,
+    )
+    .map_err(|e| anyhow!("sync_libp2p: gossipsub behaviour: {e}"))?;
     Ok(SwarmBuilder::with_existing_identity(keypair)
         .with_tokio()
         .with_tcp(
@@ -545,7 +894,7 @@ fn build_swarm(keypair: Keypair) -> Result<Swarm<Behaviour>> {
             noise::Config::new,
             yamux::Config::default,
         )?
-        .with_behaviour(|keypair| Behaviour::new(keypair))?
+        .with_behaviour(|keypair| Behaviour::new(keypair, discovery))?
         // The builder's default idle timeout is ZERO: an idle connection
         // (no active substreams — exactly the state after a done contacts
         // exchange) shuts down immediately, racing the requestor's response
@@ -594,12 +943,28 @@ mod tests {
         let (b_up_tx, mut b_up_rx) = mpsc::channel(16);
         let (b_down_tx, _b_down_rx) = mpsc::channel(16);
 
-        let a = spawn([1u8; 32], echo_responder(), a_up_tx, a_down_tx)
-            .await
-            .expect("sync_libp2p: spawn a");
-        let b = spawn([2u8; 32], echo_responder(), b_up_tx, b_down_tx)
-            .await
-            .expect("sync_libp2p: spawn b");
+        let a = spawn(
+            [1u8; 32],
+            Handlers {
+                contacts: echo_responder(),
+                discovery: noop_discovery(),
+            },
+            a_up_tx,
+            a_down_tx,
+        )
+        .await
+        .expect("sync_libp2p: spawn a");
+        let b = spawn(
+            [2u8; 32],
+            Handlers {
+                contacts: echo_responder(),
+                discovery: noop_discovery(),
+            },
+            b_up_tx,
+            b_down_tx,
+        )
+        .await
+        .expect("sync_libp2p: spawn b");
 
         let b_addr = wait_for_listen(&b).await;
         a.dial(b_addr).await.expect("sync_libp2p: dial b");
@@ -619,12 +984,45 @@ mod tests {
         assert_eq!(b_sees, a.peer_id());
     }
 
+    /// A contacts responder that refuses everything, for plumbing tests
+    /// that dial without a full card exchange.
+    fn refusing_contacts() -> ExchangeResponder {
+        Arc::new(|request| {
+            Box::pin(async move {
+                ExchangeResponse::Err(format!("no contacts exchange in this test: {request:?}"))
+            })
+        })
+    }
+
+    /// A discovery responder that opens nothing, for plumbing tests.
+    fn noop_discovery() -> DiscoveryResponder {
+        Arc::new(|_frame| Box::pin(async { None }))
+    }
+
+    /// The identity hex of an Ed25519 signer seed — the value directory
+    /// records hold as `identity_hex`, and the X25519 conversion input.
+    fn identity_hex(signer_seed: [u8; 32]) -> String {
+        hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&signer_seed)
+                .verifying_key()
+                .as_bytes(),
+        )
+    }
+
     async fn spawn_with(seed: [u8; 32]) -> Handle {
         let (up_tx, _up_rx) = mpsc::channel(16);
         let (down_tx, _down_rx) = mpsc::channel(16);
-        spawn(seed, echo_responder(), up_tx, down_tx)
-            .await
-            .expect("sync_libp2p: spawn")
+        spawn(
+            seed,
+            Handlers {
+                contacts: echo_responder(),
+                discovery: noop_discovery(),
+            },
+            up_tx,
+            down_tx,
+        )
+        .await
+        .expect("sync_libp2p: spawn")
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -678,7 +1076,10 @@ mod tests {
         let (b_down_tx, _b_down_rx) = mpsc::channel(16);
         let a = spawn(
             [1u8; 32],
-            contacts_responder(a_keyhive.hive(), line_a.clone(), a_lines_tx),
+            Handlers {
+                contacts: contacts_responder(a_keyhive.hive(), line_a.clone(), a_lines_tx),
+                discovery: noop_discovery(),
+            },
             a_up_tx,
             a_down_tx,
         )
@@ -686,7 +1087,10 @@ mod tests {
         .expect("sync_libp2p: spawn a");
         let b = spawn(
             [2u8; 32],
-            contacts_responder(b_keyhive.hive(), line_b, b_lines_tx),
+            Handlers {
+                contacts: contacts_responder(b_keyhive.hive(), line_b, b_lines_tx),
+                discovery: noop_discovery(),
+            },
             b_up_tx,
             b_down_tx,
         )
@@ -850,5 +1254,210 @@ mod tests {
         assert_eq!(promoted, [5u8; 32]);
         assert!(promoted_changed);
         assert_eq!(session.libp2p_next(), None);
+    }
+
+    /// A discovery pair: hive-backed responders, A knowing B's identity and
+    /// B knowing A's, sharing the inbound-line channels.
+    #[allow(clippy::type_complexity)]
+    async fn discovery_peers() -> (
+        Handle,
+        Multiaddr,
+        crate::keyhive::KeyhiveHandle,
+        crate::keyhive::KeyhiveHandle,
+        mpsc::Receiver<ConnectionCard>,
+        mpsc::Receiver<ConnectionCard>,
+        [u8; 32],
+        [u8; 32],
+    ) {
+        let (a_keyhive, a_signer) = crate::keyhive::KeyhiveHandle::create()
+            .await
+            .map_err(|e| anyhow!("identity-1 mint failed: {e}"))
+            .unwrap();
+        let (b_keyhive, b_signer) = crate::keyhive::KeyhiveHandle::create()
+            .await
+            .map_err(|e| anyhow!("identity-2 mint failed: {e}"))
+            .unwrap();
+        let a_id = identity_hex(a_signer);
+        let b_id = identity_hex(b_signer);
+        // The ruled key mapping: the keyhive identity IS the signer's
+        // Ed25519 public key — the sealed-frame conversion input.
+        assert_eq!(a_id, hex::encode(a_keyhive.hive().id().as_bytes()));
+        assert_eq!(b_id, hex::encode(b_keyhive.hive().id().as_bytes()));
+
+        let (a_lines_tx, a_lines_rx) = mpsc::channel(16);
+        let (b_lines_tx, b_lines_rx) = mpsc::channel(16);
+        let line_a = line_for(&a_keyhive.hive());
+        let line_b = line_for(&b_keyhive.hive());
+
+        // Live-looking contact resolvers: A's directory holds B, B's holds
+        // A. The value is the contact's Ed25519 public (the X25519 input).
+        let known_a: Arc<dyn Fn() -> Vec<(String, [u8; 32])> + Send + Sync> =
+            Arc::new(move || vec![(b_id.clone(), discovery::identity_bytes(&b_id).unwrap())]);
+        let known_b: Arc<dyn Fn() -> Vec<(String, [u8; 32])> + Send + Sync> =
+            Arc::new(move || vec![(a_id.clone(), discovery::identity_bytes(&a_id).unwrap())]);
+        let (a_up_tx, _a_up_rx) = mpsc::channel(16);
+        let (a_down_tx, _a_down_rx) = mpsc::channel(16);
+        let (b_up_tx, _b_up_rx) = mpsc::channel(16);
+        let (b_down_tx, _b_down_rx) = mpsc::channel(16);
+        let a = spawn(
+            [1u8; 32],
+            Handlers {
+                contacts: refusing_contacts(),
+                discovery: discovery_responder(
+                    a_signer,
+                    a_keyhive.hive(),
+                    line_a.clone(),
+                    a_lines_tx,
+                    known_a,
+                ),
+            },
+            a_up_tx,
+            a_down_tx,
+        )
+        .await
+        .expect("sync_libp2p: spawn a");
+        let b = spawn(
+            [2u8; 32],
+            Handlers {
+                contacts: refusing_contacts(),
+                discovery: discovery_responder(
+                    b_signer,
+                    b_keyhive.hive(),
+                    line_b,
+                    b_lines_tx,
+                    known_b,
+                ),
+            },
+            b_up_tx,
+            b_down_tx,
+        )
+        .await
+        .expect("sync_libp2p: spawn b");
+        let b_addr = wait_for_listen(&b).await;
+        a.join_discovery(Box::new(KnownAddresses(vec![b_addr.clone()])))
+            .await
+            .expect("sync_libp2p: join discovery (a)");
+        b.join_discovery(Box::new(KnownAddresses(Vec::new())))
+            .await
+            .expect("sync_libp2p: join discovery (b)");
+        (
+            a, b_addr, a_keyhive, b_keyhive, a_lines_rx, b_lines_rx, a_signer, b_signer,
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn discovery_re_teaches_a_stale_line() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .try_init();
+        let (a, _b_addr, a_keyhive, _b_keyhive, mut a_lines_rx, mut b_lines_rx, a_signer, b_signer) =
+            discovery_peers().await;
+        let line_a = line_for(&a_keyhive.hive());
+        let line_a_id = line_a.keyhive_id.clone();
+        let line_b_id = line_for(&_b_keyhive.hive()).keyhive_id;
+        let b_identity = identity_hex(b_signer);
+        let known: [(String, [u8; 32]); 1] = [(
+            b_identity,
+            discovery::identity_bytes(&identity_hex(b_signer)).unwrap(),
+        )];
+
+        // The ruled cadence's query for B, sealed to B's identity key.
+        let frames = discovery::queries(
+            &a_keyhive.hive(),
+            &a_signer,
+            &identity_hex(a_signer),
+            &line_a,
+            &known,
+        )
+        .await
+        .expect("discovery: query build");
+        let frame = frames
+            .into_iter()
+            .next()
+            .expect("discovery: one known contact, one frame")
+            .expect("seal b's query");
+        a.publish_discovery(frame)
+            .await
+            .expect("sync_libp2p: publish once the mesh formed");
+
+        // B's responder opened the query: A's fresh line lands on B's
+        // directory channel, and B's sealed response lands on A's — the
+        // stale line re-taught in both directions.
+        let b_learned = tokio::time::timeout(EXCHANGE_TIMEOUT, b_lines_rx.recv())
+            .await
+            .expect("sync_libp2p: b never received a's line")
+            .expect("channel open");
+        assert_eq!(b_learned.keyhive_id, line_a_id, "b learned a's fresh line");
+        let a_learned = tokio::time::timeout(EXCHANGE_TIMEOUT, a_lines_rx.recv())
+            .await
+            .expect("sync_libp2p: a never received b's line")
+            .expect("channel open");
+        assert_eq!(
+            a_learned.keyhive_id, line_b_id,
+            "a learned b's fresh line (re-taught)"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn foreign_and_tampered_discovery_frames_stay_dark() {
+        let (a, _b_addr, a_keyhive, _b_keyhive, mut a_lines_rx, mut b_lines_rx, a_signer, b_signer) =
+            discovery_peers().await;
+        let b_ed = discovery::identity_bytes(&identity_hex(b_signer)).unwrap();
+
+        // A foreign identity's query, sealed with its own seed: B's
+        // try-all-decrypt opens it against no known contact — dark.
+        let carol: [u8; 32] = [42u8; 32];
+        let foreign = discovery::seal_frame(
+            discovery::QUERY_FRAME,
+            &carol,
+            &b_ed,
+            &discovery::DiscoveryPayload {
+                sender: identity_hex(carol),
+                card: Vec::new(),
+                line: ConnectionCard {
+                    keyhive_id: identity_hex(carol),
+                    endpoints: Vec::new(),
+                },
+                timestamp: discovery::unix_secs(),
+            },
+        )
+        .expect("seal the foreign frame");
+        a.publish_discovery(foreign)
+            .await
+            .expect("sync_libp2p: publish the foreign frame");
+
+        // A tampered valid query (the type byte flipped) is also dark: the
+        // flip breaks the AEAD because the type byte is the associated
+        // data.
+        let mut tampered = discovery::seal_frame(
+            discovery::QUERY_FRAME,
+            &a_signer,
+            &b_ed,
+            &discovery::DiscoveryPayload {
+                sender: identity_hex(a_signer),
+                card: Vec::new(),
+                line: line_for(&a_keyhive.hive()),
+                timestamp: discovery::unix_secs(),
+            },
+        )
+        .expect("seal the valid frame");
+        tampered[0] = discovery::RESPONSE_FRAME;
+        a.publish_discovery(tampered)
+            .await
+            .expect("sync_libp2p: publish the tampered frame");
+
+        // Neither frame reaches the directory channels.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), b_lines_rx.recv())
+                .await
+                .is_err(),
+            "a foreign or tampered query must stay dark"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), a_lines_rx.recv())
+                .await
+                .is_err(),
+            "a foreign or tampered response must stay dark"
+        );
     }
 }
